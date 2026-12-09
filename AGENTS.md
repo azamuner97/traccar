@@ -130,9 +130,9 @@ instructions for focused checks against the local stack.
 
 Game sessions and game state follow data model 2 (see `CUSTOMIZATIONS.md`):
 services and repositories in `org.traccar.game`, REST resources in
-`org.traccar.api.game`, the schema in `schema/changelog-game-model-2.xml`, and the
-API in `openapi.yaml` (game-session API version 12). Traccar Tool and the web app
-speak only model 2.
+`org.traccar.api.game`, the schema in `schema/changelog-game.xml` (the whole
+fork schema, map drawings included), and the API in `openapi.yaml`
+(game-session API version 12). Traccar Tool and the web app speak only model 2.
 
 - The model-2 suites (`org.traccar.game`, `org.traccar.api.game`) build their
   databases from the real changelogs. They run on H2 in every build, and on
@@ -142,15 +142,15 @@ speak only model 2.
   `--tmpfs /var/lib/mysql` on a port other than the development database's.
   Never point them at the development database.
 - Never change a changeset that a database may have applied (its checksum
-  would change and Liquibase would refuse to start); add a new changeset. On
-  MySQL every DDL statement commits on its own, so a changeset that fails
-  halfway cannot run again: give a new changeset one DDL statement, or guard
-  each step with `preConditions onFail="MARK_RAN"` (`tableExists`,
-  `columnExists`, ...) as `changelog-game-model-2.xml` does. Data fixes in plain
-  DML roll back as a whole. The earlier multi-statement changesets of
-  `changelog-game-execution.xml` stay as they are. Skipping a changeset would
-  leave any remaining statements unapplied after a partial failure. Splitting
-  an applied changeset would change its checksum.
+  would change and Liquibase would refuse to start); add a new changeset at the
+  end of `changelog-game.xml`. On MySQL every DDL statement commits on its own,
+  so a changeset that fails halfway cannot run again: give a new changeset one
+  DDL statement, or guard each step with `preConditions onFail="MARK_RAN"`
+  (`tableExists`, `columnExists`, ...). Data fixes in plain DML roll back as a
+  whole.
+- `changelog-game.xml` replaced the fork's earlier changelogs (the model-1
+  chain and its step-by-step migration to model 2) on 2026-12-08. A database
+  built with those has other changesets and cannot be upgraded: recreate it.
 - Traccar Tool's OpenAPI contract test reads `openapi.yaml`; run it with
   `TRACCAR_OPENAPI=../traccar/openapi.yaml venv_traccar/bin/python -m unittest discover -s tests`
   from `Traccar-Tool` after changing game endpoints.

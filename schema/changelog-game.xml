@@ -4,16 +4,14 @@
   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-3.4.xsd">
 
   <!--
-    Game data model 2 (Claude outputs/data-architecture-plan.md).
+    The fork's schema: game data model 2 with server-run game execution, and map drawings
+    (Claude outputs/data-architecture-plan.md, game-execution-plan.md and schema-baseline-plan.md).
 
-    Fresh sessions only, without legacy data: every session-scoped game table of model 1 and its rows are dropped,
-    together with model-1 game drawings, and the model-2 schema is created. Only the server-wide lease row
-    (tc_game_controller) stays, so the controller epoch keeps increasing. Traccar resources that model-1 sessions
-    created (generated accounts, mirrors, groups, the hidden state device) are not touched here; the Tool's
-    session cleanup or a fresh development database removes them.
+    This file replaces the fork's earlier changelogs, which migrated game data model 1 to model 2 step by step. A
+    database built with those has other changesets and cannot be upgraded with this file: recreate it.
 
-    Included in changelog-master.xml after the model-1 game changelogs (the switchover, step 6). A fresh database
-    runs the model-1 changelogs first and drops their tables here.
+    One DDL statement per changeset. MySQL commits every DDL statement on its own, so a changeset that fails
+    halfway could not run again. Add later changes as new changesets at the end of this file.
 
     Rules of this schema:
     - Constraint and index names use the gm prefix.
@@ -27,241 +25,16 @@
       the key while the row is active and is null otherwise. MySQL has no partial indexes.
     - Member bindings are current state: retiring a member clears its account and tracker, so plain unique
       constraints apply. History keeps label snapshots.
-    - Timestamps are UTC DATETIME(3), written and read as LocalDateTime at UTC (GameTime).
+    - Timestamps are UTC DATETIME(3), written and read as LocalDateTime at UTC (GameTime). The controller lease
+      keeps TIMESTAMP(3).
+    - CHECK constraints: MySQL (8.0.16 and later) and H2 enforce them. A CHECK fails only when its expression is
+      FALSE, and a comparison with NULL is UNKNOWN, so every comparison on a nullable column is guarded with
+      IS NOT NULL.
   -->
 
-  <!--
-    The model-1 drop, one destructive statement per changeset. MySQL commits every DDL statement on its own, so an
-    interrupted cutover keeps what it already dropped; each changeset therefore runs only while its object still
-    exists, and a restart resumes where the cutover stopped. None of them runs on a database that already ran the
-    former single drop changeset (game-model-2-drop-model-1) or already has the model-2 tables, whose names partly
-    repeat model 1's.
-  -->
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_push_outbox">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_push_outbox" />
-    </preConditions>
-    <dropTable tableName="tc_game_push_outbox" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_deliveries">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_deliveries" />
-    </preConditions>
-    <dropTable tableName="tc_game_deliveries" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_joker_ledger">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_joker_ledger" />
-    </preConditions>
-    <dropTable tableName="tc_game_joker_ledger" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_joker_reservations">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_joker_reservations" />
-    </preConditions>
-    <dropTable tableName="tc_game_joker_reservations" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_jokers">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_jokers" />
-    </preConditions>
-    <dropTable tableName="tc_game_jokers" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_requests">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_requests" />
-    </preConditions>
-    <dropTable tableName="tc_game_requests" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_session_status">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_session_status" />
-    </preConditions>
-    <dropTable tableName="tc_game_session_status" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_controller_history">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_controller_history" />
-    </preConditions>
-    <dropTable tableName="tc_game_controller_history" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_notifications">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_notifications" />
-    </preConditions>
-    <dropTable tableName="tc_game_notifications" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_proximity_grants">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_proximity_grants" />
-    </preConditions>
-    <dropTable tableName="tc_game_proximity_grants" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_proximity_circles">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_proximity_circles" />
-    </preConditions>
-    <dropTable tableName="tc_game_proximity_circles" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_proximity_state">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_proximity_state" />
-    </preConditions>
-    <dropTable tableName="tc_game_proximity_state" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_timetable_entries">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_timetable_entries" />
-    </preConditions>
-    <dropTable tableName="tc_game_timetable_entries" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_timetables">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_timetables" />
-    </preConditions>
-    <dropTable tableName="tc_game_timetables" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_session_logs">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_session_logs" />
-    </preConditions>
-    <dropTable tableName="tc_game_session_logs" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_geofence_plans">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_geofence_plans" />
-    </preConditions>
-    <dropTable tableName="tc_game_geofence_plans" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_session_credentials">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_session_credentials" />
-    </preConditions>
-    <dropTable tableName="tc_game_session_credentials" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_session_members">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_session_members" />
-    </preConditions>
-    <dropTable tableName="tc_game_session_members" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-controller-session-fk">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <foreignKeyConstraintExists foreignKeyTableName="tc_game_controller" foreignKeyName="fk_game_controller_session" />
-    </preConditions>
-    <!-- The lease row stays, so the controller epoch keeps increasing; it is re-pointed at model-2 sessions below. -->
-    <dropForeignKeyConstraint baseTableName="tc_game_controller" constraintName="fk_game_controller_session" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-clear-controller-session">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <columnExists tableName="tc_game_controller" columnName="gamesessionid" />
-    </preConditions>
-    <update tableName="tc_game_controller">
-      <column name="gamesessionid" valueComputed="NULL" />
-    </update>
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-tc_game_sessions">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <tableExists tableName="tc_game_sessions" />
-    </preConditions>
-    <dropTable tableName="tc_game_sessions" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-delete-game-drawings">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <columnExists tableName="tc_drawings" columnName="sessiondeviceid" />
-    </preConditions>
-    <!-- Game drawings belonged to model-1 sessions; drawings of ordinary accounts stay. -->
-    <delete tableName="tc_drawings">
-      <where>sessiondeviceid IS NOT NULL</where>
-    </delete>
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-drawings-session-fk">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <foreignKeyConstraintExists foreignKeyTableName="tc_drawings" foreignKeyName="fk_drawings_sessiondeviceid" />
-    </preConditions>
-    <dropForeignKeyConstraint baseTableName="tc_drawings" constraintName="fk_drawings_sessiondeviceid" />
-  </changeSet>
-  <changeSet author="traccar-tool" id="game-model-2-drop-drawings-session-column">
-    <preConditions onFail="MARK_RAN">
-      <not><changeSetExecuted id="game-model-2-drop-model-1" author="traccar-tool"
-        changeLogFile="changelog-game-model-2.xml" /></not>
-      <not><tableExists tableName="tc_game_session_settings" /></not>
-      <columnExists tableName="tc_drawings" columnName="sessiondeviceid" />
-    </preConditions>
-    <dropColumn tableName="tc_drawings" columnName="sessiondeviceid" />
-  </changeSet>
+  <!-- Sessions, their documents and the game state. -->
 
-  <!-- Session identity, configuration and internal documents. -->
-  <changeSet author="traccar-tool" id="game-model-2-sessions">
+  <changeSet author="traccar-tool" id="tc_game_sessions">
     <createTable tableName="tc_game_sessions">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_sessions" nullable="false" />
@@ -272,8 +45,44 @@
       <column name="createdat" type="DATETIME(3)"><constraints nullable="false" /></column>
       <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_sessions_name">
     <addUniqueConstraint tableName="tc_game_sessions" columnNames="name" constraintName="uq_gm_sessions_name" />
+  </changeSet>
 
+  <!--
+    The game state of a session (running or stopped), set only with the Tool's Start and Stop game buttons.
+    runningkey is 1 while running and null otherwise, so at most one session per server runs. A session without a
+    row is stopped.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_session_state">
+    <createTable tableName="tc_game_session_state">
+      <column name="gamesessionid" type="BIGINT">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_session_state" nullable="false" />
+      </column>
+      <column name="state" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="changedat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="changedby" type="VARCHAR(128)" />
+      <column name="runningkey" type="INT" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_session_state_session">
+    <addForeignKeyConstraint baseTableName="tc_game_session_state" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_session_state_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_session_state_running">
+    <addUniqueConstraint tableName="tc_game_session_state" columnNames="runningkey"
+      constraintName="uq_gm_session_state_running" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_session_state">
+    <sql>
+      ALTER TABLE tc_game_session_state ADD CONSTRAINT ck_gm_session_state
+        CHECK ((state = 'running' AND runningkey IS NOT NULL AND runningkey = 1)
+          OR (state = 'stopped' AND runningkey IS NULL))
+    </sql>
+  </changeSet>
+
+  <changeSet author="traccar-tool" id="tc_game_session_settings">
     <createTable tableName="tc_game_session_settings">
       <column name="gamesessionid" type="BIGINT">
         <constraints primaryKey="true" primaryKeyName="pk_gm_session_settings" nullable="false" />
@@ -283,9 +92,13 @@
       <column name="settings" type="CLOB"><constraints nullable="false" /></column>
       <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_settings_session">
     <addForeignKeyConstraint baseTableName="tc_game_session_settings" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_settings_session" />
+  </changeSet>
 
+  <changeSet author="traccar-tool" id="tc_game_session_credentials">
     <createTable tableName="tc_game_session_credentials">
       <column name="gamesessionid" type="BIGINT">
         <constraints primaryKey="true" primaryKeyName="pk_gm_session_credentials" nullable="false" />
@@ -293,9 +106,13 @@
       <column name="revision" type="BIGINT"><constraints nullable="false" /></column>
       <column name="ciphertext" type="CLOB"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_credentials_session">
     <addForeignKeyConstraint baseTableName="tc_game_session_credentials" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_credentials_session" />
+  </changeSet>
 
+  <changeSet author="traccar-tool" id="tc_game_session_checkpoints">
     <createTable tableName="tc_game_session_checkpoints">
       <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
       <column name="component" type="VARCHAR(32)"><constraints nullable="false" /></column>
@@ -304,11 +121,18 @@
       <column name="document" type="CLOB"><constraints nullable="false" /></column>
       <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_session_checkpoints">
     <addPrimaryKey tableName="tc_game_session_checkpoints" columnNames="gamesessionid,component"
       constraintName="pk_gm_session_checkpoints" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_checkpoints_session">
     <addForeignKeyConstraint baseTableName="tc_game_session_checkpoints" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_checkpoints_session" />
+  </changeSet>
 
+  <!-- data: the validated JSON of an execution event, at most 4 KB. -->
+  <changeSet author="traccar-tool" id="tc_game_session_logs">
     <createTable tableName="tc_game_session_logs">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_session_logs" nullable="false" />
@@ -317,18 +141,91 @@
       <column name="category" type="VARCHAR(32)"><constraints nullable="false" /></column>
       <column name="occurredat" type="DATETIME(3)"><constraints nullable="false" /></column>
       <column name="message" type="TEXT"><constraints nullable="false" /></column>
+      <column name="data" type="CLOB" />
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_logs_session">
     <addForeignKeyConstraint baseTableName="tc_game_session_logs" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_logs_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_logs_session">
     <createIndex tableName="tc_game_session_logs" indexName="idx_gm_logs_session">
       <column name="gamesessionid" /><column name="id" />
     </createIndex>
+  </changeSet>
 
-    <!-- The lease points at the executing session of model 2. -->
-    <addForeignKeyConstraint baseTableName="tc_game_controller" baseColumnNames="gamesessionid"
-      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_controller_session"
+  <!--
+    The desired device list (rows of name, device identifier, role and role number), validated on every write and
+    applied by device setup. One revisioned document per session; no row is revision 0, an empty list.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_device_lists">
+    <createTable tableName="tc_game_device_lists">
+      <column name="gamesessionid" type="BIGINT">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_device_lists" nullable="false" />
+      </column>
+      <column name="revision" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="data" type="CLOB"><constraints nullable="false" /></column>
+      <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_device_lists_session">
+    <addForeignKeyConstraint baseTableName="tc_game_device_lists" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_device_lists_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_device_lists_revision">
+    <sql>
+      ALTER TABLE tc_game_device_lists ADD CONSTRAINT ck_gm_device_lists_revision CHECK (revision &gt;= 1)
+    </sql>
+  </changeSet>
+
+  <changeSet author="traccar-tool" id="tc_game_geofence_plans">
+    <createTable tableName="tc_game_geofence_plans">
+      <column name="gamesessionid" type="BIGINT">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_geofence_plans" nullable="false" />
+      </column>
+      <column name="revision" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="data" type="CLOB"><constraints nullable="false" /></column>
+      <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_geofence_plans_session">
+    <addForeignKeyConstraint baseTableName="tc_game_geofence_plans" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_geofence_plans_session" />
+  </changeSet>
+
+  <!-- The server-wide controller lease. -->
+
+  <!-- One server-wide lease row (id 1). The epoch only ever increases, also across restarts. -->
+  <changeSet author="traccar-tool" id="tc_game_controller">
+    <createTable tableName="tc_game_controller">
+      <column name="id" type="INT"><constraints primaryKey="true" nullable="false" /></column>
+      <column name="epoch" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="state" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="userid" type="INT" />
+      <column name="userlabel" type="VARCHAR(128)" />
+      <column name="instanceid" type="VARCHAR(64)" />
+      <column name="label" type="VARCHAR(128)" />
+      <column name="acquiredat" type="TIMESTAMP(3)" />
+      <column name="renewedat" type="TIMESTAMP(3)" />
+      <column name="expiresat" type="TIMESTAMP(3)" />
+      <column name="endedat" type="TIMESTAMP(3)" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_game_controller_user">
+    <addForeignKeyConstraint baseTableName="tc_game_controller" baseColumnNames="userid"
+      referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_game_controller_user"
       onDelete="SET NULL" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_controller-seed">
+    <insert tableName="tc_game_controller">
+      <column name="id" valueNumeric="1" />
+      <column name="epoch" valueNumeric="0" />
+      <column name="state" value="free" />
+    </insert>
+  </changeSet>
 
+  <!-- Lease acquisitions, takeovers, releases, expiries and restarts, game starts and stops, and unfenced edits. -->
+  <changeSet author="traccar-tool" id="tc_game_controller_history">
     <createTable tableName="tc_game_controller_history">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_controller_history" nullable="false" />
@@ -343,26 +240,30 @@
       <column name="detail" type="VARCHAR(512)" />
       <column name="occurredat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_controller_history_event">
     <createIndex tableName="tc_game_controller_history" indexName="idx_gm_controller_history_event">
       <column name="event" /><column name="id" />
     </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_controller_history_user">
     <addForeignKeyConstraint baseTableName="tc_game_controller_history" baseColumnNames="userid"
       referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_controller_history_user"
       onDelete="SET NULL" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_controller_history_session">
     <addForeignKeyConstraint baseTableName="tc_game_controller_history" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id"
       constraintName="fk_gm_controller_history_session" onDelete="SET NULL" />
-
-    <addColumn tableName="tc_drawings">
-      <column name="gamesessionid" type="BIGINT" />
-    </addColumn>
-    <addForeignKeyConstraint baseTableName="tc_drawings" baseColumnNames="gamesessionid"
-      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_drawings_session"
-      onDelete="CASCADE" />
   </changeSet>
 
   <!-- Members and the Traccar resources a session owns. -->
-  <changeSet author="traccar-tool" id="game-model-2-members">
+
+  <!--
+    Numbers are never reused, also after retirement; the spectator is always number 1. An account is bound in at
+    most one session; a tracker at most once per session.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_session_members">
     <createTable tableName="tc_game_session_members">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_members" nullable="false" />
@@ -377,24 +278,56 @@
       <column name="createdat" type="DATETIME(3)"><constraints nullable="false" /></column>
       <column name="retiredat" type="DATETIME(3)" />
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_members_session_id">
     <addUniqueConstraint tableName="tc_game_session_members" columnNames="gamesessionid,id"
       constraintName="uq_gm_members_session_id" />
-    <!-- Numbers are never reused, also after retirement; the spectator is always number 1. -->
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_members_number">
     <addUniqueConstraint tableName="tc_game_session_members" columnNames="gamesessionid,role,number"
       constraintName="uq_gm_members_number" />
-    <!-- An account is bound in at most one session; a tracker at most once per session. -->
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_members_user">
     <addUniqueConstraint tableName="tc_game_session_members" columnNames="userid" constraintName="uq_gm_members_user" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_members_tracker">
     <addUniqueConstraint tableName="tc_game_session_members" columnNames="gamesessionid,trackerid"
       constraintName="uq_gm_members_tracker" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_members_session">
     <addForeignKeyConstraint baseTableName="tc_game_session_members" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_members_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_members_user">
     <addForeignKeyConstraint baseTableName="tc_game_session_members" baseColumnNames="userid"
       referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_members_user"
       onDelete="SET NULL" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_members_tracker">
     <addForeignKeyConstraint baseTableName="tc_game_session_members" baseColumnNames="trackerid"
       referencedTableName="tc_devices" referencedColumnNames="id" constraintName="fk_gm_members_tracker"
       onDelete="SET NULL" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_members_role">
+    <sql>
+      ALTER TABLE tc_game_session_members ADD CONSTRAINT ck_gm_members_role
+        CHECK (role IN ('player', 'supporter', 'hunter', 'spectator'))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_members_number">
+    <sql>
+      ALTER TABLE tc_game_session_members ADD CONSTRAINT ck_gm_members_number
+        CHECK (number &gt;= 1 AND (role &lt;&gt; 'spectator' OR number = 1))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_members_state">
+    <sql>
+      ALTER TABLE tc_game_session_members ADD CONSTRAINT ck_gm_members_state
+        CHECK ((state = 'active' AND retiredat IS NULL) OR (state = 'retired' AND retiredat IS NOT NULL))
+    </sql>
+  </changeSet>
 
+  <changeSet author="traccar-tool" id="tc_game_mirrors">
     <createTable tableName="tc_game_mirrors">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_mirrors" nullable="false" />
@@ -406,23 +339,52 @@
       <column name="destinationmemberid" type="BIGINT" />
       <column name="state" type="VARCHAR(16)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_mirrors_device">
     <addUniqueConstraint tableName="tc_game_mirrors" columnNames="deviceid" constraintName="uq_gm_mirrors_device" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_mirrors_role">
     <addUniqueConstraint tableName="tc_game_mirrors" columnNames="sourcememberid,destinationrole"
       constraintName="uq_gm_mirrors_role" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_mirrors_member">
     <addUniqueConstraint tableName="tc_game_mirrors" columnNames="sourcememberid,destinationmemberid"
       constraintName="uq_gm_mirrors_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_mirrors_session">
     <addForeignKeyConstraint baseTableName="tc_game_mirrors" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_mirrors_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_mirrors_device">
     <addForeignKeyConstraint baseTableName="tc_game_mirrors" baseColumnNames="deviceid"
       referencedTableName="tc_devices" referencedColumnNames="id" constraintName="fk_gm_mirrors_device"
       onDelete="SET NULL" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_mirrors_source">
     <addForeignKeyConstraint baseTableName="tc_game_mirrors" baseColumnNames="gamesessionid,sourcememberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_mirrors_source" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_mirrors_destination">
     <addForeignKeyConstraint baseTableName="tc_game_mirrors" baseColumnNames="gamesessionid,destinationmemberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_mirrors_destination" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_mirrors_destination">
+    <sql>
+      ALTER TABLE tc_game_mirrors ADD CONSTRAINT ck_gm_mirrors_destination
+        CHECK ((destinationrole IS NOT NULL AND destinationrole IN ('player', 'supporter', 'hunter')
+            AND destinationmemberid IS NULL)
+          OR (destinationrole IS NULL AND destinationmemberid IS NOT NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_mirrors_state">
+    <sql>
+      ALTER TABLE tc_game_mirrors ADD CONSTRAINT ck_gm_mirrors_state CHECK (state IN ('active', 'retiring'))
+    </sql>
+  </changeSet>
 
+  <changeSet author="traccar-tool" id="tc_game_session_groups">
     <createTable tableName="tc_game_session_groups">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_session_groups" nullable="false" />
@@ -433,29 +395,35 @@
       <column name="memberid" type="BIGINT" />
       <column name="state" type="VARCHAR(16)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_groups_group">
     <addUniqueConstraint tableName="tc_game_session_groups" columnNames="groupid" constraintName="uq_gm_groups_group" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_groups_purpose">
     <addUniqueConstraint tableName="tc_game_session_groups" columnNames="gamesessionid,purpose,memberid"
       constraintName="uq_gm_groups_purpose" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_groups_session">
     <addForeignKeyConstraint baseTableName="tc_game_session_groups" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_groups_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_groups_group">
     <addForeignKeyConstraint baseTableName="tc_game_session_groups" baseColumnNames="groupid"
       referencedTableName="tc_groups" referencedColumnNames="id" constraintName="fk_gm_groups_group"
       onDelete="SET NULL" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_groups_member">
     <addForeignKeyConstraint baseTableName="tc_game_session_groups" baseColumnNames="gamesessionid,memberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_groups_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_groups_state">
+    <sql>
+      ALTER TABLE tc_game_session_groups ADD CONSTRAINT ck_gm_groups_state CHECK (state IN ('active', 'retiring'))
+    </sql>
+  </changeSet>
 
-    <createTable tableName="tc_game_geofence_plans">
-      <column name="gamesessionid" type="BIGINT">
-        <constraints primaryKey="true" primaryKeyName="pk_gm_geofence_plans" nullable="false" />
-      </column>
-      <column name="revision" type="BIGINT"><constraints nullable="false" /></column>
-      <column name="data" type="CLOB"><constraints nullable="false" /></column>
-      <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
-    </createTable>
-    <addForeignKeyConstraint baseTableName="tc_game_geofence_plans" baseColumnNames="gamesessionid"
-      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_geofence_plans_session" />
-
+  <changeSet author="traccar-tool" id="tc_game_session_geofences">
     <createTable tableName="tc_game_session_geofences">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_session_geofences" nullable="false" />
@@ -466,57 +434,203 @@
       <column name="purpose" type="VARCHAR(32)"><constraints nullable="false" /></column>
       <column name="state" type="VARCHAR(16)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_geofences_geofence">
     <addUniqueConstraint tableName="tc_game_session_geofences" columnNames="geofenceid"
       constraintName="uq_gm_geofences_geofence" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_geofences_plan">
     <addUniqueConstraint tableName="tc_game_session_geofences" columnNames="gamesessionid,plankey"
       constraintName="uq_gm_geofences_plan" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_geofences_session">
     <addForeignKeyConstraint baseTableName="tc_game_session_geofences" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_geofences_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_geofences_geofence">
     <addForeignKeyConstraint baseTableName="tc_game_session_geofences" baseColumnNames="geofenceid"
       referencedTableName="tc_geofences" referencedColumnNames="id" constraintName="fk_gm_geofences_geofence"
       onDelete="SET NULL" />
   </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_geofences_state">
+    <sql>
+      ALTER TABLE tc_game_session_geofences ADD CONSTRAINT ck_gm_geofences_state
+        CHECK (state IN ('active', 'retiring'))
+    </sql>
+  </changeSet>
 
-  <!-- Timetables, requests and joker accounting. -->
-  <changeSet author="traccar-tool" id="game-model-2-requests">
+  <!-- The server-run timetable. -->
+
+  <!-- The plan revision (changed only by edits, never by execution) and the execution toggle. -->
+  <changeSet author="traccar-tool" id="tc_game_timetables">
     <createTable tableName="tc_game_timetables">
       <column name="gamesessionid" type="BIGINT">
         <constraints primaryKey="true" primaryKeyName="pk_gm_timetables" nullable="false" />
       </column>
       <column name="revision" type="BIGINT"><constraints nullable="false" /></column>
-      <column name="headers" type="CLOB"><constraints nullable="false" /></column>
-      <column name="source" type="CLOB"><constraints nullable="false" /></column>
+      <column name="enabled" type="BOOLEAN"><constraints nullable="false" /></column>
+      <column name="enabledchangedat" type="DATETIME(3)" />
       <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_timetables_session">
     <addForeignKeyConstraint baseTableName="tc_game_timetables" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_timetables_session" />
+  </changeSet>
 
+  <!--
+    The columns (player and supporter members) and their order. Retired members stay listed so their history
+    remains visible.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_timetable_participants">
+    <createTable tableName="tc_game_timetable_participants">
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="memberid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="ordinal" type="INT"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_timetable_participants">
+    <addPrimaryKey tableName="tc_game_timetable_participants" columnNames="gamesessionid,memberid"
+      constraintName="pk_gm_timetable_participants" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_tt_participants_session">
+    <addForeignKeyConstraint baseTableName="tc_game_timetable_participants" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_tt_participants_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_tt_participants_member">
+    <addForeignKeyConstraint baseTableName="tc_game_timetable_participants" baseColumnNames="gamesessionid,memberid"
+      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_tt_participants_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_tt_participants_ordinal">
+    <sql>
+      ALTER TABLE tc_game_timetable_participants ADD CONSTRAINT ck_gm_tt_participants_ordinal
+        CHECK (ordinal &gt;= 0)
+    </sql>
+  </changeSet>
+
+  <!--
+    The rows. activeat equals scheduledat unless the slot is removed, so the unique (gamesessionid, activeat) allows
+    one live slot per time. Moving a slot changes only scheduledat.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_timetable_slots">
+    <createTable tableName="tc_game_timetable_slots">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_timetable_slots" nullable="false" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="scheduledat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="state" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="claimedat" type="DATETIME(3)" />
+      <column name="finishedat" type="DATETIME(3)" />
+      <column name="activeat" type="DATETIME(3)" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_slots_session_id">
+    <addUniqueConstraint tableName="tc_game_timetable_slots" columnNames="gamesessionid,id"
+      constraintName="uq_gm_slots_session_id" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_slots_active_time">
+    <addUniqueConstraint tableName="tc_game_timetable_slots" columnNames="gamesessionid,activeat"
+      constraintName="uq_gm_slots_active_time" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_slots_session">
+    <addForeignKeyConstraint baseTableName="tc_game_timetable_slots" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_slots_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_slots_due">
+    <createIndex tableName="tc_game_timetable_slots" indexName="idx_gm_slots_due">
+      <column name="gamesessionid" /><column name="state" /><column name="scheduledat" />
+    </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_slots_state">
+    <sql>
+      ALTER TABLE tc_game_timetable_slots ADD CONSTRAINT ck_gm_slots_state
+        CHECK ((state IN ('scheduled', 'claimed', 'done') AND activeat IS NOT NULL AND activeat = scheduledat)
+          OR (state = 'removed' AND activeat IS NULL))
+    </sql>
+  </changeSet>
+
+  <!--
+    The cells. An absent or blank cell has no entry. Removed slots and cancelled entries are kept, because
+    tc_game_fake_ping_plans references entries.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_timetable_entries">
     <createTable tableName="tc_game_timetable_entries">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_timetable_entries" nullable="false" />
       </column>
       <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="slotid" type="BIGINT"><constraints nullable="false" /></column>
       <column name="memberid" type="BIGINT"><constraints nullable="false" /></column>
-      <column name="scheduledat" type="DATETIME(3)"><constraints nullable="false" /></column>
       <column name="content" type="VARCHAR(512)"><constraints nullable="false" /></column>
-      <column name="active" type="BOOLEAN"><constraints nullable="false" /></column>
-      <column name="revision" type="BIGINT"><constraints nullable="false" /></column>
       <column name="status" type="VARCHAR(16)"><constraints nullable="false" /></column>
       <column name="statusat" type="DATETIME(3)" />
+      <column name="reason" type="VARCHAR(32)" />
+      <column name="detail" type="VARCHAR(512)" />
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_entries_session_id">
     <addUniqueConstraint tableName="tc_game_timetable_entries" columnNames="gamesessionid,id"
       constraintName="uq_gm_entries_session_id" />
-    <addUniqueConstraint tableName="tc_game_timetable_entries" columnNames="gamesessionid,scheduledat,memberid"
-      constraintName="uq_gm_entries_slot" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_entries_cell">
+    <addUniqueConstraint tableName="tc_game_timetable_entries" columnNames="slotid,memberid"
+      constraintName="uq_gm_entries_cell" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_entries_session">
     <addForeignKeyConstraint baseTableName="tc_game_timetable_entries" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_entries_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_entries_slot">
+    <addForeignKeyConstraint baseTableName="tc_game_timetable_entries" baseColumnNames="gamesessionid,slotid"
+      referencedTableName="tc_game_timetable_slots" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_entries_slot" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_entries_member">
     <addForeignKeyConstraint baseTableName="tc_game_timetable_entries" baseColumnNames="gamesessionid,memberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_entries_member" />
-    <createIndex tableName="tc_game_timetable_entries" indexName="idx_gm_entries_due">
-      <column name="gamesessionid" /><column name="active" /><column name="scheduledat" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_entries_member">
+    <createIndex tableName="tc_game_timetable_entries" indexName="idx_gm_entries_member">
+      <column name="gamesessionid" /><column name="memberid" /><column name="status" />
     </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_entries_status">
+    <sql>
+      ALTER TABLE tc_game_timetable_entries ADD CONSTRAINT ck_gm_entries_status
+        CHECK (status IN ('scheduled', 'sent', 'skipped', 'failed', 'cancelled'))
+    </sql>
+  </changeSet>
 
+  <!-- Recorded changesets (changeId, request hash, result), so a retried changeset answers its recorded result. -->
+  <changeSet author="traccar-tool" id="tc_game_timetable_changes">
+    <createTable tableName="tc_game_timetable_changes">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_timetable_changes" nullable="false" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="changeid" type="VARCHAR(64)"><constraints nullable="false" /></column>
+      <column name="requesthash" type="VARCHAR(64)"><constraints nullable="false" /></column>
+      <column name="result" type="CLOB"><constraints nullable="false" /></column>
+      <column name="createdat" type="DATETIME(3)"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_timetable_changes">
+    <addUniqueConstraint tableName="tc_game_timetable_changes" columnNames="gamesessionid,changeid"
+      constraintName="uq_gm_timetable_changes" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_timetable_changes_session">
+    <addForeignKeyConstraint baseTableName="tc_game_timetable_changes" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_timetable_changes_session" />
+  </changeSet>
+
+  <!-- Requests and joker accounting. -->
+
+  <changeSet author="traccar-tool" id="tc_game_requests">
     <createTable tableName="tc_game_requests">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_requests" nullable="false" />
@@ -536,29 +650,44 @@
       <column name="detail" type="VARCHAR(512)" />
       <column name="epoch" type="BIGINT" />
       <column name="createdat" type="DATETIME(3)"><constraints nullable="false" /></column>
-      <column name="expiresat" type="DATETIME(3)"><constraints nullable="false" /></column>
       <column name="decidedat" type="DATETIME(3)" />
       <column name="completedat" type="DATETIME(3)" />
       <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_requests_session_id">
     <addUniqueConstraint tableName="tc_game_requests" columnNames="gamesessionid,id"
       constraintName="uq_gm_requests_session_id" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_requests_session">
     <addForeignKeyConstraint baseTableName="tc_game_requests" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_requests_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_requests_requester">
     <addForeignKeyConstraint baseTableName="tc_game_requests" baseColumnNames="gamesessionid,requestermemberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_requests_requester" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_requests_target">
     <addForeignKeyConstraint baseTableName="tc_game_requests" baseColumnNames="gamesessionid,targetmemberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_requests_target" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_requests_session_status">
     <createIndex tableName="tc_game_requests" indexName="idx_gm_requests_session_status">
       <column name="gamesessionid" /><column name="status" />
     </createIndex>
-    <createIndex tableName="tc_game_requests" indexName="idx_gm_requests_status_expiry">
-      <column name="status" /><column name="expiresat" />
-    </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_requests_status">
+    <sql>
+      ALTER TABLE tc_game_requests ADD CONSTRAINT ck_gm_requests_status
+        CHECK (status IN ('pending', 'approved', 'executing', 'succeeded', 'failed', 'rejected', 'expired',
+          'cancelled'))
+    </sql>
+  </changeSet>
 
-    <!-- Jokers that members hold. -->
+  <!-- Jokers that members hold. -->
+  <changeSet author="traccar-tool" id="tc_game_jokers">
     <createTable tableName="tc_game_jokers">
       <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
       <column name="memberid" type="BIGINT"><constraints nullable="false" /></column>
@@ -567,14 +696,33 @@
       <column name="used" type="INT"><constraints nullable="false" /></column>
       <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_jokers">
     <addPrimaryKey tableName="tc_game_jokers" columnNames="gamesessionid,memberid,type" constraintName="pk_gm_jokers" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_jokers_session">
     <addForeignKeyConstraint baseTableName="tc_game_jokers" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_jokers_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_jokers_member">
     <addForeignKeyConstraint baseTableName="tc_game_jokers" baseColumnNames="gamesessionid,memberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_jokers_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_jokers_type">
+    <sql>
+      ALTER TABLE tc_game_jokers ADD CONSTRAINT ck_gm_jokers_type
+        CHECK (type IN ('hunterPositions', 'fakePing', 'break'))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_jokers_quantities">
+    <sql>
+      ALTER TABLE tc_game_jokers ADD CONSTRAINT ck_gm_jokers_quantities CHECK (granted &gt;= 0 AND used &gt;= 0)
+    </sql>
+  </changeSet>
 
-    <!-- The hunters' shared pool: one row per session and pool type. -->
+  <!-- The hunters' shared pool: one row per session and pool type. -->
+  <changeSet author="traccar-tool" id="tc_game_joker_pools">
     <createTable tableName="tc_game_joker_pools">
       <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
       <column name="type" type="VARCHAR(32)"><constraints nullable="false" /></column>
@@ -582,11 +730,29 @@
       <column name="used" type="INT"><constraints nullable="false" /></column>
       <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
-    <addPrimaryKey tableName="tc_game_joker_pools" columnNames="gamesessionid,type" constraintName="pk_gm_joker_pools" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_joker_pools">
+    <addPrimaryKey tableName="tc_game_joker_pools" columnNames="gamesessionid,type"
+      constraintName="pk_gm_joker_pools" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_joker_pools_session">
     <addForeignKeyConstraint baseTableName="tc_game_joker_pools" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_joker_pools_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_joker_pools_type">
+    <sql>
+      ALTER TABLE tc_game_joker_pools ADD CONSTRAINT ck_gm_joker_pools_type CHECK (type IN ('speedhunt'))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_joker_pools_quantities">
+    <sql>
+      ALTER TABLE tc_game_joker_pools ADD CONSTRAINT ck_gm_joker_pools_quantities
+        CHECK (granted &gt;= 0 AND used &gt;= 0)
+    </sql>
+  </changeSet>
 
-    <!-- Accounting only: the plan of a fake or a planned break lives in its own table. -->
+  <!-- Accounting only: the plan of a fake or a planned break lives in its own table. -->
+  <changeSet author="traccar-tool" id="tc_game_joker_reservations">
     <createTable tableName="tc_game_joker_reservations">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_joker_reservations" nullable="false" />
@@ -600,20 +766,45 @@
       <column name="createdat" type="DATETIME(3)"><constraints nullable="false" /></column>
       <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_reservations_session_id">
     <addUniqueConstraint tableName="tc_game_joker_reservations" columnNames="gamesessionid,id"
       constraintName="uq_gm_reservations_session_id" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_reservations_session">
     <addForeignKeyConstraint baseTableName="tc_game_joker_reservations" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_reservations_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_reservations_member">
     <addForeignKeyConstraint baseTableName="tc_game_joker_reservations" baseColumnNames="gamesessionid,memberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_reservations_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_reservations_request">
     <addForeignKeyConstraint baseTableName="tc_game_joker_reservations" baseColumnNames="gamesessionid,requestid"
       referencedTableName="tc_game_requests" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_reservations_request" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_reservations_status">
     <createIndex tableName="tc_game_joker_reservations" indexName="idx_gm_reservations_status">
       <column name="gamesessionid" /><column name="status" />
     </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_reservations_owner">
+    <sql>
+      ALTER TABLE tc_game_joker_reservations ADD CONSTRAINT ck_gm_reservations_owner
+        CHECK ((type = 'speedhunt' AND memberid IS NULL)
+          OR (type IN ('hunterPositions', 'fakePing', 'break') AND memberid IS NOT NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_reservations_status">
+    <sql>
+      ALTER TABLE tc_game_joker_reservations ADD CONSTRAINT ck_gm_reservations_status
+        CHECK (status IN ('reserved', 'consumed', 'released'))
+    </sql>
+  </changeSet>
 
+  <changeSet author="traccar-tool" id="tc_game_joker_ledger">
     <createTable tableName="tc_game_joker_ledger">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_joker_ledger" nullable="false" />
@@ -629,25 +820,43 @@
       <column name="detail" type="VARCHAR(512)" />
       <column name="occurredat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_ledger_session">
     <addForeignKeyConstraint baseTableName="tc_game_joker_ledger" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_ledger_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_ledger_member">
     <addForeignKeyConstraint baseTableName="tc_game_joker_ledger" baseColumnNames="gamesessionid,memberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_ledger_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_ledger_request">
     <addForeignKeyConstraint baseTableName="tc_game_joker_ledger" baseColumnNames="gamesessionid,requestid"
       referencedTableName="tc_game_requests" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_ledger_request" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_ledger_reservation">
     <addForeignKeyConstraint baseTableName="tc_game_joker_ledger" baseColumnNames="gamesessionid,reservationid"
       referencedTableName="tc_game_joker_reservations" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_ledger_reservation" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_ledger_session">
     <createIndex tableName="tc_game_joker_ledger" indexName="idx_gm_ledger_session">
       <column name="gamesessionid" /><column name="id" />
     </createIndex>
   </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_ledger_owner">
+    <sql>
+      ALTER TABLE tc_game_joker_ledger ADD CONSTRAINT ck_gm_ledger_owner
+        CHECK ((type = 'speedhunt' AND memberid IS NULL)
+          OR (type IN ('hunterPositions', 'fakePing', 'break') AND memberid IS NOT NULL))
+    </sql>
+  </changeSet>
 
   <!-- Current game state and operations. -->
-  <changeSet author="traccar-tool" id="game-model-2-state">
-    <!-- Lock target and revision of one player or supporter; hunter requests carry the revision. -->
+
+  <!-- Lock target and revision of one player or supporter; hunter requests carry the revision. -->
+  <changeSet author="traccar-tool" id="tc_game_member_state">
     <createTable tableName="tc_game_member_state">
       <column name="memberid" type="BIGINT">
         <constraints primaryKey="true" primaryKeyName="pk_gm_member_state" nullable="false" />
@@ -656,12 +865,18 @@
       <column name="revision" type="BIGINT"><constraints nullable="false" /></column>
       <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_member_state_session">
     <addForeignKeyConstraint baseTableName="tc_game_member_state" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_member_state_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_member_state_member">
     <addForeignKeyConstraint baseTableName="tc_game_member_state" baseColumnNames="gamesessionid,memberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_member_state_member" />
+  </changeSet>
 
+  <changeSet author="traccar-tool" id="tc_game_catches">
     <createTable tableName="tc_game_catches">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_catches" nullable="false" />
@@ -673,16 +888,34 @@
       <column name="activememberid" type="BIGINT" />
       <column name="actor" type="VARCHAR(128)" />
     </createTable>
-    <addUniqueConstraint tableName="tc_game_catches" columnNames="activememberid" constraintName="uq_gm_catches_active" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_catches_active">
+    <addUniqueConstraint tableName="tc_game_catches" columnNames="activememberid"
+      constraintName="uq_gm_catches_active" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_catches_session">
     <addForeignKeyConstraint baseTableName="tc_game_catches" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_catches_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_catches_member">
     <addForeignKeyConstraint baseTableName="tc_game_catches" baseColumnNames="gamesessionid,memberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_catches_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_catches_member">
     <createIndex tableName="tc_game_catches" indexName="idx_gm_catches_member">
       <column name="gamesessionid" /><column name="memberid" /><column name="caughtat" />
     </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_catches_active">
+    <sql>
+      ALTER TABLE tc_game_catches ADD CONSTRAINT ck_gm_catches_active
+        CHECK ((releasedat IS NULL AND activememberid IS NOT NULL AND activememberid = memberid)
+          OR (releasedat IS NOT NULL AND activememberid IS NULL AND releasedat &gt;= caughtat))
+    </sql>
+  </changeSet>
 
+  <changeSet author="traccar-tool" id="tc_game_speedhunts">
     <createTable tableName="tc_game_speedhunts">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_speedhunts" nullable="false" />
@@ -701,26 +934,51 @@
       <column name="reservationid" type="BIGINT" />
       <column name="activememberid" type="BIGINT" />
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_speedhunts_session_id">
     <addUniqueConstraint tableName="tc_game_speedhunts" columnNames="gamesessionid,id"
       constraintName="uq_gm_speedhunts_session_id" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_speedhunts_active">
     <addUniqueConstraint tableName="tc_game_speedhunts" columnNames="activememberid"
       constraintName="uq_gm_speedhunts_active" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_speedhunts_session">
     <addForeignKeyConstraint baseTableName="tc_game_speedhunts" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_speedhunts_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_speedhunts_target">
     <addForeignKeyConstraint baseTableName="tc_game_speedhunts" baseColumnNames="gamesessionid,targetmemberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_speedhunts_target" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_speedhunts_request">
     <addForeignKeyConstraint baseTableName="tc_game_speedhunts" baseColumnNames="gamesessionid,requestid"
       referencedTableName="tc_game_requests" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_speedhunts_request" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_speedhunts_reservation">
     <addForeignKeyConstraint baseTableName="tc_game_speedhunts" baseColumnNames="gamesessionid,reservationid"
       referencedTableName="tc_game_joker_reservations" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_speedhunts_reservation" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_speedhunts_target">
     <createIndex tableName="tc_game_speedhunts" indexName="idx_gm_speedhunts_target">
       <column name="gamesessionid" /><column name="targetmemberid" /><column name="startedat" />
     </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_speedhunts_active">
+    <sql>
+      ALTER TABLE tc_game_speedhunts ADD CONSTRAINT ck_gm_speedhunts_active
+        CHECK ((endedat IS NULL AND outcome IS NULL AND activememberid IS NOT NULL
+            AND activememberid = targetmemberid)
+          OR (endedat IS NOT NULL AND outcome IS NOT NULL AND outcome IN ('completed', 'terminated')
+            AND activememberid IS NULL))
+    </sql>
+  </changeSet>
 
-    <!-- One row per timetable fake or speedhunt fake; the reservation holds the joker. -->
+  <!-- One row per timetable fake or speedhunt fake; the reservation holds the joker. -->
+  <changeSet author="traccar-tool" id="tc_game_fake_ping_plans">
     <createTable tableName="tc_game_fake_ping_plans">
       <column name="reservationid" type="BIGINT">
         <constraints primaryKey="true" primaryKeyName="pk_gm_fake_ping_plans" nullable="false" />
@@ -735,28 +993,61 @@
       <column name="openentryid" type="BIGINT" />
       <column name="unboundmemberid" type="BIGINT" />
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_fake_plans_session_id">
     <addUniqueConstraint tableName="tc_game_fake_ping_plans" columnNames="gamesessionid,reservationid"
       constraintName="uq_gm_fake_plans_session_id" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_fake_plans_open_entry">
     <addUniqueConstraint tableName="tc_game_fake_ping_plans" columnNames="openentryid"
       constraintName="uq_gm_fake_plans_open_entry" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_fake_plans_unbound">
     <addUniqueConstraint tableName="tc_game_fake_ping_plans" columnNames="unboundmemberid"
       constraintName="uq_gm_fake_plans_unbound" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_fake_plans_session">
     <addForeignKeyConstraint baseTableName="tc_game_fake_ping_plans" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_fake_plans_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_fake_plans_reservation">
     <addForeignKeyConstraint baseTableName="tc_game_fake_ping_plans" baseColumnNames="gamesessionid,reservationid"
       referencedTableName="tc_game_joker_reservations" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_fake_plans_reservation" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_fake_plans_member">
     <addForeignKeyConstraint baseTableName="tc_game_fake_ping_plans" baseColumnNames="gamesessionid,memberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_fake_plans_member" />
-    <addForeignKeyConstraint baseTableName="tc_game_fake_ping_plans" baseColumnNames="gamesessionid,timetableentryid"
-      referencedTableName="tc_game_timetable_entries" referencedColumnNames="gamesessionid,id"
-      constraintName="fk_gm_fake_plans_entry" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_fake_plans_run">
     <addForeignKeyConstraint baseTableName="tc_game_fake_ping_plans" baseColumnNames="gamesessionid,boundrunid"
       referencedTableName="tc_game_speedhunts" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_fake_plans_run" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_fake_plans_entry">
+    <addForeignKeyConstraint baseTableName="tc_game_fake_ping_plans" baseColumnNames="gamesessionid,timetableentryid"
+      referencedTableName="tc_game_timetable_entries" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_fake_plans_entry" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_fake_plans_use">
+    <sql>
+      ALTER TABLE tc_game_fake_ping_plans ADD CONSTRAINT ck_gm_fake_plans_use
+        CHECK ((timetableentryid IS NOT NULL AND pingnumber IS NULL AND boundrunid IS NULL
+            AND unboundmemberid IS NULL AND (openentryid IS NULL OR openentryid = timetableentryid))
+          OR (timetableentryid IS NULL AND pingnumber IS NOT NULL AND pingnumber &gt;= 1 AND openentryid IS NULL
+            AND (unboundmemberid IS NULL OR (unboundmemberid = memberid AND boundrunid IS NULL))))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_fake_plans_position">
+    <sql>
+      ALTER TABLE tc_game_fake_ping_plans ADD CONSTRAINT ck_gm_fake_plans_position
+        CHECK (latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)
+    </sql>
+  </changeSet>
 
-    <!-- A logical ping that reached its audiences; a live ping counts once, on its first delivered sample. -->
+  <!-- A logical ping that reached its audiences; a live ping counts once, on its first delivered sample. -->
+  <changeSet author="traccar-tool" id="tc_game_speedhunt_pings">
     <createTable tableName="tc_game_speedhunt_pings">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_speedhunt_pings" nullable="false" />
@@ -770,23 +1061,64 @@
       <column name="requestid" type="BIGINT" />
       <column name="fakeplanid" type="BIGINT" />
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_pings_session_id">
     <addUniqueConstraint tableName="tc_game_speedhunt_pings" columnNames="gamesessionid,id"
       constraintName="uq_gm_pings_session_id" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_pings_number">
     <addUniqueConstraint tableName="tc_game_speedhunt_pings" columnNames="runid,number"
       constraintName="uq_gm_pings_number" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_pings_session">
     <addForeignKeyConstraint baseTableName="tc_game_speedhunt_pings" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_pings_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_pings_run">
     <addForeignKeyConstraint baseTableName="tc_game_speedhunt_pings" baseColumnNames="gamesessionid,runid"
       referencedTableName="tc_game_speedhunts" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_pings_run" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_pings_request">
     <addForeignKeyConstraint baseTableName="tc_game_speedhunt_pings" baseColumnNames="gamesessionid,requestid"
       referencedTableName="tc_game_requests" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_pings_request" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_pings_fake_plan">
     <addForeignKeyConstraint baseTableName="tc_game_speedhunt_pings" baseColumnNames="gamesessionid,fakeplanid"
       referencedTableName="tc_game_fake_ping_plans" referencedColumnNames="gamesessionid,reservationid"
       constraintName="fk_gm_pings_fake_plan" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_pings_number">
+    <sql>
+      ALTER TABLE tc_game_speedhunt_pings ADD CONSTRAINT ck_gm_pings_number CHECK (number &gt;= 1)
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_pings_mode">
+    <sql>
+      ALTER TABLE tc_game_speedhunt_pings ADD CONSTRAINT ck_gm_pings_mode CHECK (mode IN ('static', 'live'))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_pings_source">
+    <sql>
+      ALTER TABLE tc_game_speedhunt_pings ADD CONSTRAINT ck_gm_pings_source
+        CHECK ((source = 'jokerFake' AND fakeplanid IS NOT NULL)
+          OR (source IN ('real', 'operatorFake') AND fakeplanid IS NULL))
+    </sql>
+  </changeSet>
 
-    <!-- Repeated uploads: live pings, manual and geofence live tracking, and live hunter relays. -->
+  <!--
+    Repeated uploads: live pings, manual and geofence live tracking, and live hunter relays. The server ticks every
+    active row at its interval while the game runs, whatever the controller lease does.
+    - usejoker / overallocate: a hunter relay uses one "Get hunter positions" joker with its first tick that
+      delivers (beyond the allocation only with overallocate); overallocate also lets a live speedhunt ping that
+      starts a run use a pool joker beyond the allocation.
+    - pingnumber / startedby: the pingDelivered fields of a live speedhunt ping's first delivered sample.
+    - laststatus / lastreason / lastdelivered: the outcome of the latest tick (sent, skipped, failed, the engine's
+      reason and the audiences that received it), so an execution event is written only when it changes, also
+      across a restart.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_live_uploads">
     <createTable tableName="tc_game_live_uploads">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_live_uploads" nullable="false" />
@@ -807,31 +1139,139 @@
       <column name="state" type="VARCHAR(16)"><constraints nullable="false" /></column>
       <column name="endreason" type="VARCHAR(64)" />
       <column name="reason" type="VARCHAR(512)" />
-      <column name="controllerepoch" type="BIGINT"><constraints nullable="false" /></column>
       <column name="requestid" type="BIGINT" />
       <column name="reservationid" type="BIGINT" />
+      <column name="usejoker" type="BOOLEAN" defaultValueBoolean="false"><constraints nullable="false" /></column>
+      <column name="overallocate" type="BOOLEAN" defaultValueBoolean="false"><constraints nullable="false" /></column>
+      <column name="pingnumber" type="INT" />
+      <column name="startedby" type="VARCHAR(128)" />
+      <column name="laststatus" type="VARCHAR(16)" />
+      <column name="lastreason" type="VARCHAR(32)" />
+      <column name="lastdelivered" type="VARCHAR(40)" />
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_live_uploads_session">
     <addForeignKeyConstraint baseTableName="tc_game_live_uploads" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_live_uploads_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_live_uploads_source">
     <addForeignKeyConstraint baseTableName="tc_game_live_uploads" baseColumnNames="gamesessionid,sourcememberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_live_uploads_source" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_live_uploads_recipient">
     <addForeignKeyConstraint baseTableName="tc_game_live_uploads" baseColumnNames="gamesessionid,recipientmemberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_live_uploads_recipient" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_live_uploads_ping">
     <addForeignKeyConstraint baseTableName="tc_game_live_uploads" baseColumnNames="gamesessionid,pingid"
       referencedTableName="tc_game_speedhunt_pings" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_live_uploads_ping" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_live_uploads_request">
     <addForeignKeyConstraint baseTableName="tc_game_live_uploads" baseColumnNames="gamesessionid,requestid"
       referencedTableName="tc_game_requests" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_live_uploads_request" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_live_uploads_reservation">
     <addForeignKeyConstraint baseTableName="tc_game_live_uploads" baseColumnNames="gamesessionid,reservationid"
       referencedTableName="tc_game_joker_reservations" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_live_uploads_reservation" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_live_uploads_state">
     <createIndex tableName="tc_game_live_uploads" indexName="idx_gm_live_uploads_state">
       <column name="gamesessionid" /><column name="state" />
     </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_live_uploads_purpose">
+    <sql>
+      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_purpose
+        CHECK ((purpose IN ('speedhuntPing', 'manual', 'geofenceAuto') AND sourcememberid IS NOT NULL
+            AND recipientmemberid IS NULL AND (pingid IS NULL OR purpose = 'speedhuntPing'))
+          OR (purpose = 'hunterRelay' AND sourcememberid IS NULL AND recipientmemberid IS NOT NULL
+            AND pingid IS NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_live_uploads_state">
+    <sql>
+      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_state
+        CHECK ((state = 'active' AND endedat IS NULL) OR (state = 'ended' AND endedat IS NOT NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_live_uploads_interval">
+    <sql>
+      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_interval CHECK (intervalseconds &gt;= 1)
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_live_uploads_joker">
+    <sql>
+      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_joker
+        CHECK (usejoker = FALSE OR purpose = 'hunterRelay')
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_live_uploads_ping">
+    <sql>
+      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_ping
+        CHECK (pingnumber IS NULL OR (purpose = 'speedhuntPing' AND pingnumber &gt;= 1))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_live_uploads_last">
+    <sql>
+      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_last
+        CHECK (laststatus IS NULL OR laststatus IN ('sent', 'skipped', 'failed'))
+    </sql>
+  </changeSet>
 
+  <!--
+    One row per one-off hunter relay that delivered: who received the hunters' positions, when, how many hunters,
+    and the request it fulfilled or the joker reservation it used. Live relays keep their rows in
+    tc_game_live_uploads (lastsampleat); the last relay delivery of a member is the newest of both.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_relays">
+    <createTable tableName="tc_game_relays">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_relays" nullable="false" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="recipientmemberid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="deliveredat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="hunters" type="INT"><constraints nullable="false" /></column>
+      <column name="requestid" type="BIGINT" />
+      <column name="reservationid" type="BIGINT" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_relays_session">
+    <addForeignKeyConstraint baseTableName="tc_game_relays" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_relays_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_relays_recipient">
+    <addForeignKeyConstraint baseTableName="tc_game_relays" baseColumnNames="gamesessionid,recipientmemberid"
+      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_relays_recipient" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_relays_request">
+    <addForeignKeyConstraint baseTableName="tc_game_relays" baseColumnNames="gamesessionid,requestid"
+      referencedTableName="tc_game_requests" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_relays_request" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_relays_reservation">
+    <addForeignKeyConstraint baseTableName="tc_game_relays" baseColumnNames="gamesessionid,reservationid"
+      referencedTableName="tc_game_joker_reservations" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_relays_reservation" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_relays_recipient">
+    <createIndex tableName="tc_game_relays" indexName="idx_gm_relays_recipient">
+      <column name="gamesessionid" /><column name="recipientmemberid" /><column name="deliveredat" />
+    </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_relays_hunters">
+    <sql>
+      ALTER TABLE tc_game_relays ADD CONSTRAINT ck_gm_relays_hunters CHECK (hunters &gt;= 1)
+    </sql>
+  </changeSet>
+
+  <changeSet author="traccar-tool" id="tc_game_breaks">
     <createTable tableName="tc_game_breaks">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_breaks" nullable="false" />
@@ -848,25 +1288,57 @@
       <column name="reservationid" type="BIGINT" />
       <column name="activememberid" type="BIGINT" />
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_breaks_active">
     <addUniqueConstraint tableName="tc_game_breaks" columnNames="activememberid" constraintName="uq_gm_breaks_active" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_breaks_session">
     <addForeignKeyConstraint baseTableName="tc_game_breaks" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_breaks_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_breaks_member">
     <addForeignKeyConstraint baseTableName="tc_game_breaks" baseColumnNames="gamesessionid,memberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_breaks_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_breaks_request">
     <addForeignKeyConstraint baseTableName="tc_game_breaks" baseColumnNames="gamesessionid,requestid"
       referencedTableName="tc_game_requests" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_breaks_request" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_breaks_reservation">
     <addForeignKeyConstraint baseTableName="tc_game_breaks" baseColumnNames="gamesessionid,reservationid"
       referencedTableName="tc_game_joker_reservations" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_breaks_reservation" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_breaks_due">
     <createIndex tableName="tc_game_breaks" indexName="idx_gm_breaks_due">
       <column name="gamesessionid" /><column name="state" /><column name="plannedstart" />
     </createIndex>
   </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_breaks_state">
+    <sql>
+      ALTER TABLE tc_game_breaks ADD CONSTRAINT ck_gm_breaks_state
+        CHECK ((state IN ('planned', 'waiting') AND plannedstart IS NOT NULL AND startedat IS NULL
+            AND activememberid IS NULL)
+          OR (state = 'active' AND startedat IS NOT NULL AND deadline IS NOT NULL AND endedat IS NULL
+            AND activememberid IS NOT NULL AND activememberid = memberid)
+          OR (state = 'ended' AND startedat IS NOT NULL AND deadline IS NOT NULL AND endedat IS NOT NULL
+            AND activememberid IS NULL)
+          OR (state IN ('cancelled', 'missed') AND startedat IS NULL AND endedat IS NOT NULL
+            AND activememberid IS NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_breaks_planned_by">
+    <sql>
+      ALTER TABLE tc_game_breaks ADD CONSTRAINT ck_gm_breaks_planned_by
+        CHECK (plannedby IN ('participant', 'operator'))
+    </sql>
+  </changeSet>
 
   <!-- Notifications, proximity, deliveries and the push outbox. -->
-  <changeSet author="traccar-tool" id="game-model-2-notifications">
+
+  <changeSet author="traccar-tool" id="tc_game_notification_state">
     <createTable tableName="tc_game_notification_state">
       <column name="gamesessionid" type="BIGINT">
         <constraints primaryKey="true" primaryKeyName="pk_gm_notification_state" nullable="false" />
@@ -875,10 +1347,15 @@
       <column name="resetat" type="DATETIME(3)" />
       <column name="revision" type="BIGINT"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_notification_state_session">
     <addForeignKeyConstraint baseTableName="tc_game_notification_state" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id"
       constraintName="fk_gm_notification_state_session" />
+  </changeSet>
 
+  <!-- Alert IDs are opaque, case-sensitive ASCII tokens (the MySQL collation changeset below). -->
+  <changeSet author="traccar-tool" id="tc_game_notifications">
     <createTable tableName="tc_game_notifications">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_notifications" nullable="false" />
@@ -897,23 +1374,42 @@
       <column name="message" type="TEXT"><constraints nullable="false" /></column>
       <column name="createdat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_notifications_alert">
     <addUniqueConstraint tableName="tc_game_notifications" columnNames="gamesessionid,generation,alertid"
       constraintName="uq_gm_notifications_alert" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_notifications_session">
     <addForeignKeyConstraint baseTableName="tc_game_notifications" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_notifications_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_notifications_recipient">
     <addForeignKeyConstraint baseTableName="tc_game_notifications" baseColumnNames="gamesessionid,recipientmemberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_notifications_recipient" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_notifications_source">
     <addForeignKeyConstraint baseTableName="tc_game_notifications" baseColumnNames="gamesessionid,sourcememberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_notifications_source" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_notifications_stream">
     <createIndex tableName="tc_game_notifications" indexName="idx_gm_notifications_stream">
       <column name="gamesessionid" /><column name="generation" /><column name="id" />
     </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_notifications_recipient">
     <createIndex tableName="tc_game_notifications" indexName="idx_gm_notifications_recipient">
       <column name="gamesessionid" /><column name="generation" /><column name="recipientmemberid" /><column name="id" />
     </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_notifications-alertid-collation" dbms="mysql,mariadb">
+    <sql>
+      ALTER TABLE tc_game_notifications MODIFY alertid VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+    </sql>
+  </changeSet>
 
+  <changeSet author="traccar-tool" id="tc_game_proximity_state">
     <createTable tableName="tc_game_proximity_state">
       <column name="gamesessionid" type="BIGINT">
         <constraints primaryKey="true" primaryKeyName="pk_gm_proximity_state" nullable="false" />
@@ -922,10 +1418,15 @@
       <column name="contenthash" type="VARCHAR(64)"><constraints nullable="false" /></column>
       <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_proximity_state_session">
     <addForeignKeyConstraint baseTableName="tc_game_proximity_state" baseColumnNames="gamesessionid"
-      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_proximity_state_session" />
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_proximity_state_session" />
+  </changeSet>
 
-    <!-- userid and deviceid are the access columns that the permission union in DatabaseStorage reads. -->
+  <!-- userid and deviceid are the access columns that the permission union in DatabaseStorage reads. -->
+  <changeSet author="traccar-tool" id="tc_game_proximity_grants">
     <createTable tableName="tc_game_proximity_grants">
       <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
       <column name="recipientmemberid" type="BIGINT"><constraints nullable="false" /></column>
@@ -935,28 +1436,46 @@
       <column name="deviceid" type="INT"><constraints nullable="false" /></column>
       <column name="expiresat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_proximity_grants">
     <addPrimaryKey tableName="tc_game_proximity_grants" columnNames="gamesessionid,recipientmemberid,targetmemberid"
       constraintName="pk_gm_proximity_grants" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_grants_session">
     <addForeignKeyConstraint baseTableName="tc_game_proximity_grants" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_grants_session" />
-    <addForeignKeyConstraint baseTableName="tc_game_proximity_grants" baseColumnNames="gamesessionid,recipientmemberid"
-      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
-      constraintName="fk_gm_grants_recipient" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_grants_recipient">
+    <addForeignKeyConstraint baseTableName="tc_game_proximity_grants"
+      baseColumnNames="gamesessionid,recipientmemberid" referencedTableName="tc_game_session_members"
+      referencedColumnNames="gamesessionid,id" constraintName="fk_gm_grants_recipient" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_grants_target">
     <addForeignKeyConstraint baseTableName="tc_game_proximity_grants" baseColumnNames="gamesessionid,targetmemberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_grants_target" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_grants_user">
     <addForeignKeyConstraint baseTableName="tc_game_proximity_grants" baseColumnNames="userid"
       referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_grants_user" onDelete="CASCADE" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_grants_device">
     <addForeignKeyConstraint baseTableName="tc_game_proximity_grants" baseColumnNames="deviceid"
       referencedTableName="tc_devices" referencedColumnNames="id" constraintName="fk_gm_grants_device"
       onDelete="CASCADE" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_grants_user_access">
     <createIndex tableName="tc_game_proximity_grants" indexName="idx_gm_grants_user_access">
       <column name="userid" /><column name="expiresat" /><column name="deviceid" />
     </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_grants_device_access">
     <createIndex tableName="tc_game_proximity_grants" indexName="idx_gm_grants_device_access">
       <column name="deviceid" /><column name="expiresat" /><column name="userid" />
     </createIndex>
+  </changeSet>
 
+  <changeSet author="traccar-tool" id="tc_game_proximity_circles">
     <createTable tableName="tc_game_proximity_circles">
       <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
       <column name="circleid" type="VARCHAR(64)"><constraints nullable="false" /></column>
@@ -965,25 +1484,40 @@
       <column name="diametermeters" type="DOUBLE"><constraints nullable="false" /></column>
       <column name="expiresat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_proximity_circles">
     <addPrimaryKey tableName="tc_game_proximity_circles" columnNames="gamesessionid,circleid"
       constraintName="pk_gm_proximity_circles" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_circles_session">
     <addForeignKeyConstraint baseTableName="tc_game_proximity_circles" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_circles_session" />
+  </changeSet>
 
+  <changeSet author="traccar-tool" id="tc_game_proximity_circle_members">
     <createTable tableName="tc_game_proximity_circle_members">
       <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
       <column name="circleid" type="VARCHAR(64)"><constraints nullable="false" /></column>
       <column name="memberid" type="BIGINT"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_circle_members">
     <addPrimaryKey tableName="tc_game_proximity_circle_members" columnNames="gamesessionid,circleid,memberid"
       constraintName="pk_gm_circle_members" />
-    <addForeignKeyConstraint baseTableName="tc_game_proximity_circle_members" baseColumnNames="gamesessionid,circleid"
-      referencedTableName="tc_game_proximity_circles" referencedColumnNames="gamesessionid,circleid"
-      constraintName="fk_gm_circle_members_circle" />
-    <addForeignKeyConstraint baseTableName="tc_game_proximity_circle_members" baseColumnNames="gamesessionid,memberid"
-      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
-      constraintName="fk_gm_circle_members_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_circle_members_circle">
+    <addForeignKeyConstraint baseTableName="tc_game_proximity_circle_members"
+      baseColumnNames="gamesessionid,circleid" referencedTableName="tc_game_proximity_circles"
+      referencedColumnNames="gamesessionid,circleid" constraintName="fk_gm_circle_members_circle" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_circle_members_member">
+    <addForeignKeyConstraint baseTableName="tc_game_proximity_circle_members"
+      baseColumnNames="gamesessionid,memberid" referencedTableName="tc_game_session_members"
+      referencedColumnNames="gamesessionid,id" constraintName="fk_gm_circle_members_member" />
+  </changeSet>
 
+  <!-- One row per applied effects delivery; repeating a delivery ID returns the stored outcome. -->
+  <changeSet author="traccar-tool" id="tc_game_deliveries">
     <createTable tableName="tc_game_deliveries">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_deliveries" nullable="false" />
@@ -995,12 +1529,22 @@
       <column name="outcome" type="CLOB"><constraints nullable="false" /></column>
       <column name="createdat" type="DATETIME(3)"><constraints nullable="false" /></column>
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_deliveries_session_id">
     <addUniqueConstraint tableName="tc_game_deliveries" columnNames="gamesessionid,id"
       constraintName="uq_gm_deliveries_session_id" />
-    <addUniqueConstraint tableName="tc_game_deliveries" columnNames="deliveryid" constraintName="uq_gm_deliveries_delivery" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_deliveries_delivery">
+    <addUniqueConstraint tableName="tc_game_deliveries" columnNames="deliveryid"
+      constraintName="uq_gm_deliveries_delivery" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_deliveries_session">
     <addForeignKeyConstraint baseTableName="tc_game_deliveries" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_deliveries_session" />
+  </changeSet>
 
+  <!-- Pushes queued by deliveries and sent after commit, one attempt per recipient. -->
+  <changeSet author="traccar-tool" id="tc_game_push_outbox">
     <createTable tableName="tc_game_push_outbox">
       <column name="id" type="BIGINT" autoIncrement="true">
         <constraints primaryKey="true" primaryKeyName="pk_gm_push_outbox" nullable="false" />
@@ -1019,119 +1563,75 @@
       <column name="attemptedat" type="DATETIME(3)" />
       <column name="completedat" type="DATETIME(3)" />
     </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_outbox_delivery">
     <addForeignKeyConstraint baseTableName="tc_game_push_outbox" baseColumnNames="gamesessionid,deliveryrowid"
       referencedTableName="tc_game_deliveries" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_outbox_delivery" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_outbox_session">
     <addForeignKeyConstraint baseTableName="tc_game_push_outbox" baseColumnNames="gamesessionid"
       referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_outbox_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_outbox_recipient">
     <addForeignKeyConstraint baseTableName="tc_game_push_outbox" baseColumnNames="gamesessionid,recipientmemberid"
       referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
       constraintName="fk_gm_outbox_recipient" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_outbox_user">
     <addForeignKeyConstraint baseTableName="tc_game_push_outbox" baseColumnNames="userid"
-      referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_outbox_user" onDelete="SET NULL" />
+      referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_outbox_user"
+      onDelete="SET NULL" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_outbox_status">
     <createIndex tableName="tc_game_push_outbox" indexName="idx_gm_outbox_status">
       <column name="status" /><column name="id" />
     </createIndex>
   </changeSet>
-
-  <!--
-    Check constraints. MySQL (8.0.16 and later) and H2 enforce them. MySQL forbids them on a column that a
-    referential action uses, so none of these touches a column with ON DELETE SET NULL or CASCADE.
-    A CHECK fails only when its expression is FALSE, and a comparison with NULL is UNKNOWN, so every comparison
-    on a nullable column is guarded with IS NOT NULL.
-  -->
-  <changeSet author="traccar-tool" id="game-model-2-checks">
+  <changeSet author="traccar-tool" id="ck_gm_outbox_status">
     <sql>
-      ALTER TABLE tc_game_session_members ADD CONSTRAINT ck_gm_members_role
-        CHECK (role IN ('player', 'supporter', 'hunter', 'spectator'));
-      ALTER TABLE tc_game_session_members ADD CONSTRAINT ck_gm_members_number
-        CHECK (number >= 1 AND (role &lt;&gt; 'spectator' OR number = 1));
-      ALTER TABLE tc_game_session_members ADD CONSTRAINT ck_gm_members_state
-        CHECK ((state = 'active' AND retiredat IS NULL) OR (state = 'retired' AND retiredat IS NOT NULL));
-
-      ALTER TABLE tc_game_mirrors ADD CONSTRAINT ck_gm_mirrors_destination
-        CHECK ((destinationrole IS NOT NULL AND destinationrole IN ('player', 'supporter', 'hunter')
-            AND destinationmemberid IS NULL)
-          OR (destinationrole IS NULL AND destinationmemberid IS NOT NULL));
-      ALTER TABLE tc_game_mirrors ADD CONSTRAINT ck_gm_mirrors_state CHECK (state IN ('active', 'retiring'));
-      ALTER TABLE tc_game_session_groups ADD CONSTRAINT ck_gm_groups_state CHECK (state IN ('active', 'retiring'));
-      ALTER TABLE tc_game_session_geofences ADD CONSTRAINT ck_gm_geofences_state
-        CHECK (state IN ('active', 'retiring'));
-
-      ALTER TABLE tc_game_timetable_entries ADD CONSTRAINT ck_gm_entries_status
-        CHECK (status IN ('scheduled', 'sent', 'skipped', 'failed'));
-
-      ALTER TABLE tc_game_requests ADD CONSTRAINT ck_gm_requests_status
-        CHECK (status IN ('pending', 'approved', 'executing', 'succeeded', 'failed', 'rejected', 'expired',
-          'cancelled'));
-
-      ALTER TABLE tc_game_jokers ADD CONSTRAINT ck_gm_jokers_type
-        CHECK (type IN ('hunterPositions', 'fakePing', 'break'));
-      ALTER TABLE tc_game_jokers ADD CONSTRAINT ck_gm_jokers_quantities CHECK (granted >= 0 AND used >= 0);
-      ALTER TABLE tc_game_joker_pools ADD CONSTRAINT ck_gm_joker_pools_type CHECK (type IN ('speedhunt'));
-      ALTER TABLE tc_game_joker_pools ADD CONSTRAINT ck_gm_joker_pools_quantities CHECK (granted >= 0 AND used >= 0);
-      ALTER TABLE tc_game_joker_reservations ADD CONSTRAINT ck_gm_reservations_owner
-        CHECK ((type = 'speedhunt' AND memberid IS NULL)
-          OR (type IN ('hunterPositions', 'fakePing', 'break') AND memberid IS NOT NULL));
-      ALTER TABLE tc_game_joker_reservations ADD CONSTRAINT ck_gm_reservations_status
-        CHECK (status IN ('reserved', 'consumed', 'released'));
-      ALTER TABLE tc_game_joker_ledger ADD CONSTRAINT ck_gm_ledger_owner
-        CHECK ((type = 'speedhunt' AND memberid IS NULL)
-          OR (type IN ('hunterPositions', 'fakePing', 'break') AND memberid IS NOT NULL));
-
-      ALTER TABLE tc_game_catches ADD CONSTRAINT ck_gm_catches_active
-        CHECK ((releasedat IS NULL AND activememberid IS NOT NULL AND activememberid = memberid)
-          OR (releasedat IS NOT NULL AND activememberid IS NULL AND releasedat >= caughtat));
-
-      ALTER TABLE tc_game_speedhunts ADD CONSTRAINT ck_gm_speedhunts_active
-        CHECK ((endedat IS NULL AND outcome IS NULL AND activememberid IS NOT NULL
-            AND activememberid = targetmemberid)
-          OR (endedat IS NOT NULL AND outcome IS NOT NULL AND outcome IN ('completed', 'terminated')
-            AND activememberid IS NULL));
-
-      ALTER TABLE tc_game_fake_ping_plans ADD CONSTRAINT ck_gm_fake_plans_use
-        CHECK ((timetableentryid IS NOT NULL AND pingnumber IS NULL AND boundrunid IS NULL
-            AND unboundmemberid IS NULL AND (openentryid IS NULL OR openentryid = timetableentryid))
-          OR (timetableentryid IS NULL AND pingnumber IS NOT NULL AND pingnumber >= 1 AND openentryid IS NULL
-            AND (unboundmemberid IS NULL OR (unboundmemberid = memberid AND boundrunid IS NULL))));
-      ALTER TABLE tc_game_fake_ping_plans ADD CONSTRAINT ck_gm_fake_plans_position
-        CHECK (latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180);
-
-      ALTER TABLE tc_game_speedhunt_pings ADD CONSTRAINT ck_gm_pings_number CHECK (number >= 1);
-      ALTER TABLE tc_game_speedhunt_pings ADD CONSTRAINT ck_gm_pings_mode CHECK (mode IN ('static', 'live'));
-      ALTER TABLE tc_game_speedhunt_pings ADD CONSTRAINT ck_gm_pings_source
-        CHECK ((source = 'jokerFake' AND fakeplanid IS NOT NULL)
-          OR (source IN ('real', 'operatorFake') AND fakeplanid IS NULL));
-
-      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_purpose
-        CHECK ((purpose IN ('speedhuntPing', 'manual', 'geofenceAuto') AND sourcememberid IS NOT NULL
-            AND recipientmemberid IS NULL AND (pingid IS NULL OR purpose = 'speedhuntPing'))
-          OR (purpose = 'hunterRelay' AND sourcememberid IS NULL AND recipientmemberid IS NOT NULL
-            AND pingid IS NULL));
-      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_state
-        CHECK ((state = 'active' AND endedat IS NULL) OR (state = 'ended' AND endedat IS NOT NULL));
-      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_interval CHECK (intervalseconds >= 1);
-
-      ALTER TABLE tc_game_breaks ADD CONSTRAINT ck_gm_breaks_state
-        CHECK ((state IN ('planned', 'waiting') AND plannedstart IS NOT NULL AND startedat IS NULL
-            AND activememberid IS NULL)
-          OR (state = 'active' AND startedat IS NOT NULL AND deadline IS NOT NULL AND endedat IS NULL
-            AND activememberid IS NOT NULL AND activememberid = memberid)
-          OR (state = 'ended' AND startedat IS NOT NULL AND deadline IS NOT NULL AND endedat IS NOT NULL
-            AND activememberid IS NULL)
-          OR (state IN ('cancelled', 'missed') AND startedat IS NULL AND endedat IS NOT NULL
-            AND activememberid IS NULL));
-      ALTER TABLE tc_game_breaks ADD CONSTRAINT ck_gm_breaks_planned_by
-        CHECK (plannedby IN ('participant', 'operator'));
-
       ALTER TABLE tc_game_push_outbox ADD CONSTRAINT ck_gm_outbox_status
-        CHECK (status IN ('queued', 'attempting', 'sent', 'failed', 'uncertain'));
+        CHECK (status IN ('queued', 'attempting', 'sent', 'failed', 'uncertain'))
     </sql>
   </changeSet>
 
-  <!-- Alert IDs are opaque, case-sensitive ASCII tokens, as in model 1. -->
-  <changeSet author="traccar-tool" id="game-model-2-alert-collation" dbms="mysql,mariadb">
-    <sql>ALTER TABLE tc_game_notifications MODIFY alertid VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL</sql>
+  <!-- Map drawings. -->
+
+  <changeSet author="traccar-tool" id="tc_users-disabledrawings">
+    <addColumn tableName="tc_users">
+      <column name="disabledrawings" type="BOOLEAN" defaultValueBoolean="true"><constraints nullable="false" /></column>
+    </addColumn>
+  </changeSet>
+
+  <!-- A drawing with a gamesessionid is deleted with its session. -->
+  <changeSet author="traccar-tool" id="tc_drawings">
+    <createTable tableName="tc_drawings">
+      <column name="id" type="INT" autoIncrement="true"><constraints primaryKey="true" /></column>
+      <column name="ownerid" type="INT"><constraints nullable="false" /></column>
+      <column name="type" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="geometry" type="TEXT"><constraints nullable="false" /></column>
+      <column name="color" type="VARCHAR(7)"><constraints nullable="false" /></column>
+      <column name="text" type="VARCHAR(200)" />
+      <column name="textsize" type="INT" defaultValueNumeric="16"><constraints nullable="false" /></column>
+      <column name="textbold" type="BOOLEAN" defaultValueBoolean="false"><constraints nullable="false" /></column>
+      <column name="textitalic" type="BOOLEAN" defaultValueBoolean="false"><constraints nullable="false" /></column>
+      <column name="gamesessionid" type="BIGINT" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_drawings_ownerid">
+    <createIndex tableName="tc_drawings" indexName="idx_drawings_ownerid">
+      <column name="ownerid" />
+    </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_drawings_ownerid">
+    <addForeignKeyConstraint baseTableName="tc_drawings" baseColumnNames="ownerid"
+      constraintName="fk_drawings_ownerid" referencedTableName="tc_users" referencedColumnNames="id"
+      onDelete="CASCADE" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_drawings_session">
+    <addForeignKeyConstraint baseTableName="tc_drawings" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_drawings_session"
+      onDelete="CASCADE" />
   </changeSet>
 
 </databaseChangeLog>

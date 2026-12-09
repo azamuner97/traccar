@@ -18,7 +18,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The rules of game data model 2 that the database itself enforces (changelog-game-model-2.xml). Every rule is
+ * The rules of game data model 2 that the database itself enforces (changelog-game.xml). Every rule is
  * checked on H2 ({@link GameSchemaH2Test}) and, when a test server is configured, on MySQL
  * ({@link GameSchemaMySqlTest}), because the two engines differ on CHECK constraints.
  */
