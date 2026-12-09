@@ -247,6 +247,17 @@ def main(tool_source):
         assert hanna_device["attributes"].get("traccarToolRoleNumber") == 3
         reload_document()
         assert [document.view().cell(item.key, "member").value for item in document.rows] == ["bound"] * 5
+        # Names are unique within a group only: a hunter may share a player's name. The list is the desired one, so
+        # saving it creates no device; the applied list is saved back right away and setup never sees the row.
+        applied_revision, applied = document.base.revision, document.devices()
+        shared = gateway.save(applied_revision, applied + [dict(
+            applied[0], name="anna", role="hunter", roleNumber=9, deviceIdentifier=prefix + "-anna-h")])
+        assert shared["revision"] == applied_revision + 1, shared
+        assert [(row["name"], row["role"]) for row in shared["document"]["devices"]][-1] == ("anna", "hunter")
+        assert applied[0]["name"] == "Anna" and applied[0]["role"] == "player", applied[0]
+        assert gateway.save(applied_revision + 1, applied)["revision"] == applied_revision + 2
+        reload_document()
+        assert [document.view().cell(item.key, "member").value for item in document.rows] == ["bound"] * 5
         print("Tool device setup passed: controller lease at connection, session creation, the device list edited "
               "in the Tool's document (Excel import, a real 422 listing every failing row, a real 409) and saved, "
               "member planning from the saved list (member states not applied → bound), generated accounts bound "

@@ -4578,9 +4578,9 @@ paths:
       operationId: updateGameDeviceList
       summary: Replaces the device list based on its revision
       description: >-
-        The whole list is validated: names are non-empty and unique ignoring case, device identifiers are non-empty
-        and unique, role is player, supporter or hunter, role numbers are positive and unique per role, and at least
-        one device is a player. Names and identifiers are stored trimmed. Retrying the write that already succeeded
+        The whole list is validated: names are non-empty and unique within their role ignoring case (a player and a
+        hunter may share a name), device identifiers are non-empty and unique, role is player, supporter or hunter,
+        role numbers are positive and unique per role, and at least one device is a player. Names and identifiers are stored trimmed. Retrying the write that already succeeded
         (expectedRevision one below the stored revision, the same devices) answers the stored list. Fenced like
         other configuration documents: on the running session it needs the controlling Tool's epoch.
       tags: [Game Sessions]
@@ -7022,7 +7022,7 @@ components:
           type: string
           minLength: 1
           maxLength: 128
-          description: The participant's display name; unique ignoring case
+          description: The participant's display name; unique within its role, ignoring case
         deviceIdentifier:
           type: string
           minLength: 1

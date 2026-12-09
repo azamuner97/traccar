@@ -136,7 +136,7 @@ public abstract class GameDeviceListTest extends GameTestBase {
         assertEquals(List.of("name", "name", "deviceIdentifier", "deviceIdentifier", "role", "role", "roleNumber",
                 "roleNumber", "roleNumber", "roleNumber", "roleNumber", "roleNumber", "name", "name", "name",
                 "deviceIdentifier"), errors.stream().map(GameDeviceListService.RowError::field).toList());
-        assertEquals("Another device is named 'anna' (row 1).", errors.get(0).message());
+        assertEquals("Another player is named 'anna' (row 1).", errors.get(0).message());
         assertEquals("Device identifier '1' is listed twice (row 1).", errors.get(2).message());
         assertEquals("Supporter 1 is listed twice (row 13).", errors.get(11).message());
         // Nothing was stored.
@@ -152,6 +152,38 @@ public abstract class GameDeviceListTest extends GameTestBase {
         // The same number in different roles is fine.
         assertEquals(1, lists.update(session, 0, list(device("Anna", "a", "player", 1),
                 device("Hugo", "h", "hunter", 1), device("Sue", "s", "supporter", 1))).revision());
+    }
+
+    @Test
+    void namesAreUniqueWithinTheirGroupIgnoringCase() throws Exception {
+        long session = session();
+        // The same name in different groups is fine.
+        var stored = lists.update(session, 0, list(device("Anna", "1", "player", 1),
+                device("anna", "2", "supporter", 1), device("ANNA", "3", "hunter", 1)));
+        assertEquals(1, stored.revision());
+        assertEquals(List.of("Anna", "anna", "ANNA"),
+                java.util.stream.StreamSupport.stream(stored.document().get("devices").spliterator(), false)
+                        .map(row -> row.get("name").asText()).toList());
+
+        // Within a group, names differ ignoring case and surrounding blanks.
+        var errors = rejected(session, 1, list(device("Anna", "1", "player", 1), device("Hugo", "2", "hunter", 1),
+                device(" ANNA ", "3", "player", 2), device("hugo", "4", "hunter", 2),
+                device("Sue", "5", "supporter", 1), device("SUE", "6", "supporter", 2)));
+        assertEquals(List.of("duplicateName", "duplicateName", "duplicateName"), codes(errors));
+        assertEquals(List.of(2, 3, 5), errors.stream().map(GameDeviceListService.RowError::index).toList());
+        assertEquals(List.of("Another player is named 'ANNA' (row 1).", "Another hunter is named 'hugo' (row 2).",
+                "Another supporter is named 'SUE' (row 5)."),
+                errors.stream().map(GameDeviceListService.RowError::message).toList());
+
+        // Rows with an invalid group key on their group text: a name repeats only within the same text.
+        errors = rejected(session, 1, list(device("Anna", "1", "player", 1), device("Ida", "2", "Jäger", 1),
+                device("ida", "3", "JÄGER", 2), device("Ida", "4", "guest", 1), device("Ida", "5", null, 1),
+                device("Ida", "6", " ", 2)));
+        assertEquals(List.of("invalidRole", "duplicateName", "invalidRole", "invalidRole", "missingRole",
+                "duplicateName", "missingRole"), codes(errors));
+        assertEquals("Another jäger is named 'ida' (row 2).", errors.get(1).message());
+        assertEquals("Another device is named 'Ida' (row 5).", errors.get(5).message());
+        assertEquals(1, lists.get(session).revision());
     }
 
     @Test

@@ -33,13 +33,13 @@ import java.util.Set;
  * device. Device setup reads it and applies it; the session's applied roster stays in its settings and member
  * rows.
  *
- * <p>Every write is validated as a whole: names are non-empty and unique (ignoring case, because Tool matches
- * display names that way), device identifiers are non-empty and unique, {@code role} is player, supporter or
- * hunter, role numbers are positive and unique per role, and at least one row is a player. Names and identifiers
- * are stored trimmed. A malformed document (not the shape above) answers 400; rule violations answer 422 with
- * every failing row ({@link Rejected}). Revisions work like the geofence plans': a write names the revision it was
- * based on (0 when none exists yet); retrying the write that already succeeded answers the stored list, any other
- * mismatch 409.
+ * <p>Every write is validated as a whole: names are non-empty and unique within their role, ignoring case (a
+ * player and a hunter may share a name; members are told apart by role and number, never by name), device
+ * identifiers are non-empty and unique, {@code role} is player, supporter or hunter, role numbers are positive and
+ * unique per role, and at least one row is a player. Names and identifiers are stored trimmed. A malformed document
+ * (not the shape above) answers 400; rule violations answer 422 with every failing row ({@link Rejected}).
+ * Revisions work like the geofence plans': a write names the revision it was based on (0 when none exists yet);
+ * retrying the write that already succeeded answers the stored list, any other mismatch 409.
  */
 @Singleton
 public class GameDeviceListService {
@@ -165,14 +165,19 @@ public class GameDeviceListService {
                 }
             }
             ObjectNode device = devices.addObject();
+            JsonNode roleNode = row.get("role");
 
             String name = text(row.get("name"), index, "name", "Name", MAX_NAME_LENGTH, errors);
             if (name != null) {
                 device.put("name", name);
-                Integer other = names.putIfAbsent(name.toLowerCase(Locale.ROOT), index);
+                // Names are unique within a group; a row with an invalid group keys on its raw group text.
+                String group = roleNode == null || roleNode.isNull() || roleNode.isContainerNode() ? ""
+                        : roleNode.asText().strip().toLowerCase(Locale.ROOT);
+                Integer other = names.putIfAbsent(group + "\n" + name.toLowerCase(Locale.ROOT), index);
                 if (other != null) {
                     errors.add(new RowError(index, "name", "duplicateName",
-                            "Another device is named '" + name + "' (row " + (other + 1) + ")."));
+                            "Another " + (group.isEmpty() ? "device" : group) + " is named '" + name + "' (row "
+                                    + (other + 1) + ")."));
                 }
             }
 
@@ -187,7 +192,6 @@ public class GameDeviceListService {
                 }
             }
 
-            JsonNode roleNode = row.get("role");
             String role = roleNode != null && roleNode.isTextual() ? roleNode.asText() : null;
             if (role == null || !ROLES.contains(role)) {
                 errors.add(new RowError(index, "role", roleNode == null || roleNode.isNull()

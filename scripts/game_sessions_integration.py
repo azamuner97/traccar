@@ -240,6 +240,13 @@ def audit_device_list(user_credentials):
     assert [(item["index"], item["field"], item["code"]) for item in refused["errors"]] == [
         (1, "name", "duplicateName"), (1, "deviceIdentifier", "duplicateDeviceIdentifier"),
         (1, "role", "invalidRole"), (1, "roleNumber", "invalidRoleNumber"), (None, "role", "noPlayer")], refused
+    # Names are unique within a group, ignoring case: two hunters cannot share a name.
+    refused = _refused_body("PUT", path, {"expectedRevision": 1, "document": {"devices": [
+        {"name": "Anna", "deviceIdentifier": "4711", "role": "player", "roleNumber": 1},
+        {"name": "Hugo", "deviceIdentifier": "h-1", "role": "hunter", "roleNumber": 1},
+        {"name": "hugo", "deviceIdentifier": "h-2", "role": "hunter", "roleNumber": 2}]}}, 422)
+    assert [(item["index"], item["field"], item["code"]) for item in refused["errors"]] == [
+        (2, "name", "duplicateName")], refused
     api.request("PUT", path, {"expectedRevision": 1, "document": {"devices": [], "extra": 1}}, expected=400)
     assert api.request("GET", path)["revision"] == 1, "a refused list stores nothing"
     # The list is the desired one: saving it plans no member.
@@ -249,6 +256,11 @@ def audit_device_list(user_credentials):
     update = {"expectedRevision": 1, "document": {"devices": devices[:1]}}
     api.request("PUT", path, update, epoch=False, expected=423)
     assert api.request("PUT", path, update)["revision"] == 2
+    # The same name in different groups is fine.
+    shared = [{"name": "Anna", "deviceIdentifier": "4711", "role": "player", "roleNumber": 1},
+              {"name": "anna", "deviceIdentifier": "h-1", "role": "hunter", "roleNumber": 1}]
+    stored = api.request("PUT", path, {"expectedRevision": 2, "document": {"devices": shared}})
+    assert stored["revision"] == 3 and stored["document"]["devices"] == shared, stored
     api.stop_game(session_id)
     api.request("DELETE", f"/game-sessions/{session_id}", expected=204)
     api.GAME_SESSION_IDS.remove(session_id)
