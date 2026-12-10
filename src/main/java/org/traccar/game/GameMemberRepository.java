@@ -54,8 +54,13 @@ public final class GameMemberRepository {
 
     /** The active hunters of a session, who share the speedhunt pool. */
     public static List<Long> hunters(GameTransaction transaction, long sessionId) throws SQLException {
+        return withRole(transaction, sessionId, GameMember.HUNTER);
+    }
+
+    /** The IDs of a session's active members of a role. */
+    public static List<Long> withRole(GameTransaction transaction, long sessionId, String role) throws SQLException {
         return transaction.list("SELECT id FROM tc_game_session_members WHERE gamesessionid = ? AND role = ?"
-                + " AND state = ?", rows -> rows.getLong(1), sessionId, GameMember.HUNTER, GameMember.ACTIVE);
+                + " AND state = ? ORDER BY id", rows -> rows.getLong(1), sessionId, role, GameMember.ACTIVE);
     }
 
     public static List<Long> memberIds(GameTransaction transaction, long sessionId) throws SQLException {
@@ -130,6 +135,41 @@ public final class GameMemberRepository {
     }
 
     /** An account's label in histories and events: its name, or its email when the name is blank. */
+    /**
+     * The session's group name per role (player, supporter, hunter): the Traccar group the Tool registered for it.
+     * A role without a group (or with a blank name) is absent; the spectator has none.
+     */
+    public static java.util.Map<String, String> groupNames(GameTransaction transaction, long sessionId)
+            throws SQLException {
+        java.util.Map<String, String> groups = new java.util.TreeMap<>();
+        transaction.list("SELECT r.purpose, g.name FROM tc_game_session_groups r JOIN tc_groups g ON g.id = r.groupid"
+                + " WHERE r.gamesessionid = ? AND r.memberid IS NULL AND r.purpose IN (?, ?, ?)",
+                rows -> new String[] {rows.getString(1), rows.getString(2)},
+                sessionId, GameMember.PLAYER, GameMember.SUPPORTER, GameMember.HUNTER).forEach(row -> {
+                    if (row[1] != null && !row[1].isBlank()) {
+                        groups.put(row[0], row[1].strip());
+                    }
+                });
+        return groups;
+    }
+
+    /** "Anarchist:in 3": the member's group name and number; the capitalised role without a group. */
+    public static String groupLabel(java.util.Map<String, String> groups, GameMember member) {
+        String group = groups.get(member.role());
+        String role = member.role().substring(0, 1).toUpperCase() + member.role().substring(1);
+        return (group == null ? role : group) + " " + member.number();
+    }
+
+    /** The hunters' group name ("Tschugger") inside a sentence, else {@code fallback} ("hunters", "hunter"). */
+    public static String hunters(GameTransaction transaction, long sessionId, String fallback) throws SQLException {
+        return groupNames(transaction, sessionId).getOrDefault(GameMember.HUNTER, fallback);
+    }
+
+    /** {@link #groupLabel(java.util.Map, GameMember)} of one member, for messages. */
+    public static String groupLabel(GameTransaction transaction, GameMember member) throws SQLException {
+        return groupLabel(groupNames(transaction, member.gameSessionId()), member);
+    }
+
     public static Optional<String> userLabel(GameTransaction transaction, long userId) throws SQLException {
         return transaction.first("SELECT name, email FROM tc_users WHERE id = ?", rows -> {
             String name = rows.getString("name");

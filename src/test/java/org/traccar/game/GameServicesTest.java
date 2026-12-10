@@ -376,6 +376,8 @@ public abstract class GameServicesTest {
                 + " expiresat) VALUES (?, 'c1', 47.0, 8.0, 100, ?)", session, T0);
         execute("INSERT INTO tc_game_proximity_circle_members (gamesessionid, circleid, memberid) VALUES (?, 'c1', ?)",
                 session, player);
+        execute("INSERT INTO tc_game_monitoring_members (gamesessionid, memberid, outsidesince, expiresat)"
+                + " VALUES (?, ?, ?, ?)", session, player, T0, T0);
         long delivery = insert("INSERT INTO tc_game_deliveries (gamesessionid, deliveryid, epoch, requesthash,"
                 + " outcome, createdat) VALUES (?, ?, 1, 'hash', '{}', ?)", session, UUID.randomUUID().toString(), T0);
         execute("INSERT INTO tc_game_push_outbox (deliveryrowid, gamesessionid, recipientmemberid, userid,"

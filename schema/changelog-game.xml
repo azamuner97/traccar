@@ -1634,4 +1634,66 @@
       onDelete="CASCADE" />
   </changeSet>
 
+  <!--
+    The game page's "Now" panel (game-status-panel-plan.md, game-session API version 13): each proximity episode's
+    phase and deadline, and per-member monitoring rows (outside the playing field, stale GPS) that the Tool publishes
+    with the proximity content under the same revision and leases.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_proximity_grants-phase">
+    <addColumn tableName="tc_game_proximity_grants">
+      <column name="phase" type="VARCHAR(16)" defaultValue="close"><constraints nullable="false" /></column>
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_proximity_grants-deadline">
+    <addColumn tableName="tc_game_proximity_grants">
+      <column name="deadline" type="DATETIME(3)" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_proximity_grants-remainingseconds">
+    <addColumn tableName="tc_game_proximity_grants">
+      <column name="remainingseconds" type="INT" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_grants_phase">
+    <sql>
+      ALTER TABLE tc_game_proximity_grants ADD CONSTRAINT ck_gm_grants_phase
+        CHECK (phase IN ('close', 'paused', 'overdue', 'separating'))
+    </sql>
+  </changeSet>
+
+  <!-- A participant outside the playing field or without a fresh fix, until the Tool's lease expires. -->
+  <changeSet author="traccar-tool" id="tc_game_monitoring_members">
+    <createTable tableName="tc_game_monitoring_members">
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="memberid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="outsidesince" type="DATETIME(3)" />
+      <column name="liveat" type="DATETIME(3)" />
+      <column name="location" type="VARCHAR(16)" />
+      <column name="lastfixat" type="DATETIME(3)" />
+      <column name="expiresat" type="DATETIME(3)"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_monitoring_members">
+    <addPrimaryKey tableName="tc_game_monitoring_members" columnNames="gamesessionid,memberid"
+      constraintName="pk_gm_monitoring_members" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_monitoring_session">
+    <addForeignKeyConstraint baseTableName="tc_game_monitoring_members" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id" constraintName="fk_gm_monitoring_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_monitoring_member">
+    <addForeignKeyConstraint baseTableName="tc_game_monitoring_members" baseColumnNames="gamesessionid,memberid"
+      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_monitoring_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_monitoring_state">
+    <sql>
+      ALTER TABLE tc_game_monitoring_members ADD CONSTRAINT ck_gm_monitoring_state
+        CHECK ((outsidesince IS NOT NULL OR location IS NOT NULL)
+          AND (location IS NULL OR location IN ('stale', 'missing'))
+          AND (liveat IS NULL OR (outsidesince IS NOT NULL AND liveat &gt;= outsidesince))
+          AND (lastfixat IS NULL OR location IS NOT NULL))
+    </sql>
+  </changeSet>
+
 </databaseChangeLog>

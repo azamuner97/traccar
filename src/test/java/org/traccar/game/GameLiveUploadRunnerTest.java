@@ -392,20 +392,26 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         lease(game.session(), EPOCH);
         jokers.change(game.session(), new GameJokerService.Change(sue.id(), GameJokerRepository.HUNTER_POSITIONS, 1,
                 null), "Operator");
+        publisher.invalidations.clear();
         long relay = start(game, relay(sue, 10, true, false));
-        // Starting it uses nothing yet.
+        // Starting it uses nothing yet. Only the recipient's status shows it, never a hunter's.
         assertEquals(0, used(game, sue));
+        assertEquals(List.of(Set.of(sue.id())), statusTargets());
         startRunner();
+        publisher.invalidations.clear();
         advance(1);
         // No hunter has a position: nothing is relayed, no joker is used.
         assertEquals(List.of("started", "waitingForLocation"), types(relay));
         assertEquals(0, used(game, sue));
+        assertEquals(List.of(), statusTargets());
 
         Instant fix = clock.instant().minusSeconds(30);
         trackerPosition(game.hunter().trackerId(), 46.2, 7.2, fix);
         // A break does not affect relays to the member.
         onBreak(game.session(), sue, clock.instant().plusSeconds(600));
         advance(10);
+        // The first delivering tick tells the recipient that the relay delivers.
+        assertEquals(List.of(Set.of(sue.id())), statusTargets());
         long toSue = mirror(game, game.hunter(), null, sue);
         assertArrayEquals(new double[] {46.2, 7.2}, latest(toSue));
         // The relayed position keeps the hunter's own fix time.
@@ -417,15 +423,19 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         assertEquals("1 hunter(s) without a position", sample.get("detail").asText());
         assertEquals(clock.instant(), upload(game, relay).lastSampleAt());
 
-        // Later ticks use nothing more.
+        // Later ticks use nothing more and change no status.
         trackerPosition(game.hunter().trackerId(), 46.3, 7.3, clock.instant());
+        publisher.invalidations.clear();
         advance(10);
         assertArrayEquals(new double[] {46.3, 7.3}, latest(toSue));
         assertEquals(1, used(game, sue));
         assertEquals(List.of("started", "waitingForLocation", "sample"), types(relay));
+        assertEquals(List.of(), statusTargets());
 
         // Stopped and started again: no joker is left, so a new activation needs a use beyond the allocation.
+        publisher.invalidations.clear();
         tool(game, new GameOperation.LiveUploadEnded(relay, "stopped"));
+        assertEquals(List.of(Set.of(sue.id())), statusTargets());
         assertStatus(409, () -> start(game, relay(sue, 10, true, false)));
         long again = start(game, relay(sue, 10, true, true));
         advance(10);
@@ -445,6 +455,39 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         assertEquals(GameLiveEvents.NO_JOKER, ended.endReason());
         assertEquals(2, used(game, sue));
         assertEquals(List.of(), reconcile(game.session()));
+    }
+
+    /** The member sets of the {@code game-status} invalidations, each a set (empty for a session-wide one). */
+    private List<Set<Long>> statusTargets() {
+        return publisher.topic(GamePublisher.STATUS).stream().map(invalidation -> invalidation.members() == null
+                ? Set.<Long>of() : invalidation.members()).toList();
+    }
+
+    @Test
+    void manualLivePingsTellTheirSourceTheRolesTheyReachAndTheSpectatorsButNoHunter() throws Exception {
+        Game game = game();
+        long spectator = bound(game.session(), GameMember.SPECTATOR).id();
+        lease(game.session(), EPOCH);
+        trackerPosition(game.ben().trackerId(), 46.0, 7.0, T0);
+        publisher.clear();
+        // Toward hunters and supporters: the hunters' roster shows it, so every member is told.
+        long hunters = start(game, live(GameState.MANUAL, game.anna(), true, false, true, 5, null));
+        assertEquals(1, publisher.topic(GamePublisher.STATUS).size());
+        assertNull(publisher.topic(GamePublisher.STATUS).getFirst().members());
+        publisher.clear();
+        // Toward supporters only: the source, the supporters and the spectator.
+        long supporters = start(game, live(GameState.MANUAL, game.ben(), false, false, true, 5, null));
+        assertEquals(List.of(Set.of(game.ben().id(), game.sue().id(), spectator)), statusTargets());
+        // Samples change no status.
+        startRunner();
+        publisher.clear();
+        advance(5);
+        assertTrue(positions(mirror(game, game.ben(), GameMember.SUPPORTER)) > 0);
+        assertEquals(List.of(), statusTargets());
+        // Ending it tells the same members.
+        tool(game, new GameOperation.LiveUploadEnded(supporters, "stopped"));
+        assertEquals(List.of(Set.of(game.ben().id(), game.sue().id(), spectator)), statusTargets());
+        tool(game, new GameOperation.LiveUploadEnded(hunters, "stopped"));
     }
 
     private int used(Game game, GameMember member) throws Exception {

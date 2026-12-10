@@ -1,15 +1,20 @@
 package org.traccar.api.game;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import org.junit.jupiter.api.Test;
+import org.traccar.game.GameProximityService;
+import org.traccar.game.GameSessionService;
+import org.traccar.game.GameStatus;
 import org.yaml.snakeyaml.Yaml;
 
 import java.io.Reader;
 import java.lang.reflect.Method;
+import java.lang.reflect.RecordComponent;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,7 +26,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The game paths of {@code openapi.yaml} ({@code /game-*}) describe exactly the endpoints of the game resources of
- * data model 2 and the controller lease, and every reference in the document resolves.
+ * data model 2 and the controller lease, every reference in the document resolves, the document names the server's
+ * API version, and the status projections and proximity inputs have exactly the documented properties.
  */
 public class GameApiContractTest {
 
@@ -102,6 +108,68 @@ public class GameApiContractTest {
             node = node instanceof Map<?, ?> map ? ((Map<String, Object>) map).get(part) : null;
         }
         return node;
+    }
+
+    /** The JSON property names of a record. */
+    private static Set<String> properties(Class<?> type) {
+        Set<String> result = new TreeSet<>();
+        for (RecordComponent component : type.getRecordComponents()) {
+            JsonProperty property = component.getAccessor().getAnnotation(JsonProperty.class);
+            if (property == null) {
+                property = component.getAnnotation(JsonProperty.class);
+            }
+            result.add(property == null ? component.getName() : property.value());
+        }
+        return result;
+    }
+
+    /** The documented properties of a component schema, including those of its {@code allOf} parts. */
+    @SuppressWarnings("unchecked")
+    private static Set<String> documented(Map<String, Object> spec, String name) {
+        Map<String, Object> schema = (Map<String, Object>) resolve(spec, "#/components/schemas/" + name);
+        assertNotNull(schema, name);
+        Set<String> result = new TreeSet<>();
+        if (schema.get("properties") instanceof Map<?, ?> properties) {
+            properties.keySet().forEach(key -> result.add((String) key));
+        }
+        if (schema.get("allOf") instanceof List<?> parts) {
+            for (Object part : parts) {
+                Map<String, Object> map = (Map<String, Object>) part;
+                if (map.get("$ref") instanceof String reference) {
+                    result.addAll(documented(spec, reference.substring(reference.lastIndexOf('/') + 1)));
+                } else if (map.get("properties") instanceof Map<?, ?> properties) {
+                    properties.keySet().forEach(key -> result.add((String) key));
+                }
+            }
+        }
+        return result;
+    }
+
+    @Test
+    void theDocumentNamesTheApiVersion() throws Exception {
+        assertEquals(GameSessionService.API_VERSION, resolve(spec(),
+                "#/components/schemas/GameCapabilities/properties/apiVersion/const"));
+    }
+
+    @Test
+    void statusProjectionsAndProximityInputsHaveTheDocumentedProperties() throws Exception {
+        Map<String, Object> spec = spec();
+        Map<String, Class<?>> schemas = Map.ofEntries(
+                Map.entry("GamePlayerView", GameStatus.PlayerView.class),
+                Map.entry("GameHunterView", GameStatus.HunterView.class),
+                Map.entry("GameSpectatorView", GameStatus.SpectatorView.class),
+                Map.entry("GameOwnLive", GameStatus.OwnLive.class),
+                Map.entry("GameHunterPositions", GameStatus.HunterPositions.class),
+                Map.entry("GameReceivingLive", GameStatus.Receiving.class),
+                Map.entry("GameProximityEpisode", GameStatus.ProximityEpisode.class),
+                Map.entry("GameMonitoring", GameStatus.Monitoring.class),
+                Map.entry("GameMemberMonitoring", GameStatus.MemberMonitoring.class),
+                Map.entry("GameProximityPair", GameStatus.ProximityPair.class),
+                Map.entry("GameLiveShare", GameStatus.LiveShare.class),
+                Map.entry("GameProximityGrantInput", GameProximityService.GrantInput.class),
+                Map.entry("GameProximityMemberInput", GameProximityService.MemberInput.class),
+                Map.entry("GameProximityReplace", GameProximityResource.ReplaceRequest.class));
+        schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));
     }
 
     @Test

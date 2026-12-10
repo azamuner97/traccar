@@ -60,7 +60,9 @@ import static org.mockito.Mockito.when;
 /**
  * The REST resources of game data model 2 (step 4), called directly on real services over the model-2 schema:
  * operator endpoints, members resolved from their accounts, ISO-8601 times, and the privacy cases through the JSON
- * that members receive. Runs on H2 ({@link GameApiH2Test}) and MySQL ({@link GameApiMySqlTest}).
+ * that members receive, including the proximity publication's phases and monitoring rows (game-session API version
+ * 13) and whom their changes are announced to. Runs on H2 ({@link GameApiH2Test}) and MySQL
+ * ({@link GameApiMySqlTest}).
  */
 public abstract class GameApiTest extends GameTestBase {
 
@@ -263,8 +265,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(12), sessionsApi.capabilities());
-        assertEquals(12, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(13), sessionsApi.capabilities());
+        assertEquals(13, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -562,7 +564,7 @@ public abstract class GameApiTest extends GameTestBase {
         JsonNode spectator = statusApi.status();
         assertEquals(game.anna().trackerId(), spectator.path("status").path("participants").get(0)
                 .get("trackerId").asLong());
-        assertFalse(spectator.path("status").has("liveShares"));
+        assertEquals(0, spectator.path("status").path("liveShares").size());
 
         // Anonymous progress: members of the running session and administrators.
         as(game.anna());
@@ -696,14 +698,16 @@ public abstract class GameApiTest extends GameTestBase {
         // Proximity: the operator publishes a reciprocal grant pair and a circle.
         String expires = T0.plus(Duration.ofMinutes(10)).toString();
         JsonNode published = proximityApi.replace(session, new GameProximityResource.ReplaceRequest(0L, List.of(
-                new GameProximityService.GrantInput("ep-1", game.anna().id(), game.ben().id(), expires),
-                new GameProximityService.GrantInput("ep-1", game.ben().id(), game.anna().id(), expires)),
+                new GameProximityService.GrantInput("ep-1", game.anna().id(), game.ben().id(), expires,
+                        GameProximityService.OVERDUE, null, null),
+                new GameProximityService.GrantInput("ep-1", game.ben().id(), game.anna().id(), expires,
+                        GameProximityService.OVERDUE, null, null)),
                 List.of(new GameProximityService.CircleInput("circle-1", 47.0, 8.0, 200, expires,
-                        List.of(game.anna().id(), game.carl().id())))));
+                        List.of(game.anna().id(), game.carl().id()))), null));
         assertEquals(1, published.get("revision").asLong());
         assertEquals(1, proximityApi.get(session).get("circles").size());
         assertCode(409, () -> proximityApi.replace(session, new GameProximityResource.ReplaceRequest(0L,
-                List.of(), List.of())));
+                List.of(), List.of(), List.of())));
 
         as(game.anna());
         assertEquals(List.of(new GameProximityResource.Access(game.ben().id(), game.ben().trackerId(), expires)),
@@ -728,6 +732,224 @@ public abstract class GameApiTest extends GameTestBase {
         as(game.anna());
         assertEquals(List.of(), proximityApi.access());
         assertTrue(Instant.parse(expires).isAfter(T0));
+    }
+
+    // Proximity phases and monitoring rows ------------------------------------------------------------------
+
+    private static GameProximityService.GrantInput grant(String episode, GameMember recipient, GameMember target,
+                                                         String expires, String phase, String deadline,
+                                                         Integer remaining) {
+        return new GameProximityService.GrantInput(episode, recipient.id(), target.id(), expires, phase, deadline,
+                remaining);
+    }
+
+    private static List<GameProximityService.GrantInput> episode(String episode, GameMember a, GameMember b,
+                                                                 String expires, String phase, String deadline,
+                                                                 Integer remaining) {
+        return List.of(grant(episode, a, b, expires, phase, deadline, remaining),
+                grant(episode, b, a, expires, phase, deadline, remaining));
+    }
+
+    private static GameProximityService.MemberInput row(GameMember member, String outsideSince, String liveAt,
+                                                        String location, String lastFixAt, String expires) {
+        return new GameProximityService.MemberInput(member.id(), outsideSince, liveAt, location, lastFixAt,
+                expires);
+    }
+
+    private JsonNode publish(long session, long revision, List<GameProximityService.GrantInput> grants,
+                             List<GameProximityService.MemberInput> rows) throws Exception {
+        return proximityApi.replace(session, new GameProximityResource.ReplaceRequest(revision, grants, null, rows));
+    }
+
+    /** The members the {@code game-status} invalidations named; null when one named the whole session. */
+    private Set<Long> statusTargets() {
+        Set<Long> result = new HashSet<>();
+        for (var invalidation : publisher.topic(org.traccar.game.GamePublisher.STATUS)) {
+            if (invalidation.members() == null) {
+                return null;
+            }
+            result.addAll(invalidation.members());
+        }
+        return result;
+    }
+
+    @Test
+    void proximityPublicationsCheckPhasesEpisodesAndMonitoringRows() throws Exception {
+        Game game = game();
+        long session = game.session();
+        GameMember foreign = bound(session(), "player");
+        String expires = T0.plus(Duration.ofMinutes(2)).toString();
+        String deadline = T0.plus(Duration.ofMinutes(1)).toString();
+        String later = T0.plus(Duration.ofMinutes(3)).toString();
+        String before = T0.minus(Duration.ofMinutes(1)).toString();
+        GameMember anna = game.anna();
+        GameMember ben = game.ben();
+        List<List<GameProximityService.GrantInput>> invalidGrants = List.of(
+                episode("e", anna, ben, expires, "close", null, null),
+                episode("e", anna, ben, expires, "close", deadline, 30),
+                episode("e", anna, ben, expires, "paused", null, null),
+                episode("e", anna, ben, expires, "paused", deadline, 30),
+                episode("e", anna, ben, expires, "paused", null, -1),
+                episode("e", anna, ben, expires, "overdue", deadline, null),
+                episode("e", anna, ben, expires, "overdue", null, 30),
+                episode("e", anna, ben, expires, "separating", null, null),
+                episode("e", anna, ben, expires, "near", deadline, null),
+                episode("e", anna, ben, expires, null, null, null),
+                episode("e", anna, ben, expires, "close", "2026-01-15T13:01:00+01:00", null),
+                // Both grants of an episode carry the same state.
+                List.of(grant("e", anna, ben, expires, "close", deadline, null),
+                        grant("e", ben, anna, expires, "close", later, null)),
+                List.of(grant("e", anna, ben, expires, "close", deadline, null),
+                        grant("e", ben, anna, expires, "separating", deadline, null)),
+                List.of(grant("e", anna, ben, expires, "paused", null, 30),
+                        grant("e", ben, anna, expires, "paused", null, 31)));
+        for (var grants : invalidGrants) {
+            assertCode(400, () -> publish(session, 0, grants, List.of()));
+        }
+        List<List<GameProximityService.MemberInput>> invalidRows = List.of(
+                List.of(row(anna, null, null, null, null, expires)),
+                List.of(row(anna, null, null, "late", null, expires)),
+                List.of(row(anna, before, T0.minus(Duration.ofMinutes(2)).toString(), null, null, expires)),
+                List.of(row(anna, null, later, "stale", before, expires)),
+                List.of(row(anna, before, null, null, before, expires)),
+                List.of(row(anna, before, null, null, null, null)),
+                List.of(row(anna, "2026-01-15T12:59:00+01:00", null, null, null, expires)),
+                List.of(row(anna, before, null, null, null, expires), row(anna, null, null, "missing", null,
+                        expires)),
+                List.of(row(game.hunter(), before, null, null, null, expires)),
+                List.of(row(foreign, before, null, null, null, expires)));
+        for (var rows : invalidRows) {
+            assertCode(400, () -> publish(session, 0, List.of(), rows));
+        }
+        assertEquals(0, proximityApi.get(session).get("revision").asLong());
+
+        // Every phase, and rows outside the playing field and with stale or missing GPS.
+        List<GameProximityService.GrantInput> grants = new ArrayList<>(episode("ab", anna, ben, expires, "close",
+                deadline, null));
+        grants.addAll(episode("ac", anna, game.carl(), expires, "paused", null, 45));
+        grants.addAll(episode("bc", ben, game.carl(), expires, "separating", later, null));
+        List<GameProximityService.MemberInput> rows = List.of(row(game.carl(), before, later, null, null, expires),
+                row(anna, null, null, "stale", before, expires), row(ben, null, null, "missing", null, expires));
+        JsonNode published = publish(session, 0, grants, rows);
+        assertEquals(1, published.get("revision").asLong());
+        JsonNode first = published.get("grants").get(0);
+        assertEquals("ab", first.get("episodeId").asText());
+        assertEquals("close", first.get("phase").asText());
+        assertEquals(deadline, first.get("deadline").asText());
+        assertTrue(first.get("remainingSeconds").isNull());
+        assertEquals(45, published.get("grants").get(2).get("remainingSeconds").asInt());
+        assertEquals(3, published.get("members").size());
+        JsonNode carl = published.get("members").get(2);
+        assertEquals(game.carl().id(), carl.get("memberId").asLong());
+        assertEquals(before, carl.get("outsideSince").asText());
+        assertEquals(later, carl.get("liveAt").asText());
+        assertEquals(expires, carl.get("expiresAt").asText());
+        // A retry of the same content, in another order, answers the current state.
+        List<GameProximityService.GrantInput> reordered = new ArrayList<>(grants);
+        java.util.Collections.reverse(reordered);
+        assertEquals(1, publish(session, 0, reordered, List.of(rows.get(2), rows.get(1), rows.get(0)))
+                .get("revision").asLong());
+        assertEquals(1, publish(session, 1, grants, rows).get("revision").asLong());
+        assertEquals(published, proximityApi.get(session));
+
+        // Only operators publish and read the content; members keep their own endpoints.
+        as(anna);
+        assertCode(403, () -> publish(session, 1, List.of(), List.of()));
+        assertCode(403, () -> proximityApi.get(session));
+        assertCode(403, proximityApi::circles);
+        assertEquals(2, proximityApi.access().size());
+        as(game.hunter());
+        assertCode(403, proximityApi::access);
+        assertEquals(0, proximityApi.circles().size());
+        // The purge runs across sessions: leave nothing behind for the other cases.
+        asOperator();
+        assertEquals(2, proximityApi.reset(session).get("revision").asLong());
+    }
+
+    @Test
+    void proximityChangesReachOnlyTheirParticipantsAndTheSpectatorAndThePurgeEndsExpiredRows() throws Exception {
+        Game game = game();
+        long session = game.session();
+        GameProximityService service = services.stream().filter(GameProximityService.class::isInstance)
+                .map(GameProximityService.class::cast).findFirst().orElseThrow();
+        Instant lease = T0.plus(Duration.ofMinutes(2));
+        String circleAt = T0.plus(Duration.ofSeconds(90)).toString();
+        String outside = T0.minus(Duration.ofMinutes(1)).toString();
+        String liveAt = T0.plus(Duration.ofMinutes(4)).toString();
+        as(game.hunter());
+        JsonNode hunterBefore = statusApi.status();
+        asOperator();
+        publisher.clear();
+        publish(session, 0, episode("ab", game.anna(), game.ben(), lease.toString(), "close", circleAt, null),
+                List.of(row(game.carl(), outside, liveAt, null, null, lease.toString())));
+        assertEquals(Set.of(game.anna().id(), game.ben().id(), game.carl().id(), game.spectator().id()),
+                statusTargets());
+        // No circle changed: hunters are not told about proximity either.
+        assertEquals(List.of(), publisher.topic(org.traccar.game.GamePublisher.PROXIMITY));
+
+        as(game.anna());
+        JsonNode anna = statusApi.status().get("status");
+        assertEquals(1, anna.get("proximity").size());
+        JsonNode episode = anna.get("proximity").get(0);
+        assertEquals(game.ben().id(), episode.get("memberId").asLong());
+        assertEquals(game.ben().displayName(), episode.get("name").asText());
+        assertEquals("close", episode.get("phase").asText());
+        assertEquals(circleAt, episode.get("deadline").asText());
+        assertFalse(episode.has("remainingSeconds"));
+        assertFalse(episode.has("expiresAt"));
+        assertFalse(anna.get("exposed").asBoolean());
+        assertFalse(anna.has("monitoring"));
+        assertFalse(anna.has("hunterPositions"));
+        assertEquals(0, anna.get("live").size());
+        assertEquals(0, anna.get("receiving").size());
+        as(game.carl());
+        JsonNode carl = statusApi.status().get("status");
+        assertEquals(outside, carl.path("monitoring").path("outsideSince").asText());
+        assertEquals(liveAt, carl.path("monitoring").path("liveAt").asText());
+        assertFalse(carl.path("monitoring").has("location"));
+        assertFalse(fieldNames(carl).contains("expiresAt"));
+        assertEquals(0, carl.get("proximity").size());
+        as(game.hunter());
+        JsonNode hunter = statusApi.status();
+        assertEquals(hunterBefore, hunter);
+        for (String field : List.of("proximity", "monitoring", "exposed", "live", "receiving", "hunterPositions")) {
+            assertFalse(hunter.get("status").has(field), field);
+        }
+        as(game.spectator());
+        JsonNode spectator = statusApi.status().get("status");
+        assertEquals(List.of(game.anna().id(), game.ben().id()), List.of(
+                spectator.path("proximity").get(0).path("memberIds").get(0).asLong(),
+                spectator.path("proximity").get(0).path("memberIds").get(1).asLong()));
+        assertEquals(game.carl().id(), spectator.path("monitoring").get(0).get("memberId").asLong());
+        assertFalse(fieldNames(spectator).contains("episodeId"));
+
+        // The purge deletes the rows whose lease expired and tells their participants and the spectator again;
+        // the revision stays.
+        asOperator();
+        clock.set(lease);
+        publisher.clear();
+        assertEquals(3, service.purgeExpired());
+        assertEquals(Set.of(game.anna().id(), game.ben().id(), game.carl().id(), game.spectator().id()),
+                statusTargets());
+        assertEquals(1, publisher.proximityAccess.size());
+        JsonNode purged = proximityApi.get(session);
+        assertEquals(1, purged.get("revision").asLong());
+        assertEquals(0, purged.get("members").size());
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_monitoring_members WHERE gamesessionid = ?", session));
+        publisher.clear();
+        assertEquals(0, service.purgeExpired());
+        assertTrue(publisher.invalidations.isEmpty());
+
+        // A reset clears what is left and tells only the participants it concerned.
+        String renewed = lease.plus(Duration.ofMinutes(2)).toString();
+        publish(session, 1, List.of(), List.of(row(game.anna(), null, null, "missing", null, renewed)));
+        publisher.clear();
+        assertEquals(3, proximityApi.reset(session).get("revision").asLong());
+        assertEquals(Set.of(game.anna().id(), game.spectator().id()), statusTargets());
+        // A reset of empty content changes nothing and tells nobody.
+        publisher.clear();
+        assertEquals(3, proximityApi.reset(session).get("revision").asLong());
+        assertTrue(publisher.invalidations.isEmpty());
     }
 
 }

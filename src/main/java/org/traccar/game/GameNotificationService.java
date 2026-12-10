@@ -119,7 +119,7 @@ public class GameNotificationService {
         GameMember member = GameMemberRepository.find(transaction, sessionId, memberId)
                 .orElseThrow(() -> GameErrors.invalid("Notification member not found in this game session"));
         if (!member.active()) {
-            throw GameErrors.conflict("The " + member.label() + " is retired");
+            throw GameErrors.conflict(GameMemberRepository.groupLabel(transaction, member) + " is retired");
         }
         return member;
     }

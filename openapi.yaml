@@ -84,7 +84,7 @@ tags:
   - name: Game Sessions
     description: >-
       Sessions, settings, members, resource rows, documents (including the device list), timetable and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 12): each
+      (operators only). The game endpoints describe game data model 2 (game-session API version 13): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. Members are resolved from the caller's account; an account without membership gets 403 from
@@ -3977,7 +3977,7 @@ paths:
   /game-sessions/capabilities:
     get:
       operationId: getGameCapabilities
-      summary: The game-session API version (12)
+      summary: The game-session API version (13)
       tags: [Game Sessions]
       responses:
         '200':
@@ -5491,7 +5491,7 @@ paths:
       - $ref: '#/components/parameters/GameSessionId'
     get:
       operationId: getGameProximity
-      summary: The operators' view - revision, unexpired grants and circles with their members
+      summary: The operators' view - revision, unexpired grants, circles with their members and monitoring rows
       tags: [Game Proximity]
       responses:
         '200':
@@ -5503,6 +5503,13 @@ paths:
     put:
       operationId: replaceGameProximity
       summary: Replaces the published content based on its revision; the server assigns the next (fenced)
+      description: >-
+        Grants (with their episode phase), circles and monitoring rows replace the published content at once. The
+        same content (in any order) at the current revision or as a retry of the previous one answers the current
+        state. Device access is recomputed when grants change; `game-proximity` is invalidated (hunters and
+        spectators) when circles change; `game-status` is invalidated for the participants whose episodes,
+        exposure or monitoring row changed and for the spectators, never for hunters. A lease renewal (new expiries
+        only) invalidates nothing.
       tags: [Game Proximity]
       requestBody:
         required: true
@@ -6923,7 +6930,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 12
+          const: 13
     GameSessionSummary:
       type: object
       properties:
@@ -7620,6 +7627,9 @@ components:
           type: [string, 'null']
         requesterRole:
           type: [string, 'null']
+        requesterNumber:
+          type: [integer, 'null']
+          description: The requester's role number, shown with the requester's group ("Hugo (Tschugger 1)").
         targetMemberId:
           $ref: '#/components/schemas/NullableId'
         targetLabel:
@@ -8331,9 +8341,15 @@ components:
       type: object
       description: >-
         The caller's membership, whether the game runs (its game state; never whether a Tool is connected), whether
-        the timetable runs, the server time for countdowns, a hash of the projection and both flags (it changes only
-        with what this member observes; members never see the session revision) and the role projection. A change
-        of the game state or of the timetable execution toggle invalidates `game-status`.
+        the timetable runs, the server time for countdowns, the role group names, a hash of the projection, both flags
+        and the group names (it changes only with what this member observes; members never see the session revision)
+        and the role projection. A change
+        of the game state or of the timetable execution toggle invalidates `game-status`. Changes that only some
+        members' "Now" fields show (a manual or geofence live upload toward players or supporters, a live hunter
+        relay, a one-off relay delivery, a proximity phase or monitoring change, a lease that expires) invalidate
+        `game-status` for those members and the spectators only, never for hunters. The "Now" fields hold stable
+        values only (phases, absolute deadlines, booleans), never a lease expiry, so a lease renewal changes no
+        hash.
       properties:
         gameSessionId:
           $ref: '#/components/schemas/Id'
@@ -8358,6 +8374,20 @@ components:
         hash:
           type: string
           pattern: '^[0-9a-f]{32}$'
+        groups:
+          type: object
+          description: >-
+            The session's group name per role, which members are labelled by ("Anarchist:in 2", "Mattia
+            (Anarchist:in 1)"); a role without a group (or with a blank name) is absent, and the spectator has
+            none. Part of the hash.
+          properties:
+            player:
+              type: string
+            supporter:
+              type: string
+            hunter:
+              type: string
+          additionalProperties: false
         status:
           description: The projection of the caller's role
           anyOf:
@@ -8402,8 +8432,11 @@ components:
             runs, so this happens while the game is stopped (or for a moment before the server's tick)
     GamePlayerView:
       type: object
-      description: Players and supporters - no revisions, sources, other members' plans or target identities
-      required: [speedhunt, break, participantOverview, fakes, plannedBreaks]
+      description: >-
+        Players and supporters - no revisions, sources, other members' plans or target identities. A live
+        speedhunt ping is in nobody's `live` or `receiving`, so a speedhunt's target and a non-target get identical
+        projections. `live`, `hunterPositions` and `receiving` are empty or left out while the game is stopped.
+      required: [speedhunt, break, participantOverview, fakes, plannedBreaks, live, receiving, proximity, exposed]
       properties:
         speedhunt:
           $ref: '#/components/schemas/GameSpeedhuntProgress'
@@ -8478,6 +8511,173 @@ components:
               plannedBy:
                 type: string
                 enum: [participant, operator]
+        live:
+          type: array
+          description: The caller's own manual and geofence live pings that reach somebody now
+          items:
+            $ref: '#/components/schemas/GameOwnLive'
+        hunterPositions:
+          $ref: '#/components/schemas/GameHunterPositions'
+        receiving:
+          type: array
+          description: >-
+            Other participants' manual and geofence live pings that reach the caller's role now, ordered by member
+          items:
+            $ref: '#/components/schemas/GameReceivingLive'
+        proximity:
+          type: array
+          description: The caller's own proximity episodes, ordered by the other member
+          items:
+            $ref: '#/components/schemas/GameProximityEpisode'
+        exposed:
+          type: boolean
+          description: True while an unexpired proximity circle shows the caller
+        monitoring:
+          $ref: '#/components/schemas/GameMonitoring'
+    GameOwnLive:
+      type: object
+      description: >-
+        An own live ping: the audiences it reaches now (without hunters while a break protects the caller), its
+        deadline (left out when it has none) and the operator's reason
+      required: [source, audiences]
+      properties:
+        source:
+          type: string
+          enum: [manual, geofence]
+        audiences:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/GamePingAudience'
+        endsAt:
+          $ref: '#/components/schemas/Time'
+        reason:
+          type: string
+          maxLength: 500
+    GameHunterPositions:
+      type: object
+      description: >-
+        Hunter positions the caller receives while the game runs; left out when there is neither an active live
+        relay nor a past one-off relay
+      required: [live, liveDelivered]
+      properties:
+        live:
+          type: boolean
+          description: An active live hunter relay to the caller
+        liveUntil:
+          $ref: '#/components/schemas/Time'
+          description: The live relay's deadline; left out when it has none
+        liveDelivered:
+          type: boolean
+          description: The live relay has sent positions
+        lastDeliveredAt:
+          $ref: '#/components/schemas/Time'
+          description: The newest one-off relay delivery
+    GameReceivingLive:
+      type: object
+      required: [memberId, name, source]
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          description: The participant's display name
+        source:
+          type: string
+          enum: [manual, geofence]
+        endsAt:
+          $ref: '#/components/schemas/Time'
+    GameProximityPhase:
+      type: string
+      description: >-
+        `close`: the circle appears at `deadline`; `paused`: the countdown is frozen with `remainingSeconds` left;
+        `overdue`: the circle is due; `separating`: shared access ends at `deadline`
+      enum: [close, paused, overdue, separating]
+    GameProximityEpisode:
+      type: object
+      required: [memberId, name, phase]
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          description: The other participant's display name
+        phase:
+          $ref: '#/components/schemas/GameProximityPhase'
+        deadline:
+          $ref: '#/components/schemas/Time'
+          description: With `close` and `separating`
+        remainingSeconds:
+          type: integer
+          minimum: 0
+          description: With `paused`
+    GameMonitoring:
+      type: object
+      description: >-
+        The caller's monitoring state as the Tool publishes it; left out when there is none
+      properties:
+        outsideSince:
+          $ref: '#/components/schemas/Time'
+          description: Outside the playing field since
+        liveAt:
+          $ref: '#/components/schemas/Time'
+          description: When the automatic live ping starts while still outside
+        location:
+          type: string
+          enum: [stale, missing]
+          description: The GPS state; left out while fresh
+        lastFixAt:
+          $ref: '#/components/schemas/Time'
+          description: The last fix time of a stale location
+    GameMemberMonitoring:
+      allOf:
+        - type: object
+          required: [memberId]
+          properties:
+            memberId:
+              $ref: '#/components/schemas/Id'
+        - $ref: '#/components/schemas/GameMonitoring'
+    GameProximityPair:
+      type: object
+      required: [memberIds, phase]
+      properties:
+        memberIds:
+          type: array
+          minItems: 2
+          maxItems: 2
+          description: Ascending
+          items:
+            $ref: '#/components/schemas/Id'
+        phase:
+          $ref: '#/components/schemas/GameProximityPhase'
+        deadline:
+          $ref: '#/components/schemas/Time'
+        remainingSeconds:
+          type: integer
+          minimum: 0
+    GameLiveShare:
+      type: object
+      description: >-
+        For hunters, a participant whose positions reach them live (roster label as name). For spectators, a
+        participant's live upload to any audience (display name), with the audiences it reaches now.
+      required: [memberId, name, source]
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        endsAt:
+          $ref: '#/components/schemas/Time'
+        source:
+          type: string
+          enum: [manual, geofence, speedhunt]
+        reason:
+          type: string
+        audiences:
+          type: array
+          description: Spectators only
+          items:
+            $ref: '#/components/schemas/GamePingAudience'
     GameParticipant:
       type: object
       properties:
@@ -8554,23 +8754,13 @@ components:
         liveShares:
           type: array
           items:
-            type: object
-            properties:
-              memberId:
-                $ref: '#/components/schemas/Id'
-              name:
-                type: string
-              endsAt:
-                $ref: '#/components/schemas/Time'
-              source:
-                type: string
-                enum: [manual, geofence, speedhunt]
-              reason:
-                type: string
+            $ref: '#/components/schemas/GameLiveShare'
     GameSpectatorView:
       type: object
-      description: The hunters' view with display names and real trackers, without live shares
-      required: [speedhunt, participants, limits]
+      description: >-
+        The hunters' view with display names and real trackers, every participant's live shares with their
+        audiences, monitoring rows and proximity episodes (without the hunters' last speedhunt target)
+      required: [speedhunt, participants, limits, liveShares, monitoring, proximity]
       properties:
         speedhunt:
           $ref: '#/components/schemas/GameSpeedhuntProgress'
@@ -8580,6 +8770,21 @@ components:
             $ref: '#/components/schemas/GameParticipant'
         limits:
           $ref: '#/components/schemas/GameLimits'
+        liveShares:
+          type: array
+          description: Live uploads that reach somebody now, ordered by member; live hunter relays are left out
+          items:
+            $ref: '#/components/schemas/GameLiveShare'
+        monitoring:
+          type: array
+          description: Ordered by member
+          items:
+            $ref: '#/components/schemas/GameMemberMonitoring'
+        proximity:
+          type: array
+          description: One entry per episode, ordered by members
+          items:
+            $ref: '#/components/schemas/GameProximityPair'
     GameSpeedhuntHistory:
       type: object
       properties:
@@ -8741,8 +8946,11 @@ components:
           format: uuid
     GameProximityGrantInput:
       type: object
-      required: [episodeId, recipientMemberId, targetMemberId, expiresAt]
-      description: Grants come in reciprocal pairs with one episodeId and one expiry
+      required: [episodeId, recipientMemberId, targetMemberId, expiresAt, phase]
+      description: >-
+        Grants come in reciprocal pairs with one episodeId and one expiry, phase, deadline and remainingSeconds.
+        `close` and `separating` need a deadline and no remainingSeconds, `paused` needs remainingSeconds and no
+        deadline, `overdue` needs neither. Times are UTC (`...Z`).
       properties:
         episodeId:
           type: string
@@ -8751,6 +8959,43 @@ components:
           $ref: '#/components/schemas/Id'
         targetMemberId:
           $ref: '#/components/schemas/Id'
+        expiresAt:
+          $ref: '#/components/schemas/Time'
+        phase:
+          $ref: '#/components/schemas/GameProximityPhase'
+        deadline:
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        remainingSeconds:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 86400
+    GameProximityMemberInput:
+      type: object
+      required: [memberId, expiresAt]
+      description: >-
+        A participant's monitoring row until `expiresAt` (the lease), at most one per member: outside the playing
+        field since `outsideSince`, with the automatic live ping due at `liveAt` (not before `outsideSince`), and/or
+        the GPS state `location` with the last fix time (only with a location). Times are UTC (`...Z`).
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        outsideSince:
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        liveAt:
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        location:
+          type: [string, 'null']
+          enum: [stale, missing, null]
+        lastFixAt:
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
         expiresAt:
           $ref: '#/components/schemas/Time'
     GameProximityCircleInput:
@@ -8789,6 +9034,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/GameProximityCircleInput'
+        members:
+          type: array
+          description: Monitoring rows of active players and supporters
+          items:
+            $ref: '#/components/schemas/GameProximityMemberInput'
     GameProximitySnapshot:
       type: object
       properties:
@@ -8811,6 +9061,14 @@ components:
                 $ref: '#/components/schemas/Id'
               expiresAt:
                 $ref: '#/components/schemas/Time'
+              phase:
+                $ref: '#/components/schemas/GameProximityPhase'
+              deadline:
+                oneOf:
+                  - $ref: '#/components/schemas/Time'
+                  - type: 'null'
+              remainingSeconds:
+                type: [integer, 'null']
         circles:
           type: array
           items:
@@ -8822,6 +9080,11 @@ components:
                     type: array
                     items:
                       $ref: '#/components/schemas/Id'
+        members:
+          type: array
+          description: Unexpired monitoring rows, ordered by member
+          items:
+            $ref: '#/components/schemas/GameProximityMemberInput'
     GameProximityPublicCircle:
       type: object
       properties:

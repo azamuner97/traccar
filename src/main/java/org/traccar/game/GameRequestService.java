@@ -115,16 +115,10 @@ public class GameRequestService {
 
     /** Roster labels for hunters: the role group's name (or the role) and the member number. */
     static Map<Long, String> rosterLabels(GameTransaction transaction, long sessionId) throws SQLException {
-        Map<String, String> groups = new java.util.HashMap<>();
-        transaction.list("SELECT r.purpose, g.name FROM tc_game_session_groups r JOIN tc_groups g ON g.id = r.groupid"
-                + " WHERE r.gamesessionid = ? AND r.memberid IS NULL AND r.purpose IN (?, ?, ?)",
-                rows -> groups.put(rows.getString(1), rows.getString(2)), sessionId, GameMember.PLAYER,
-                GameMember.SUPPORTER, GameMember.HUNTER);
+        Map<String, String> groups = GameMemberRepository.groupNames(transaction, sessionId);
         Map<Long, String> result = new java.util.HashMap<>();
         for (GameMember member : GameMemberRepository.list(transaction, sessionId)) {
-            String group = groups.getOrDefault(member.role(), "").strip();
-            String role = member.role().substring(0, 1).toUpperCase() + member.role().substring(1);
-            result.put(member.id(), (group.isEmpty() ? role : group) + " " + member.number());
+            result.put(member.id(), GameMemberRepository.groupLabel(groups, member));
         }
         return result;
     }
@@ -133,7 +127,7 @@ public class GameRequestService {
     private static GameRequest memberView(GameRequest request, Map<Long, String> labels) {
         return new GameRequest(request.id(), request.gameSessionId(), request.type(), request.requesterMemberId(),
                 labels == null ? request.requesterLabel() : labels.get(request.requesterMemberId()),
-                request.requesterRole(), request.targetMemberId(),
+                request.requesterRole(), request.requesterNumber(), request.targetMemberId(),
                 labels == null ? request.targetLabel() : labels.get(request.targetMemberId()),
                 request.baseRevision(), request.parameters(), request.status(), request.approvalRequired(),
                 labels == null ? request.message() : null, null, null, request.createdAt(),
@@ -437,7 +431,8 @@ public class GameRequestService {
                         && GameTimetableRepository.SCHEDULED.equals(row.slotState()))
                 .orElseThrow(() -> GameErrors.invalid("Choose one of your upcoming timetable pings"));
         if (!TimetableInstruction.fakeEligible(entry.content())) {
-            throw GameErrors.conflict("This ping does not reach the hunters, so it cannot carry a fake");
+            throw GameErrors.conflict("This ping does not reach the " + GameMemberRepository.groupNames(transaction,
+                    sessionId).getOrDefault(GameMember.HUNTER, "hunters") + ", so it cannot carry a fake");
         }
         if (!entry.scheduledAt().isAfter(transaction.now().plusSeconds(GameTimetableService.FAKE_CUTOFF_SECONDS))) {
             throw GameErrors.conflict("This ping is too close to carry a fake");

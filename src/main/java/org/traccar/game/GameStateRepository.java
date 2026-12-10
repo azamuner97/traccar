@@ -358,13 +358,23 @@ public final class GameStateRepository {
                 transaction.now(), hunters, requestId, reservationId);
     }
 
+    private static GameState.Relay relay(ResultSet rows) throws SQLException {
+        return new GameState.Relay(rows.getLong("id"), rows.getLong("recipientmemberid"),
+                GameTime.get(rows, "deliveredat"), rows.getInt("hunters"),
+                GameTransaction.longOrNull(rows, "requestid"), GameTransaction.longOrNull(rows, "reservationid"));
+    }
+
     public static List<GameState.Relay> relays(GameTransaction transaction, long sessionId) throws SQLException {
         return transaction.list("SELECT id, recipientmemberid, deliveredat, hunters, requestid, reservationid"
-                + " FROM tc_game_relays WHERE gamesessionid = ? ORDER BY id",
-                rows -> new GameState.Relay(rows.getLong("id"), rows.getLong("recipientmemberid"),
-                        GameTime.get(rows, "deliveredat"), rows.getInt("hunters"),
-                        GameTransaction.longOrNull(rows, "requestid"),
-                        GameTransaction.longOrNull(rows, "reservationid")), sessionId);
+                + " FROM tc_game_relays WHERE gamesessionid = ? ORDER BY id", GameStateRepository::relay, sessionId);
+    }
+
+    /** The newest one-off hunter relay that delivered to a recipient. */
+    public static Optional<GameState.Relay> lastRelay(GameTransaction transaction, long sessionId,
+                                                      long recipientMemberId) throws SQLException {
+        return transaction.first("SELECT id, recipientmemberid, deliveredat, hunters, requestid, reservationid"
+                + " FROM tc_game_relays WHERE gamesessionid = ? AND recipientmemberid = ?"
+                + " ORDER BY deliveredat DESC, id DESC", GameStateRepository::relay, sessionId, recipientMemberId);
     }
 
     /**
@@ -395,6 +405,15 @@ public final class GameStateRepository {
     public record LiveShare(long memberId, String source, Instant endsAt, String reason) {
     }
 
+    /** The source members see of a participant's live upload: {@code manual}, {@code geofence} or {@code speedhunt}. */
+    public static String shareSource(GameState.LiveUpload upload) {
+        return switch (upload.purpose()) {
+            case GameState.MANUAL -> "manual";
+            case GameState.GEOFENCE_AUTO -> "geofence";
+            default -> "speedhunt";
+        };
+    }
+
     /**
      * Hunter live shares, derived from the active live uploads that reach hunters, while the session's game runs.
      * The server runs live uploads whatever the controller lease does, so a share stays while its upload is active;
@@ -418,12 +437,7 @@ public final class GameStateRepository {
             if (caught || onBreak || !included.add(member)) {
                 continue;
             }
-            String source = switch (upload.purpose()) {
-                case GameState.MANUAL -> "manual";
-                case GameState.GEOFENCE_AUTO -> "geofence";
-                default -> "speedhunt";
-            };
-            result.add(new LiveShare(member, source, upload.deadline(), upload.reason()));
+            result.add(new LiveShare(member, shareSource(upload), upload.deadline(), upload.reason()));
         }
         return result;
     }

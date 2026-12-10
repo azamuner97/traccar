@@ -124,7 +124,7 @@ public class GameJokerService {
             throw GameErrors.invalid("Jokers belong to players and supporters of this session");
         }
         if (!member.active()) {
-            throw GameErrors.conflict("The " + member.label() + " is retired");
+            throw GameErrors.conflict(GameMemberRepository.groupLabel(transaction, member) + " is retired");
         }
         return member;
     }

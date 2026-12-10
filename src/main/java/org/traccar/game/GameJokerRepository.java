@@ -284,7 +284,9 @@ public final class GameJokerRepository {
         boolean over = available(transaction, sessionId, memberId, type) <= 0;
         if (over && !overAllocate) {
             throw GameErrors.conflict(SPEEDHUNT.equals(type)
-                    ? "No speedhunt joker is left in the hunters' pool; confirm a use beyond the allocation"
+                    ? "No speedhunt joker is left in the pool of the "
+                            + GameMemberRepository.hunters(transaction, sessionId, "hunters")
+                            + "; confirm a use beyond the allocation"
                     : "No joker of this type is available; confirm a use beyond the allocation");
         }
         long id = insertReservation(transaction, sessionId, memberId, type, null, CONSUMED, over);

@@ -1,10 +1,13 @@
-"""Local MySQL/HTTP proximity audit of game data model 2 with isolated fixtures.
+"""Local MySQL/HTTP proximity audit of game data model 2 (game-session API version 13) with isolated fixtures.
 
 Grants are temporary read-only access between members of one session (by member, resolved to the recipient's
-account and the target's tracker); circles are anonymous for hunters and the spectator. See
+account and the target's tracker), each with its episode's phase and deadline; circles are anonymous for hunters and
+the spectator; members' monitoring rows (outside the playing field, stale GPS) ride on the same publication. The
+``/api/game-status`` projections carry them per role: players and supporters their own episodes, circle, monitoring
+row and the live uploads they send or receive, spectators everyone's, hunters none (and no invalidation). See
 ``game_notification_integration.py`` for the environment. Pushes go through the server's outbox with the ``traccar``
 notificator to fixture accounts without push tokens, so nothing leaves the machine. ``--tool-source`` also drives
-the Tool's monitoring service, live-window handler, ordered worker and proximity publication against the server.
+the Tool's monitoring service, live-window handler, ordered worker and monitoring publication against the server.
 """
 
 import argparse
@@ -17,9 +20,251 @@ import urllib.parse
 
 import game_notification_integration as api
 
+# Fields of the player and supporter projection that hunters never get.
+PARTICIPANT_FIELDS = {"live", "hunterPositions", "receiving", "proximity", "exposed", "monitoring"}
 
-def audit_tool_delivery(session_id, members, devices, credentials, tool_source):
-    """Exercise service events, the live handler, its ordered HTTP worker and the proximity publication."""
+
+def canonical(value):
+    """The value with every UTC time text as an aware datetime: the server writes ``...:00Z`` where the audit sent
+    ``...:00.000Z``, so texts of the same instant compare equal."""
+    if isinstance(value, dict):
+        return {key: canonical(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [canonical(item) for item in value]
+    if isinstance(value, str) and value.endswith("Z") and "T" in value:
+        try:
+            return datetime.fromisoformat(value[:-1] + "+00:00")
+        except ValueError:
+            return value
+    return value
+
+
+def announced(sockets):
+    """The resources each socket was told to reload since the last read (one shared wait)."""
+    return {key: set(api.invalidations(socket, 1.5 if index == 0 else 0.3))
+            for index, (key, socket) in enumerate(sockets.items())}
+
+
+def audit_status_projection(session_id, endpoint, members, credentials, sockets):
+    """API version 13: grant phases and deadlines, members' monitoring rows and the status fields per role.
+
+    Players and supporters read their own episodes, circle and monitoring row and the live uploads they send or
+    receive; hunters get none of it (the same projection and hash, no invalidation); spectators get everyone's.
+    Monitoring-only changes and lease renewals reach no hunter.
+    """
+    first, second, supporter = (members[key]["id"] for key in ("first", "second", "supporter"))
+    names = {members[key]["id"]: members[key]["displayName"] for key in ("first", "second", "supporter")}
+
+    def status(key):
+        return api.request("GET", "/game-status", credentials=credentials[key])
+
+    def views():
+        return {key: status(key)["status"] for key in sockets}
+
+    def hashes():
+        return {key: status(key)["hash"] for key in sockets}
+
+    def publish(grants=(), circles=(), rows=(), expected=200):
+        body = {"expectedRevision": api.request("GET", endpoint)["revision"], "grants": list(grants),
+                "circles": list(circles), "members": list(rows)}
+        return api.request("PUT", endpoint, body, expected=expected)
+
+    def episode(name, a, b, expires, phase, deadline=None, remaining=None):
+        return [{"episodeId": name, "recipientMemberId": recipient, "targetMemberId": target, "expiresAt": expires,
+                 "phase": phase, "deadline": deadline, "remainingSeconds": remaining}
+                for recipient, target in ((a, b), (b, a))]
+
+    def row(member_id, expires, outside=None, live_at=None, location=None, last_fix=None):
+        return {"memberId": member_id, "outsideSince": outside, "liveAt": live_at, "location": location,
+                "lastFixAt": last_fix, "expiresAt": expires}
+
+    def relisted(rows, expires):
+        return [{**item, "expiresAt": expires} for item in rows]
+
+    publish()
+    for socket in sockets.values():
+        api.drain(socket, 1.0)
+    hunter = status("hunter")
+    assert not PARTICIPANT_FIELDS & set(hunter["status"]), hunter
+
+    # Invalid publications are refused whole and keep the revision.
+    expires = api.iso(seconds=120)
+    before = api.request("GET", endpoint)["revision"]
+    for grants, rows in (
+            ([{key: value for key, value in grant.items() if key != "phase"}
+              for grant in episode("x", first, second, expires, "close", api.iso(seconds=60))], []),
+            (episode("x", first, second, expires, "close"), []),  # close needs its circle time
+            (episode("x", first, second, expires, "paused", api.iso(seconds=60), 45), []),
+            (episode("x", first, second, expires, "separating", api.iso(seconds=60))[:1]
+             + episode("x", first, second, expires, "overdue")[1:], []),  # both grants carry one state
+            ([], [row(members["hunter"]["id"], expires, outside=api.iso())]),  # participants only
+            ([], [row(first, expires)]),  # something to say
+            ([], [row(first, expires, location="late")]),
+            ([], [row(first, expires, outside=api.iso(), live_at=api.iso(seconds=-60))]),  # liveAt before outside
+            ([], [row(first, expires, outside=api.iso()), row(first, expires, location="stale")])):
+        publish(grants, (), rows, expected=400)
+    assert api.request("GET", endpoint)["revision"] == before
+
+    # An episode counting down, a paused one, a member outside the playing field and a supporter with stale GPS.
+    deadline, outside, live_at = api.iso(seconds=90), api.iso(seconds=-60), api.iso(seconds=240)
+    last_fix = api.iso(minutes=-20)
+    grants = episode("close", first, second, expires, "close", deadline) \
+        + episode("paused", first, supporter, expires, "paused", remaining=45)
+    rows = [row(first, expires, outside=outside, live_at=live_at),
+            row(supporter, expires, location="stale", last_fix=last_fix)]
+    written = publish(grants, (), rows)
+    assert written["revision"] == before + 1, written
+    snapshot = api.request("GET", endpoint)
+    fields = ("episodeId", "recipientMemberId", "targetMemberId", "expiresAt", "phase", "deadline",
+              "remainingSeconds")
+
+    def by_grant(items):
+        return sorted(({key: item[key] for key in fields} for item in items),
+                      key=lambda item: (item["episodeId"], item["recipientMemberId"]))
+
+    assert canonical(by_grant(snapshot["grants"])) == canonical(by_grant(grants)), snapshot
+    assert canonical(snapshot["members"]) == canonical(rows), snapshot
+    assert canonical(written) == canonical(snapshot)
+    # The same content again (its answer lost) answers the current state without a new revision.
+    assert api.request("PUT", endpoint, {"expectedRevision": before, "grants": grants, "circles": [],
+                                         "members": rows})["revision"] == before + 1
+    told = announced(sockets)
+    for key in ("first", "second", "supporter", "spectator"):
+        assert "game-status" in told[key], (key, told)
+    assert not told["hunter"], ("Hunters were told about proximity phases or monitoring", told)
+    assert "game-proximity" not in told["spectator"], told
+    seen = views()
+    assert canonical(seen["first"]["proximity"]) == canonical([
+        {"memberId": second, "name": names[second], "phase": "close", "deadline": deadline},
+        {"memberId": supporter, "name": names[supporter], "phase": "paused", "remainingSeconds": 45}]), seen
+    assert canonical(seen["first"]["monitoring"]) == canonical({"outsideSince": outside, "liveAt": live_at}), seen
+    assert canonical(seen["second"]["proximity"]) == canonical([
+        {"memberId": first, "name": names[first], "phase": "close", "deadline": deadline}]), seen
+    assert "monitoring" not in seen["second"], seen
+    assert canonical(seen["supporter"]["proximity"]) == canonical([
+        {"memberId": first, "name": names[first], "phase": "paused", "remainingSeconds": 45}]), seen
+    assert canonical(seen["supporter"]["monitoring"]) == canonical({"location": "stale", "lastFixAt": last_fix})
+    for key in ("first", "second", "supporter"):
+        view = seen[key]
+        assert view["exposed"] is False and view["live"] == [] and view["receiving"] == [] \
+            and "hunterPositions" not in view, (key, view)
+    assert canonical(seen["spectator"]["monitoring"]) == canonical([
+        {"memberId": first, "outsideSince": outside, "liveAt": live_at},
+        {"memberId": supporter, "location": "stale", "lastFixAt": last_fix}]), seen
+    assert canonical(seen["spectator"]["proximity"]) == canonical([
+        {"memberIds": [first, second], "phase": "close", "deadline": deadline},
+        {"memberIds": [first, supporter], "phase": "paused", "remainingSeconds": 45}]), seen
+    assert seen["spectator"]["liveShares"] == [], seen
+    assert status("hunter")["hash"] == hunter["hash"] and seen["hunter"] == hunter["status"], seen["hunter"]
+
+    # Monitoring only: the automatic live ping is off for the first player and the second lost GPS. Only they and
+    # the spectator are told; the supporter's projection is unchanged.
+    rows = [row(first, expires, outside=outside), row(second, expires, location="missing"), rows[1]]
+    publish(grants, (), rows)
+    told = announced(sockets)
+    assert {key for key, names_told in told.items() if "game-status" in names_told} \
+        == {"first", "second", "spectator"}, told
+    assert not told["hunter"], told
+    seen = views()
+    assert canonical(seen["first"]["monitoring"]) == canonical({"outsideSince": outside}), seen
+    assert seen["second"]["monitoring"] == {"location": "missing"}, seen
+    assert [item["memberId"] for item in seen["spectator"]["monitoring"]] == [first, second, supporter], seen
+
+    # A lease renewal (new expiry times only) changes no projection and tells nobody about it.
+    current = hashes()
+    renewed = api.iso(seconds=150)
+    renewal = publish([{**grant, "expiresAt": renewed} for grant in grants], (), relisted(rows, renewed))
+    assert renewal["revision"] == before + 3, renewal
+    told = announced(sockets)
+    assert all(not {"game-status", "game-proximity"} & names_told for names_told in told.values()), told
+    assert not told["hunter"], told
+    assert hashes() == current
+
+    # The consequence: an overdue pair in a circle. Hunters reload the anonymous circles, not their status.
+    expires = api.iso(seconds=120)
+    grants = episode("close", first, second, expires, "overdue") \
+        + episode("paused", first, supporter, expires, "paused", remaining=45)
+    circle = {"id": "status-circle", "latitude": 47, "longitude": 8, "diameterMeters": 500, "expiresAt": expires,
+              "memberIds": [first, second]}
+    rows = relisted(rows, expires)
+    publish(grants, [circle], rows)
+    told = announced(sockets)
+    assert told["hunter"] == {"game-proximity"}, told
+    assert {"game-status", "game-proximity"} <= told["spectator"], told
+    seen = views()
+    assert seen["first"]["exposed"] is True and seen["second"]["exposed"] is True, seen
+    assert seen["supporter"]["exposed"] is False, seen
+    assert seen["second"]["proximity"] == [{"memberId": first, "name": names[first], "phase": "overdue"}], seen
+    assert {"memberIds": [first, second], "phase": "overdue"} in seen["spectator"]["proximity"], seen
+    assert status("hunter")["hash"] == hunter["hash"]
+
+    # Apart again: the shared access ends at the grace end; the circle is gone.
+    access_end = api.iso(seconds=60)
+    grants = episode("close", first, second, expires, "separating", access_end)
+    publish(grants, (), rows)
+    told = announced(sockets)
+    assert told["hunter"] == {"game-proximity"}, told
+    seen = views()
+    assert canonical(seen["first"]["proximity"]) == canonical([
+        {"memberId": second, "name": names[second], "phase": "separating", "deadline": access_end}]), seen
+    assert seen["first"]["exposed"] is False and seen["supporter"]["proximity"] == [], seen
+
+    # Live uploads: the first player's manual ping to players only, and a live hunter relay to the supporter.
+    ends = api.iso(minutes=5)
+    started = api.effects(session_id, operations=[
+        {"type": "liveUploadStarted", "purpose": "manual", "sourceMemberId": first, "toHunters": False,
+         "toPlayers": True, "toSupporters": False, "intervalSeconds": 60, "deadline": ends, "reason": "Status audit"},
+        {"type": "liveUploadStarted", "purpose": "hunterRelay", "recipientMemberId": supporter, "toHunters": False,
+         "toPlayers": False, "toSupporters": False, "intervalSeconds": 60, "deadline": ends}])
+    upload_ids = [item["id"] for item in started["operations"]]
+    told = announced(sockets)
+    for key in ("first", "second", "supporter", "spectator"):
+        assert "game-status" in told[key], (key, told)
+    assert "game-status" not in told["hunter"], told
+    seen = views()
+    assert canonical(seen["first"]["live"]) == canonical([
+        {"source": "manual", "audiences": ["players"], "endsAt": ends, "reason": "Status audit"}]), seen
+    assert seen["first"]["receiving"] == [], seen
+    assert canonical(seen["second"]["receiving"]) == canonical([
+        {"memberId": first, "name": names[first], "source": "manual", "endsAt": ends}]), seen
+    assert seen["second"]["live"] == [] and seen["supporter"]["receiving"] == [], seen
+    relay = seen["supporter"]["hunterPositions"]
+    assert relay["live"] is True and canonical(relay["liveUntil"]) == canonical(ends), relay
+    assert "hunterPositions" not in seen["first"] and "hunterPositions" not in seen["second"], seen
+    assert canonical(seen["spectator"]["liveShares"]) == canonical([
+        {"memberId": first, "name": names[first], "endsAt": ends, "source": "manual", "reason": "Status audit",
+         "audiences": ["players"]}]), seen
+    assert seen["hunter"]["liveShares"] == [] and status("hunter")["hash"] == hunter["hash"], seen["hunter"]
+    api.effects(session_id, operations=[{"type": "liveUploadEnded", "liveUploadId": upload_id,
+                                         "endReason": "stopped"} for upload_id in upload_ids])
+    told = announced(sockets)
+    assert "game-status" in told["second"] and "game-status" in told["supporter"], told
+    assert "game-status" not in told["hunter"], told
+    seen = views()
+    assert seen["first"]["live"] == [] and seen["second"]["receiving"] == [], seen
+    assert "hunterPositions" not in seen["supporter"] and seen["spectator"]["liveShares"] == [], seen
+
+    # Short leases: the rows end with their lease even before the purge, and the purge tells the members.
+    rows = relisted(rows, api.iso(seconds=2))
+    publish(episode("close", first, second, api.iso(seconds=2), "separating", access_end), (), rows)
+    api.drain(sockets["first"], 0.5)
+    deadline = time.monotonic() + 10
+    while "monitoring" in status("first")["status"] or status("spectator")["status"]["monitoring"]:
+        assert time.monotonic() < deadline, "Expired monitoring rows were still listed"
+        time.sleep(0.2)
+    api.wait_for_invalidation(sockets["first"], "game-status")
+    assert api.request("GET", endpoint)["members"] == []
+    assert status("first")["status"]["proximity"] == [] and status("hunter")["hash"] == hunter["hash"]
+    publish()
+    for socket in sockets.values():
+        api.drain(socket, 0.5)
+    print("Status projection audit passed: grant phases and deadlines, monitoring rows, validation, own rows for "
+          "players and supporters, everyone's for the spectator, nothing for hunters (same hash, no invalidation "
+          "for monitoring, renewals or targeted live uploads), live and relay rows, lease expiry.")
+
+
+def audit_tool_delivery(session_id, members, devices, credentials, tool_source, sockets):
+    """Exercise service events, the live handler, its ordered HTTP worker and the monitoring publication."""
     sys.path.insert(0, tool_source)
     import requests
     from traccar_game_manager.application.live_session.operations import LiveSessionOperations
@@ -85,7 +330,7 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source):
         assert not warnings, f"Tool notification delivery warnings: {warnings}"
 
     def receive(kind, payload):
-        if kind in {"proximity", "proximity_publication"}:
+        if kind in {"proximity", "monitoring_publication"}:
             if kind == "proximity":
                 events.append(deepcopy(payload))
             window._handle_monitoring_service_event(kind, payload)
@@ -105,10 +350,27 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source):
         drain()
 
     pushes_before = int(api.sql(f"SELECT COUNT(*) FROM tc_game_push_outbox WHERE gamesessionid={session_id}"))
+    def own(key):
+        return api.request("GET", "/game-status", credentials=credentials[key])["status"]
+
+    endpoint = f"/game-proximity/session/{session_id}"
+    first_member, second_member = members["first"]["id"], members["second"]["id"]
     try:
         observe()
+        # Too close: both grants count down to the same absolute circle time.
+        state = api.request("GET", endpoint)
+        assert len(state["grants"]) == 2 and {grant["phase"] for grant in state["grants"]} == {"close"}, state
+        assert state["grants"][0]["deadline"] and len({grant["deadline"] for grant in state["grants"]}) == 1, state
+        assert state["members"] == [], state
+        countdown = own("first")["proximity"]
+        assert [(item["memberId"], item["phase"]) for item in countdown] == [(second_member, "close")], countdown
+        assert canonical(countdown[0]["deadline"]) == canonical(state["grants"][0]["deadline"]), countdown
         clock.value += timedelta(seconds=1)
         observe()
+        state = api.request("GET", endpoint)
+        assert {(grant["phase"], grant["deadline"]) for grant in state["grants"]} == {("overdue", None)}, state
+        assert own("first")["exposed"] is True and own("second")["exposed"] is True
+        assert own("supporter")["proximity"] == [] and own("supporter")["exposed"] is False
         activations = [event for event in events if event["transition"] == "consequence"]
         assert len(activations) == 1 and set(activations[0]["newly_exposed_members"]) == set(trackers)
         episode = activations[0]["episode_id"]
@@ -148,16 +410,33 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source):
         assert int(api.sql(f"SELECT COUNT(*) FROM tc_game_push_outbox WHERE gamesessionid={session_id}")) \
             == count, "Circle refresh repeated a sharing-start notification"
         assert len([event for event in events if event["transition"] == "consequence"]) == 1
+        # Ten minutes without a position: both players' GPS is stale, published as member rows.
+        clock.value += timedelta(minutes=10)
+        service.tick()
+        drain()
+        state = api.request("GET", endpoint)
+        assert [(row["memberId"], row["location"]) for row in state["members"]] == [
+            (first_member, "stale"), (second_member, "stale")], state
+        assert all(row["lastFixAt"] and row["outsideSince"] is None for row in state["members"]), state
+        assert own("first")["monitoring"]["location"] == "stale"
+        assert [item["memberId"] for item in own("spectator")["monitoring"]] == [first_member, second_member]
+        assert "monitoring" not in own("supporter")
+        hunter = api.request("GET", "/game-status", credentials=credentials["hunter"])
+        assert not PARTICIPANT_FIELDS & set(hunter["status"]), hunter
+        assert "game-status" not in api.invalidations(sockets["hunter"], 0.5), "hunters were told about monitoring"
     finally:
         try:
-            window._handle_monitoring_service_event("proximity_publication", {"pairs": [], "circles": []})
+            window._handle_monitoring_service_event("monitoring_publication",
+                                                    {"pairs": [], "circles": [], "members": []})
             drain()
         finally:
             worker.close()
             worker._thread.join(timeout=5)
-    assert api.request("GET", f"/game-proximity/session/{session_id}")["grants"] == []
+    cleared = api.request("GET", f"/game-proximity/session/{session_id}")
+    assert cleared["grants"] == [] and cleared["circles"] == [] and cleared["members"] == [], cleared
     print("Tool delivery audit passed: live service, ordered worker, personal history by member, recipient "
-          "isolation, outbox pushes, proximity publication by member, and silent circle refresh.")
+          "isolation, outbox pushes, monitoring publication by member (close with its circle time, overdue, stale "
+          "GPS rows, nothing for hunters), and silent circle refresh.")
 
 
 def visible(credentials):
@@ -197,8 +476,9 @@ def main(tool_source=None, skip_restart=False):
 
         def content(revision, seconds=120, recipient_keys=("first", "second")):
             expires = api.iso(seconds=seconds)
+            # The pair is in its circle: an overdue episode (no deadline).
             grants = [{"episodeId": "pair", "recipientMemberId": members[key]["id"],
-                       "targetMemberId": members[other]["id"], "expiresAt": expires}
+                       "targetMemberId": members[other]["id"], "expiresAt": expires, "phase": "overdue"}
                       for key, other in (("first", "second"), ("second", "first")) if key in recipient_keys]
             return {"expectedRevision": revision, "grants": grants,
                     "circles": [{"id": "circle", "latitude": 47, "longitude": 8, "diameterMeters": 500,
@@ -270,9 +550,9 @@ def main(tool_source=None, skip_restart=False):
         api.request("PUT", endpoint, content(1, recipient_keys=("first",)), expected=400)  # grants are reciprocal
         api.request("PUT", endpoint, {**content(1), "grants": [
             {"episodeId": "x", "recipientMemberId": members["hunter"]["id"], "targetMemberId": first_member,
-             "expiresAt": api.iso(seconds=60)},
+             "expiresAt": api.iso(seconds=60), "phase": "overdue"},
             {"episodeId": "x", "recipientMemberId": first_member, "targetMemberId": members["hunter"]["id"],
-             "expiresAt": api.iso(seconds=60)}]}, expected=400)
+             "expiresAt": api.iso(seconds=60), "phase": "overdue"}]}, expected=400)
 
         occurred = api.iso()
         payload = {"gameSessionId": session_id, "generation": generation}
@@ -304,10 +584,13 @@ def main(tool_source=None, skip_restart=False):
                 | ({"sharing-" + key} if key in ("first", "supporter") else set()) \
                 | ({"consequence"} if key in {"hunter", "spectator"} else set())
             assert identifiers == expected, ("Proximity notification audience isolation failed", key, identifiers)
+        for socket in sockets.values():
+            api.drain(socket)
+        audit_status_projection(session_id, endpoint, members, credentials, sockets)
         if tool_source:
             for socket in sockets.values():
                 api.drain(socket)
-            audit_tool_delivery(session_id, members, devices, credentials, tool_source)
+            audit_tool_delivery(session_id, members, devices, credentials, tool_source, sockets)
 
         # A permanent permission is independent of a short grant that expires and is purged.
         api.request("POST", "/permissions", {"userId": users["first"]["id"], "deviceId": second}, expected=204)

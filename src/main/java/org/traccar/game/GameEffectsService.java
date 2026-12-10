@@ -265,6 +265,7 @@ public class GameEffectsService {
                     null, applied, collector);
             if (GamePingEngine.RELAY.equals(intent.path()) && ping.deliveredAny()) {
                 recordRelay(transaction, sessionId, ping);
+                applied.relayDelivered(ping.recipientMemberId());
             }
             pings.add(ping);
         }

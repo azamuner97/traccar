@@ -248,6 +248,9 @@ public abstract class GameJokerTest extends GameTestBase {
                 .toList());
         assertEquals(List.of(ping.id(), terminate.id()), requests.list(spectator, 0).stream()
                 .map(GameRequest::id).toList());
+        // Spectators get the requester's role and number to show the name with its group ("Hugo (Tschugger 2)").
+        assertEquals(List.of(2, 1), requests.list(spectator, 0).stream().map(GameRequest::requesterNumber).toList());
+        assertEquals(other.number(), ping.requesterNumber());
         assertEquals(List.of(joker.id()), requests.list(anna, 0).stream().map(GameRequest::id).toList());
         assertTrue(requests.list(ben, 0).isEmpty());
         assertNull(requests.list(anna, 0).getFirst().detail());

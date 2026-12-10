@@ -79,11 +79,11 @@ public abstract class GameTestBase {
 
     /** Records what the services publish after commit. */
     protected static final class RecordingPublisher implements GamePublisher {
-        final List<Invalidation> invalidations = new CopyOnWriteArrayList<>();
+        public final List<Invalidation> invalidations = new CopyOnWriteArrayList<>();
         final List<Position> positions = new CopyOnWriteArrayList<>();
         final List<Long> devices = new CopyOnWriteArrayList<>();
         final List<Long> pushes = new CopyOnWriteArrayList<>();
-        final List<Set<Long>> proximityAccess = new CopyOnWriteArrayList<>();
+        public final List<Set<Long>> proximityAccess = new CopyOnWriteArrayList<>();
         final List<String> accountTopics = new CopyOnWriteArrayList<>();
         final List<Set<Long>> accounts = new CopyOnWriteArrayList<>();
         final List<String> operatorTopics = new CopyOnWriteArrayList<>();
@@ -126,7 +126,7 @@ public abstract class GameTestBase {
             events.addAll(published);
         }
 
-        void clear() {
+        public void clear() {
             invalidations.clear();
             positions.clear();
             devices.clear();
@@ -138,7 +138,7 @@ public abstract class GameTestBase {
             events.clear();
         }
 
-        List<Invalidation> topic(String topic) {
+        public List<Invalidation> topic(String topic) {
             return invalidations.stream().filter(item -> item.topic().equals(topic)).toList();
         }
     }

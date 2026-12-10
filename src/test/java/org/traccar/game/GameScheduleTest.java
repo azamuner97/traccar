@@ -364,7 +364,15 @@ public abstract class GameScheduleTest extends GameTestBase {
 
     private static GameProximityService.GrantInput grant(String episode, GameMember recipient, GameMember target,
                                                          Instant expires) {
-        return new GameProximityService.GrantInput(episode, recipient.id(), target.id(), expires.toString());
+        return new GameProximityService.GrantInput(episode, recipient.id(), target.id(), expires.toString(),
+                GameProximityService.CLOSE, expires.toString(), null);
+    }
+
+    /** Publishes grants and circles without monitoring rows. */
+    private GameProximityService.Snapshot replace(long session, long revision,
+                                                  List<GameProximityService.GrantInput> grants,
+                                                  List<GameProximityService.CircleInput> circles) throws Exception {
+        return proximity.replace(session, revision, grants, circles, List.of());
     }
 
     private List<GameProximityService.GrantInput> pair(String episode, GameMember a, GameMember b,
@@ -382,7 +390,7 @@ public abstract class GameScheduleTest extends GameTestBase {
         var circle = new GameProximityService.CircleInput("circle-1", 47.1, 8.5, 250, expires.toString(),
                 List.of(anna.id(), ben.id(), carla.id()));
         long before = revision(session);
-        var snapshot = proximity.replace(session, 0, pair("episode-1", anna, ben, expires), List.of(circle));
+        var snapshot = replace(session, 0, pair("episode-1", anna, ben, expires), List.of(circle));
         assertEquals(1, snapshot.revision());
         assertEquals(before + 1, revision(session));
         assertEquals(2, snapshot.grants().size());
@@ -397,16 +405,16 @@ public abstract class GameScheduleTest extends GameTestBase {
         assertEquals(Set.of(anna.userId(), ben.userId()), publisher.proximityAccess.getLast());
 
         // The same content is idempotent at the current revision and for a retry; older revisions conflict.
-        assertEquals(1, proximity.replace(session, 1, pair("episode-1", anna, ben, expires),
+        assertEquals(1, replace(session, 1, pair("episode-1", anna, ben, expires),
                 List.of(circle)).revision());
-        assertEquals(1, proximity.replace(session, 0, List.of(grant("episode-1", ben, anna, expires),
+        assertEquals(1, replace(session, 0, List.of(grant("episode-1", ben, anna, expires),
                 grant("episode-1", anna, ben, expires)), List.of(circle)).revision());
-        assertStatus(409, () -> proximity.replace(session, 0, List.of(), List.of()));
-        assertEquals(2, proximity.replace(session, 1, List.of(), List.of(circle)).revision());
-        assertStatus(409, () -> proximity.replace(session, 5, List.of(), List.of()));
+        assertStatus(409, () -> replace(session, 0, List.of(), List.of()));
+        assertEquals(2, replace(session, 1, List.of(), List.of(circle)).revision());
+        assertStatus(409, () -> replace(session, 5, List.of(), List.of()));
 
         // Expired content disappears from reads and is purged without a new revision.
-        proximity.replace(session, 2, pair("episode-2", anna, carla, clock.instant().plusSeconds(60)),
+        replace(session, 2, pair("episode-2", anna, carla, clock.instant().plusSeconds(60)),
                 List.of(circle));
         clock.advance(Duration.ofSeconds(120));
         try {
@@ -443,17 +451,17 @@ public abstract class GameScheduleTest extends GameTestBase {
                 List.of(grant("one", anna, anna, expires), grant("one", anna, anna, expires)),
                 List.of(grant("bad id!", anna, ben, expires), grant("bad id!", ben, anna, expires)));
         for (var grants : invalid) {
-            assertStatus(400, () -> proximity.replace(session, 0, grants, List.of()));
+            assertStatus(400, () -> replace(session, 0, grants, List.of()));
         }
-        assertStatus(400, () -> proximity.replace(session, 0, pair("one", anna, hunter, expires), List.of()));
-        assertStatus(400, () -> proximity.replace(session, 0, pair("one", anna, foreign, expires), List.of()));
-        assertStatus(409, () -> proximity.replace(session, 0, pair("one", anna, unbound, expires), List.of()));
-        assertStatus(400, () -> proximity.replace(session, 0, List.of(), List.of(
+        assertStatus(400, () -> replace(session, 0, pair("one", anna, hunter, expires), List.of()));
+        assertStatus(400, () -> replace(session, 0, pair("one", anna, foreign, expires), List.of()));
+        assertStatus(409, () -> replace(session, 0, pair("one", anna, unbound, expires), List.of()));
+        assertStatus(400, () -> replace(session, 0, List.of(), List.of(
                 new GameProximityService.CircleInput("c", 47, 8, 100, expires.toString(), List.of(anna.id())))));
-        assertStatus(400, () -> proximity.replace(session, 0, List.of(), List.of(
+        assertStatus(400, () -> replace(session, 0, List.of(), List.of(
                 new GameProximityService.CircleInput("c", 47, 8, 0, expires.toString(),
                         List.of(anna.id(), ben.id())))));
-        assertStatus(400, () -> proximity.replace(session, 0, List.of(), List.of(
+        assertStatus(400, () -> replace(session, 0, List.of(), List.of(
                 new GameProximityService.CircleInput("c", 47, 8, 10, expires.toString(),
                         List.of(anna.id(), hunter.id())))));
         assertEquals(0, proximity.snapshot(session).revision());
@@ -468,7 +476,7 @@ public abstract class GameScheduleTest extends GameTestBase {
         Instant expires = clock.instant().plusSeconds(600);
         var content = new ArrayList<>(pair("ab", anna, ben, expires));
         content.addAll(pair("bc", ben, carla, expires));
-        proximity.replace(session, 0, content, List.of());
+        replace(session, 0, content, List.of());
 
         members.bindTracker(session, anna.id(), device());
         var snapshot = proximity.snapshot(session);
@@ -476,13 +484,43 @@ public abstract class GameScheduleTest extends GameTestBase {
         assertEquals(Set.of("bc"), Set.copyOf(snapshot.grants().stream()
                 .map(GameProximityService.Grant::episodeId).toList()));
         // The publisher's lost answer is retried with the old base revision: it must not pass as applied.
-        assertStatus(409, () -> proximity.replace(session, 0, content, List.of()));
-        assertStatus(409, () -> proximity.replace(session, 1, content, List.of()));
+        assertStatus(409, () -> replace(session, 0, content, List.of()));
+        assertStatus(409, () -> replace(session, 1, content, List.of()));
         // Based on the current revision, the same content applies again, with the new tracker.
-        var again = proximity.replace(session, 2, content, List.of());
+        var again = replace(session, 2, content, List.of());
         assertEquals(3, again.revision());
         assertEquals(1, number("SELECT COUNT(*) FROM tc_game_proximity_grants WHERE userid = ? AND deviceid = ?",
                 ben.userId(), members.get(session, anna.id()).trackerId()));
+    }
+
+    @Test
+    void aBindingChangeDeletesTheMembersMonitoringRowAndARetryOfTheEarlierWriteConflicts() throws Exception {
+        long session = session();
+        GameMember anna = bound(session, "player");
+        GameMember ben = bound(session, "supporter");
+        String expires = clock.instant().plusSeconds(120).toString();
+        var rows = List.of(new GameProximityService.MemberInput(anna.id(), null, null, GameProximityService.STALE,
+                clock.instant().minusSeconds(600).toString(), expires), new GameProximityService.MemberInput(ben.id(),
+                clock.instant().toString(), null, null, null, expires));
+        proximity.replace(session, 0, List.of(), List.of(), rows);
+
+        members.bindTracker(session, anna.id(), device());
+        var snapshot = proximity.snapshot(session);
+        assertEquals(2, snapshot.revision());
+        assertEquals(List.of(ben.id()), snapshot.members().stream().map(GameProximityService.Member::memberId)
+                .toList());
+        assertStatus(409, () -> proximity.replace(session, 0, List.of(), List.of(), rows));
+        assertStatus(409, () -> proximity.replace(session, 1, List.of(), List.of(), rows));
+        assertEquals(3, proximity.replace(session, 2, List.of(), List.of(), rows).revision());
+
+        // A retirement deletes the row too; a retired member is no longer published.
+        members.retire(session, ben.id());
+        assertEquals(List.of(anna.id()), proximity.snapshot(session).members().stream()
+                .map(GameProximityService.Member::memberId).toList());
+        assertEquals(4, proximity.snapshot(session).revision());
+        assertStatus(400, () -> proximity.replace(session, 4, List.of(), List.of(), rows));
+        // The purge runs across sessions: leave nothing behind for the other cases.
+        assertTrue(proximity.reset(session).members().isEmpty());
     }
 
 }

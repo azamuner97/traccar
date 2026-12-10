@@ -234,7 +234,9 @@ def main(tool_source):
         session, progress, plan = setup(session)
         assert [(change.action, change.role, change.number) for change in plan.member_changes] == [
             ("retire", "hunter", 2), ("create", "player", 3)], plan.member_changes
-        assert "becomes Player 3" in plan.member_changes[0].detail, plan.member_changes[0]
+        # Members are named by the session's group names ("<prefix>-Players 3"), not by role words.
+        assert f"becomes {api.PREFIX}-Players 3" in plan.member_changes[0].detail, plan.member_changes[0]
+        assert plan.member_changes[0].label == f"{api.PREFIX}-Hunters 2", plan.member_changes[0]
         session["traccar-server"] = profile.server_mapping(api.PASSWORD)
         moved = {(item["role"], item["number"]): item
                  for item in api.request("GET", f"/game-sessions/{session_id}/members")}
@@ -287,7 +289,7 @@ def timetable_flow(connection, name, session_id, tmp):
     from zoneinfo import ZoneInfo
 
     from traccar_game_manager.app.live_session import create_timetable_document
-    from traccar_game_manager.application.grid_documents import CONFLICT, REJECTED, SAVED
+    from traccar_game_manager.application.grid_documents import CONFLICT, SAVED
     from traccar_game_manager.domain.game.execution_events import describe
 
     zone = ZoneInfo("UTC")
@@ -338,15 +340,19 @@ def timetable_flow(connection, name, session_id, tmp):
     assert cells[(start.strftime("%H:%M"), names["Sue"])] == "p", "generated rows are filled with p"
     assert len(stored["participants"]) == 3 and len(stored["slots"]) == 4, stored
 
-    # A row that locked on the server while this Tool's clock lagged is rejected, marked, and nothing is saved.
+    # A row that locked on the server while this Tool's clock lagged: the server refuses it as frozen, and the
+    # Tool leaves that row's edit out, saves the rest under a new change ID and names the row.
     near = editor.draft.row_for_slot(min(slot["id"] for slot in stored["slots"]))
     time.sleep(max(0.0, (near.scheduled_at - editor.server_now()).total_seconds() - 12))
     editor._offset -= timedelta(minutes=2)
     editor.apply_edits({(near.key, names["Anna"]): "b", (later[2], names["Sue"]): "2S"})
     outcome = save(editor)
-    assert outcome.kind == REJECTED and "frozen" in outcome.message, outcome
-    assert (near.key, names["Anna"]) in editor.rejected, editor.rejected
-    assert connection.api.get_timetable(session_id)["revision"] == stored["revision"]
+    assert outcome.kind == SAVED and "came too late" in outcome.message, outcome
+    saved = connection.api.get_timetable(session_id)
+    assert saved["revision"] == stored["revision"] + 1, saved
+    cells = {(slot["id"], entry["memberId"]): entry["content"] for slot in saved["slots"] for entry in slot["entries"]}
+    assert cells.get((near.slot_id, names["Anna"])) != "b", cells
+    assert cells[(int(later[2][1:]), names["Sue"])] == "2S", cells
     editor.apply_load(editor.load_task()())
 
     # Another editor saves first: this one reloads and re-applies its changes; a removed row's change is listed.
@@ -383,7 +389,7 @@ def timetable_flow(connection, name, session_id, tmp):
     editor.delete_rows([row.key for row in editor.draft.rows])
     assert save(editor).kind == SAVED
     print("Tool timetable editor passed: participants and generated rows saved as one changeset with canonical "
-          "cells, a server rejection (row frozen while the Tool's clock lagged) marked without saving anything, a "
+          "cells, a row frozen on the server while the Tool's clock lagged left out with the rest saved, a "
           "conflict reloaded and re-applied with the change that no longer applies listed, an Excel export that "
           "imports onto the same slots, and the execution toggle's events in the upload log's wording.")
 
@@ -566,9 +572,9 @@ def cleanup_session(connection, clients, session, name):
                                                session_repository=connection.sessions)
 
     try:
-        service().delete_whole_session()
+        # One "Delete session": stops the game, deletes the Traccar resources, then the stored session.
+        service().delete_session()
         assert connection.jobs.flush(30)
-        service().delete_saved_session_data()
     except Exception:
         print("CLEANUP PROGRESS", len(progress.lines),
               "\n".join(line for line in progress.lines if "assword" not in line)[-3000:])

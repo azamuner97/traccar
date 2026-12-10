@@ -60,7 +60,8 @@ public class GameResourceService {
         GameMember member = GameMemberRepository.find(transaction, sessionId, memberId)
                 .orElseThrow(() -> GameErrors.invalid(label + " not found in this game session"));
         if (!member.active()) {
-            throw GameErrors.conflict("The " + label.toLowerCase() + " (" + member.label() + ") is retired");
+            throw GameErrors.conflict("The " + label.toLowerCase() + " ("
+                    + GameMemberRepository.groupLabel(transaction, member) + ") is retired");
         }
         return member;
     }

@@ -31,9 +31,10 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Participant proximity of data model 2, keyed by game session. Operators publish and reset a session's grants and
- * circles; members read what concerns them in their own session (resolved from their membership): hunters and
- * spectators the circles without member identities, players and supporters their own temporary access. Proximity
+ * Participant proximity of data model 2, keyed by game session. Operators publish and reset a session's grants (with
+ * each episode's phase and deadline), circles and members' monitoring rows; members read what concerns them in their
+ * own session (resolved from their membership): hunters and spectators the circles without member identities,
+ * players and supporters their own temporary access, and everyone the rest in {@code /api/game-status}. Proximity
  * has no generation; a reset publishes empty content with the next revision. {@code GameControllerFilter} fences
  * every write.
  */
@@ -43,7 +44,8 @@ import java.util.Set;
 public class GameProximityResource extends GameApiResource {
 
     public record ReplaceRequest(Long expectedRevision, List<GameProximityService.GrantInput> grants,
-                                 List<GameProximityService.CircleInput> circles) {
+                                 List<GameProximityService.CircleInput> circles,
+                                 List<GameProximityService.MemberInput> members) {
     }
 
     /** Temporary access of the caller to a target member's tracker, until {@code expiresAt}. */
@@ -68,7 +70,8 @@ public class GameProximityResource extends GameApiResource {
         required(request, "Proximity content required");
         return json(proximity.replace(id, required(request.expectedRevision(), "expectedRevision is required"),
                 request.grants() == null ? List.of() : request.grants(),
-                request.circles() == null ? List.of() : request.circles()));
+                request.circles() == null ? List.of() : request.circles(),
+                request.members() == null ? List.of() : request.members()));
     }
 
     @POST

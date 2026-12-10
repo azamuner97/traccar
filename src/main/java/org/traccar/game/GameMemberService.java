@@ -93,9 +93,9 @@ public class GameMemberService {
         return member(transaction, sessionId, memberId);
     }
 
-    private static GameMember active(GameMember member) {
+    private static GameMember active(GameTransaction transaction, GameMember member) throws java.sql.SQLException {
         if (!member.active()) {
-            throw GameErrors.conflict("The " + member.label() + " is retired");
+            throw GameErrors.conflict(GameMemberRepository.groupLabel(transaction, member) + " is retired");
         }
         return member;
     }
@@ -182,7 +182,7 @@ public class GameMemberService {
         String validName = displayName(displayName);
         return transactions.write(transaction -> {
             transaction.lockSession(sessionId);
-            GameMember member = active(member(transaction, sessionId, memberId));
+            GameMember member = active(transaction, member(transaction, sessionId, memberId));
             if (member.displayName().equals(validName)) {
                 return member;
             }
@@ -203,7 +203,8 @@ public class GameMemberService {
         if (bound.isPresent() && bound.get().id() != member.id()) {
             GameMember other = bound.get();
             throw GameErrors.conflict(other.gameSessionId() == member.gameSessionId()
-                    ? "The account is already bound to the " + other.label() + " of this game session"
+                    ? "The account is already bound to " + GameMemberRepository.groupLabel(transaction, other)
+                            + " of this game session"
                     : "The account is already bound to a member of game session " + other.gameSessionId()
                             + "; an account takes part in one game session");
         }
@@ -219,7 +220,8 @@ public class GameMemberService {
         }
         Optional<GameMember> bound = GameMemberRepository.byTracker(transaction, member.gameSessionId(), trackerId);
         if (bound.isPresent() && bound.get().id() != member.id()) {
-            throw GameErrors.conflict("The tracker is already bound to the " + bound.get().label()
+            throw GameErrors.conflict("The tracker is already bound to "
+                    + GameMemberRepository.groupLabel(transaction, bound.get())
                     + " of this game session");
         }
         if (GameResourceRepository.mirrorByDevice(transaction, trackerId).isPresent()) {
@@ -287,23 +289,23 @@ public class GameMemberService {
     /** Binds an account to an active member, replacing its current account. Binding the same account is a no-op. */
     public GameMember bindAccount(long sessionId, long memberId, long userId) throws Exception {
         return transactions.write(transaction -> bindAccount(
-                transaction, active(lock(transaction, sessionId, memberId)), userId));
+                transaction, active(transaction, lock(transaction, sessionId, memberId)), userId));
     }
 
     public GameMember unbindAccount(long sessionId, long memberId) throws Exception {
         return transactions.write(transaction -> bindAccount(
-                transaction, active(lock(transaction, sessionId, memberId)), null));
+                transaction, active(transaction, lock(transaction, sessionId, memberId)), null));
     }
 
     /** Binds a tracker to an active member, replacing its current tracker. Binding the same tracker is a no-op. */
     public GameMember bindTracker(long sessionId, long memberId, long trackerId) throws Exception {
         return transactions.write(transaction -> bindTracker(
-                transaction, active(lock(transaction, sessionId, memberId)), trackerId));
+                transaction, active(transaction, lock(transaction, sessionId, memberId)), trackerId));
     }
 
     public GameMember unbindTracker(long sessionId, long memberId) throws Exception {
         return transactions.write(transaction -> bindTracker(
-                transaction, active(lock(transaction, sessionId, memberId)), null));
+                transaction, active(transaction, lock(transaction, sessionId, memberId)), null));
     }
 
     // Retirement --------------------------------------------------------------------------------------------

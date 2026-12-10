@@ -490,7 +490,8 @@ public class GamePingEngine {
                 .orElseThrow(() -> GameErrors.invalid("Member " + intent.sourceMemberId()
                         + " not found in this game session"));
         if (!GameMember.hasState(source.role())) {
-            throw GameErrors.invalid("The " + source.label() + " is not a player or supporter");
+            throw GameErrors.invalid(
+                    GameMemberRepository.groupLabel(transaction, source) + " is not a player or supporter");
         }
         // A fix handed over by the wait counts only from the tracker bound now: a rebind during the wait (SE-6)
         // leaves the old tracker's fix out.
@@ -554,7 +555,8 @@ public class GamePingEngine {
                 GameJokerRepository.consume(transaction, reservation, "Server", "Used on its timetable ping");
                 status = GameJokerRepository.CONSUMED;
             } else {
-                GameJokerRepository.release(transaction, reservation, "Server", fakeReleaseDetail(decision));
+                GameJokerRepository.release(transaction, reservation, "Server",
+                        fakeReleaseDetail(decision, GameMemberRepository.hunters(transaction, sessionId, "hunters")));
                 status = GameJokerRepository.RELEASED;
             }
             applied.jokerMembers().add(source.id());
@@ -571,12 +573,12 @@ public class GamePingEngine {
                 written, results.operations(), results.requests(), results.jokers());
     }
 
-    private static String fakeReleaseDetail(Decision decision) {
+    private static String fakeReleaseDetail(Decision decision, String hunters) {
         if (BREAK.equals(decision.reason()) || decision.withheld().contains(TimetableInstruction.HUNTERS)) {
             return "Its timetable ping falls inside a break";
         }
         if (SENT.equals(decision.status()) || SKIPPED.equals(decision.status()) && decision.reason() == null) {
-            return "The hunters did not receive its ping";
+            return "The " + hunters + " did not receive its ping";
         }
         return "Its timetable ping could not be sent";
     }
@@ -589,7 +591,8 @@ public class GamePingEngine {
                 .orElseThrow(() -> GameErrors.invalid("Member " + intent.recipientMemberId()
                         + " not found in this game session"));
         if (!GameMember.hasState(recipient.role())) {
-            throw GameErrors.invalid("The " + recipient.label() + " is not a player or supporter");
+            throw GameErrors.invalid(
+                    GameMemberRepository.groupLabel(transaction, recipient) + " is not a player or supporter");
         }
         Instant notAfter = GameTime.parseOptional(intent.notAfter(), "notAfter");
         String status;
@@ -634,9 +637,10 @@ public class GamePingEngine {
             if (!items.isEmpty()) {
                 status = SENT;
                 if (noPosition + noMirror > 0) {
-                    detail = (noPosition > 0 ? noPosition + " hunter(s) without a position" : "")
+                    String group = GameMemberRepository.hunters(transaction, sessionId, "hunter(s)");
+                    detail = (noPosition > 0 ? noPosition + " " + group + " without a position" : "")
                             + (noPosition > 0 && noMirror > 0 ? ", " : "")
-                            + (noMirror > 0 ? noMirror + " hunter(s) without a mirror" : "");
+                            + (noMirror > 0 ? noMirror + " " + group + " without a mirror" : "");
                 }
             } else {
                 status = FAILED;

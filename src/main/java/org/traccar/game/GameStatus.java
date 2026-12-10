@@ -18,13 +18,20 @@ import java.util.List;
  * <p>The projections follow this visibility matrix:
  * <ul>
  * <li>Players and supporters: the catch roster, anonymous speedhunt progress (also when it targets themselves),
- * the running-speedhunt fake choice, and only their own break, armed fakes and planned breaks.</li>
+ * the running-speedhunt fake choice, and only their own break, armed fakes and planned breaks; for the game page's
+ * "Now" panel (game-status-panel-plan.md §4.3) their own manual and geofence live pings, the hunter positions they
+ * receive, the manual and geofence live pings that reach their role, their own proximity episodes, whether a
+ * proximity circle shows them, and their own monitoring row.</li>
  * <li>Hunters: every participant's speedhunt state and active break under roster labels, the speedhunt limits, the
  * last target and the live shares that reach them.</li>
- * <li>Spectators: the hunters' view with display names and real trackers, without live shares.</li>
+ * <li>Spectators: the hunters' view with display names and real trackers, and every participant's live shares
+ * (speedhunt included, with their audiences), proximity episodes and monitoring rows.</li>
  * </ul>
  * Players and supporters never get member state revisions, ping sources, fake plans of others, bound run references
- * or anything that names a speedhunt's target, so a target and a non-target get identical projections.
+ * or anything that names a speedhunt's target, so a target and a non-target get identical projections: a live
+ * speedhunt ping is in no player's or supporter's {@code live} or {@code receiving}. The "Now" fields hold only
+ * stable values (phases, absolute deadlines, booleans) and never a lease expiry, so the hash changes only with
+ * transitions.
  */
 public final class GameStatus {
 
@@ -35,12 +42,14 @@ public final class GameStatus {
      * A member's status: the caller's own membership, whether the game runs (its game state, never whether a Tool
      * is connected), whether the timetable runs ({@code timetableRunning}: its execution toggle is on and the game
      * runs, so the server sends due timetable pings), the server time for countdowns, and the role projection.
-     * {@code hash} identifies the content of the projection and both flags (not the session revision, which members
-     * never see), so it changes only with what this member can observe.
+     * {@code groups} names each role's group (player, supporter, hunter; a role without one is absent), which members
+     * are labelled by ("Anarchist:in 2"). {@code hash} identifies the content of the projection, both flags and the
+     * group names (not the session revision, which members never see), so it changes only with what this member can
+     * observe.
      */
     public record Status(long gameSessionId, long memberId, String role, int number, String displayName,
                          boolean running, boolean timetableRunning, String serverTime, String hash,
-                         Projection status) {
+                         java.util.Map<String, String> groups, Projection status) {
     }
 
     /** One of the role projections. */
@@ -86,10 +95,58 @@ public final class GameStatus {
     public record PlannedBreak(long breakId, Long reservationId, String startsAt, String state, String plannedBy) {
     }
 
+    /**
+     * An own manual or geofence live ping ({@code source} {@code manual} or {@code geofence}) while the game runs:
+     * the audiences it reaches now (without {@code hunters} while a break protects the member), its deadline (null
+     * when it has none) and the operator's reason.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record OwnLive(String source, List<String> audiences, String endsAt, String reason) {
+    }
+
+    /**
+     * Hunter positions the member receives while the game runs: an active live relay ({@code live}, until
+     * {@code liveUntil} when it has a deadline; {@code liveDelivered} once it has sent positions) and the newest
+     * one-off relay ({@code lastDeliveredAt}).
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record HunterPositions(boolean live, String liveUntil, boolean liveDelivered, String lastDeliveredAt) {
+    }
+
+    /** Another participant's manual or geofence live ping that reaches the member's role, until {@code endsAt}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Receiving(long memberId, String name, String source, String endsAt) {
+    }
+
+    /**
+     * A proximity episode of the member with another participant: {@code phase} {@code close} (circle at
+     * {@code deadline}), {@code paused} ({@code remainingSeconds} left), {@code overdue} or {@code separating}
+     * (shared access ends at {@code deadline}).
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ProximityEpisode(long memberId, String name, String phase, String deadline,
+                                   Integer remainingSeconds) {
+    }
+
+    /**
+     * The member's monitoring state as the Tool publishes it: outside the playing field since {@code outsideSince},
+     * the automatic live ping due at {@code liveAt}, and {@code location} {@code stale} or {@code missing} with the
+     * last fix time.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Monitoring(String outsideSince, String liveAt, String location, String lastFixAt) {
+    }
+
+    /**
+     * {@code live}, {@code receiving} and {@code proximity} are lists (empty when nothing applies);
+     * {@code hunterPositions} and {@code monitoring} are left out when nothing applies.
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record PlayerView(SpeedhuntProgress speedhunt, @JsonProperty("break") Break pause, RunningFake runningFake,
                              List<RosterEntry> participantOverview, List<OwnFake> fakes,
-                             List<PlannedBreak> plannedBreaks) implements Projection {
+                             List<PlannedBreak> plannedBreaks, List<OwnLive> live, HunterPositions hunterPositions,
+                             List<Receiving> receiving, List<ProximityEpisode> proximity, boolean exposed,
+                             Monitoring monitoring) implements Projection {
     }
 
     /** A participant's speedhunt state; {@code revision} is the member state revision hunter requests carry. */
@@ -112,17 +169,33 @@ public final class GameStatus {
                          String limitEnforcement, RequestApprovals requestApprovals) {
     }
 
-    /** A participant whose positions reach the hunters live; {@code source}: manual, geofence or speedhunt. */
+    /**
+     * A participant whose positions reach the hunters live; {@code source}: manual, geofence or speedhunt. For
+     * spectators, a participant's live upload to any audience, with the {@code audiences} it reaches now.
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record LiveShare(long memberId, String name, String endsAt, String source, String reason) {
+    public record LiveShare(long memberId, String name, String endsAt, String source, String reason,
+                            List<String> audiences) {
     }
 
     public record HunterView(SpeedhuntProgress speedhunt, List<Participant> participants, Limits limits,
                              Long lastSpeedhuntMemberId, List<LiveShare> liveShares) implements Projection {
     }
 
-    public record SpectatorView(SpeedhuntProgress speedhunt, List<Participant> participants, Limits limits)
-            implements Projection {
+    /** A participant's monitoring row, for spectators. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record MemberMonitoring(long memberId, String outsideSince, String liveAt, String location,
+                                   String lastFixAt) {
+    }
+
+    /** A proximity episode between two participants ({@code memberIds} ascending), for spectators. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ProximityPair(List<Long> memberIds, String phase, String deadline, Integer remainingSeconds) {
+    }
+
+    public record SpectatorView(SpeedhuntProgress speedhunt, List<Participant> participants, Limits limits,
+                                List<LiveShare> liveShares, List<MemberMonitoring> monitoring,
+                                List<ProximityPair> proximity) implements Projection {
     }
 
     /** A session's speedhunts, newest first, with the same anonymous projection for every member. */

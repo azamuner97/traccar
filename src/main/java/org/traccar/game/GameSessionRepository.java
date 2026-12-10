@@ -48,6 +48,7 @@ public final class GameSessionRepository {
             "tc_game_proximity_circles",
             "tc_game_proximity_grants",
             "tc_game_proximity_state",
+            "tc_game_monitoring_members",
             "tc_game_mirrors",
             "tc_game_session_groups",
             "tc_game_session_geofences",

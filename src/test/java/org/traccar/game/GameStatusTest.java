@@ -1,6 +1,7 @@
 package org.traccar.game;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.ws.rs.WebApplicationException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -9,6 +10,7 @@ import java.time.Instant;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -19,7 +21,10 @@ import static org.junit.jupiter.api.Assertions.*;
  * Step 4 of game data model 2: the computed member status (role projections), the speedhunt history query and the
  * operator snapshot. Privacy cases: role projections, identical answers for a speedhunt's target
  * and a non-target (also when fakes bind), and no member state revisions or ping sources for players and
- * supporters. Runs on H2 ({@link GameStatusH2Test}) and MySQL ({@link GameStatusMySqlTest}).
+ * supporters. The "Now" panel's fields (game-status-panel-plan.md §4.3): own live pings, received live pings and
+ * hunter positions, proximity episodes, circles and monitoring rows only for their own member and the spectators,
+ * never for hunters, and a hash that lease renewals leave alone. Runs on H2 ({@link GameStatusH2Test}) and MySQL
+ * ({@link GameStatusMySqlTest}).
  */
 public abstract class GameStatusTest extends GameTestBase {
 
@@ -37,6 +42,7 @@ public abstract class GameStatusTest extends GameTestBase {
     private GameJokerService jokers;
     private GameStateFixture state;
     private GameEffectsService effects;
+    private GameProximityService proximity;
     private int deliveries;
 
     @Override
@@ -52,6 +58,7 @@ public abstract class GameStatusTest extends GameTestBase {
         jokers = new GameJokerService(transactions, publisher);
         state = new GameStateFixture(transactions, mapper, publisher);
         effects = effectsService();
+        proximity = new GameProximityService(transactions, publisher);
     }
 
     @AfterEach
@@ -333,6 +340,44 @@ public abstract class GameStatusTest extends GameTestBase {
         assertFalse(statusOf(game.anna()).timetableRunning());
     }
 
+    // Group names ---------------------------------------------------------------------------------------------
+
+    private void sessionGroup(long session, String purpose, String name) throws Exception {
+        long group = insert("INSERT INTO tc_groups (name) VALUES (?)", name);
+        execute("INSERT INTO tc_game_session_groups (gamesessionid, groupid, purpose, state)"
+                + " VALUES (?, ?, ?, 'active')", session, group, purpose);
+    }
+
+    @Test
+    void membersAreLabelledByTheirGroupNames() throws Exception {
+        Game game = game();
+        long session = game.session();
+        sessionGroup(session, GameMember.PLAYER, " Anarchist:in ");
+        sessionGroup(session, GameMember.HUNTER, "Tschugger");
+        // A blank group name counts as none: supporters fall back to the role.
+        sessionGroup(session, GameMember.SUPPORTER, "  ");
+
+        Map<String, String> groups = Map.of(GameMember.PLAYER, "Anarchist:in", GameMember.HUNTER, "Tschugger");
+        for (GameMember member : List.of(game.anna(), game.hunter(), game.spectator())) {
+            assertEquals(groups, statusOf(member).groups(), member.role());
+        }
+        GameStatus.HunterView hunter = (GameStatus.HunterView) statusOf(game.hunter()).status();
+        assertEquals(List.of("Anarchist:in 1", "Anarchist:in 2", "Supporter 1", "Supporter 2"),
+                hunter.participants().stream().map(GameStatus.Participant::name).toList());
+
+        // Refusals name the member by group and number.
+        apply(session, new GameOperation.Catch(game.anna().id(), "Operator"));
+        WebApplicationException error = assertThrows(WebApplicationException.class,
+                () -> apply(session, new GameOperation.Catch(game.anna().id(), "Operator")));
+        assertTrue(error.getMessage().contains("Anarchist:in 1 is already caught"), error.getMessage());
+
+        // A renamed group changes what members observe, so it changes their hash.
+        String before = statusOf(game.anna()).hash();
+        execute("UPDATE tc_groups SET name = ? WHERE name = ?", "Anarchist:innen", " Anarchist:in ");
+        assertEquals("Anarchist:innen", statusOf(game.anna()).groups().get(GameMember.PLAYER));
+        assertNotEquals(before, statusOf(game.anna()).hash());
+    }
+
     // Hunters and spectators --------------------------------------------------------------------------------
 
     @Test
@@ -355,7 +400,7 @@ public abstract class GameStatusTest extends GameTestBase {
         GameStatus.Status hunterStatus = statusOf(game.hunter());
         GameStatus.HunterView hunter = (GameStatus.HunterView) hunterStatus.status();
         assertEquals("hunter", hunterStatus.role());
-        assertEquals(List.of("Player 1", "Player 2", "Supporter 1", "Supporter 2"),
+        assertEquals(List.of("Player 1", "Player 2", "Supporter 1", "Supporter 2"), // no groups: the role
                 hunter.participants().stream().map(GameStatus.Participant::name).toList());
         GameStatus.Participant anna = hunter.participants().get(0);
         assertEquals(game.anna().id(), anna.memberId());
@@ -373,8 +418,8 @@ public abstract class GameStatusTest extends GameTestBase {
         assertEquals(new GameStatus.Limits(3, 2.0, false, "warn", new GameStatus.RequestApprovals(true, false)),
                 hunter.limits());
         assertEquals(List.of(new GameStatus.LiveShare(game.ben().id(), "Player 2", liveUntil.toString(),
-                "speedhunt", null), new GameStatus.LiveShare(game.dora().id(), "Supporter 2",
-                T0.plus(Duration.ofMinutes(30)).toString(), "manual", "Left the zone")), hunter.liveShares());
+                "speedhunt", null, null), new GameStatus.LiveShare(game.dora().id(), "Supporter 2",
+                T0.plus(Duration.ofMinutes(30)).toString(), "manual", "Left the zone", null)), hunter.liveShares());
         // The current speedhunt is the latest one while it runs.
         assertEquals(new GameStatus.SpeedhuntProgress(true, 1, 3, List.of(new GameStatus.PingTime(1,
                 T0.toString()))), hunter.speedhunt());
@@ -385,7 +430,13 @@ public abstract class GameStatusTest extends GameTestBase {
                 .toList());
         assertEquals(game.anna().trackerId(), spectator.participants().getFirst().trackerId());
         assertEquals(hunter.limits(), spectator.limits());
-        assertFalse(fieldNames(mapper.valueToTree(spectator)).contains("liveShares"));
+        // Spectators see every live share with display names and the audiences it reaches now: Carl's break
+        // withholds the hunters, the only audience of his geofence live tracking.
+        assertEquals(List.of(new GameStatus.LiveShare(game.ben().id(), game.ben().displayName(),
+                liveUntil.toString(), "speedhunt", null, List.of("hunters", "players", "supporters")),
+                new GameStatus.LiveShare(game.dora().id(), game.dora().displayName(),
+                        T0.plus(Duration.ofMinutes(30)).toString(), "manual", "Left the zone", List.of("hunters"))),
+                spectator.liveShares());
 
         // While the game is stopped, progress and live shares are inactive; the roster stays. Losing the lease
         // changes nothing members see.
@@ -437,6 +488,277 @@ public abstract class GameStatusTest extends GameTestBase {
         assertEquals(GameStatus.SpeedhuntProgress.INACTIVE, status.speedhunt(null));
         assertStatus(403, () -> status.status(user()));
         assertStatus(403, () -> status.speedhuntHistory(user()));
+    }
+
+    // The "Now" panel ---------------------------------------------------------------------------------------
+
+    /** The top-level fields of the hunters' projection, which the "Now" panel leaves unchanged. */
+    private static final Set<String> HUNTER_FIELDS = Set.of("speedhunt", "participants", "limits",
+            "lastSpeedhuntMemberId", "liveShares");
+
+    private static GameOperation.LiveUploadStarted live(String purpose, GameMember source, boolean hunters,
+                                                        boolean players, boolean supporters, Instant deadline,
+                                                        String reason) {
+        return new GameOperation.LiveUploadStarted(purpose, source.id(), null, hunters, players, supporters, 10,
+                deadline == null ? null : deadline.toString(), reason, null, null,
+                GameState.SPEEDHUNT_PING.equals(purpose) ? Boolean.TRUE : null, null, null);
+    }
+
+    private GameStatus.PlayerView player(GameMember member) throws Exception {
+        return (GameStatus.PlayerView) statusOf(member).status();
+    }
+
+    private GameStatus.SpectatorView spectator(Game game) throws Exception {
+        return (GameStatus.SpectatorView) statusOf(game.spectator()).status();
+    }
+
+    private void assertHunterViewUnchanged(Game game) throws Exception {
+        JsonNode hunter = mapper.valueToTree(statusOf(game.hunter()).status());
+        Set<String> fields = new HashSet<>();
+        hunter.fieldNames().forEachRemaining(fields::add);
+        assertEquals(HUNTER_FIELDS, fields);
+    }
+
+    /** The members the latest {@code game-status} invalidations named; null when one named the whole session. */
+    private Set<Long> statusTargets() {
+        Set<Long> result = new HashSet<>();
+        for (GamePublisher.Invalidation invalidation : publisher.topic(GamePublisher.STATUS)) {
+            if (invalidation.members() == null) {
+                return null;
+            }
+            result.addAll(invalidation.members());
+        }
+        return result;
+    }
+
+    private static GameProximityService.GrantInput grant(String episode, GameMember recipient, GameMember target,
+                                                         Instant expires, String phase, Instant deadline,
+                                                         Integer remaining) {
+        return new GameProximityService.GrantInput(episode, recipient.id(), target.id(), expires.toString(), phase,
+                deadline == null ? null : deadline.toString(), remaining);
+    }
+
+    private static List<GameProximityService.GrantInput> episode(String id, GameMember a, GameMember b,
+                                                                 Instant expires, String phase, Instant deadline,
+                                                                 Integer remaining) {
+        return List.of(grant(id, a, b, expires, phase, deadline, remaining),
+                grant(id, b, a, expires, phase, deadline, remaining));
+    }
+
+    @Test
+    void playersSeeTheirOwnLivePingsAndThoseThatReachTheirRole() throws Exception {
+        Game game = game();
+        long session = game.session();
+        Instant until = T0.plus(Duration.ofMinutes(30));
+        publisher.clear();
+        // Anna's manual live ping reaches hunters, so every member is told; Carl's geofence live ping reaches only
+        // supporters, so only Carl, the supporters and the spectator are.
+        apply(session, live(GameState.MANUAL, game.anna(), true, true, false, until, "  Left the zone  "));
+        assertNull(statusTargets());
+        publisher.clear();
+        long carlLive = apply(session, live(GameState.GEOFENCE_AUTO, game.carl(), false, false, true, null, null))
+                .results().getFirst().id();
+        assertEquals(Set.of(game.carl().id(), game.dora().id(), game.spectator().id()), statusTargets());
+
+        GameStatus.PlayerView anna = player(game.anna());
+        assertEquals(List.of(new GameStatus.OwnLive("manual", List.of("hunters", "players"), until.toString(),
+                "Left the zone")), anna.live());
+        assertEquals(List.of(), anna.receiving());
+        GameStatus.PlayerView ben = player(game.ben());
+        assertEquals(List.of(), ben.live());
+        assertEquals(List.of(new GameStatus.Receiving(game.anna().id(), game.anna().displayName(), "manual",
+                until.toString())), ben.receiving());
+        assertEquals(List.of(new GameStatus.OwnLive("geofence", List.of("supporters"), null, null)),
+                player(game.carl()).live());
+        assertEquals(List.of(), player(game.carl()).receiving());
+        assertEquals(List.of(new GameStatus.Receiving(game.carl().id(), game.carl().displayName(), "geofence",
+                null)), player(game.dora()).receiving());
+        assertNull(anna.hunterPositions());
+        assertNull(anna.monitoring());
+        assertFalse(anna.exposed());
+        assertEquals(List.of(), anna.proximity());
+        assertHunterViewUnchanged(game);
+
+        // A break withholds the hunters: Anna's ping still reaches the players, Dora's reaches nobody now.
+        apply(session, live(GameState.MANUAL, game.dora(), true, false, false, until, null));
+        onBreak(session, game.anna(), T0.plus(Duration.ofMinutes(10)));
+        onBreak(session, game.dora(), T0.plus(Duration.ofMinutes(10)));
+        assertEquals(List.of("players"), player(game.anna()).live().getFirst().audiences());
+        assertEquals(List.of(), player(game.dora()).live());
+        assertEquals(1, player(game.ben()).receiving().size());
+
+        // The hash stays while nothing changes; ending Carl's ping tells the same members and changes Dora's.
+        String dora = statusOf(game.dora()).hash();
+        String hunter = statusOf(game.hunter()).hash();
+        clock.advance(Duration.ofMinutes(1));
+        assertEquals(dora, statusOf(game.dora()).hash());
+        publisher.clear();
+        apply(session, new GameOperation.LiveUploadEnded(carlLive, "stopped"));
+        assertEquals(Set.of(game.carl().id(), game.dora().id(), game.spectator().id()), statusTargets());
+        assertNotEquals(dora, statusOf(game.dora()).hash());
+        assertEquals(hunter, statusOf(game.hunter()).hash());
+        assertEquals(List.of(), player(game.dora()).receiving());
+
+        // Past its deadline or while the game is stopped, a live ping is not listed.
+        clock.set(until);
+        assertEquals(List.of(), player(game.anna()).live());
+        clock.set(T0.plus(Duration.ofMinutes(1)));
+        stopGame(session);
+        assertEquals(List.of(), player(game.anna()).live());
+        assertEquals(List.of(), player(game.ben()).receiving());
+        assertEquals(List.of(), spectator(game).liveShares());
+    }
+
+    @Test
+    void aSpeedhuntTargetsOwnLivePingIsInNobodysLiveOrReceiving() throws Exception {
+        Game game = game();
+        long session = game.session();
+        grant(session, null, GameJokerRepository.SPEEDHUNT, 3);
+        Instant until = T0.plus(Duration.ofMinutes(2));
+        apply(session, live(GameState.SPEEDHUNT_PING, game.carl(), true, true, true, until, null));
+        // Ben's manual live ping reaches the supporters: the target and a non-target receive it alike.
+        apply(session, live(GameState.MANUAL, game.ben(), false, false, true, null, null));
+
+        GameStatus.Status carl = statusOf(game.carl());
+        GameStatus.Status dora = statusOf(game.dora());
+        assertEquals(observable(carl), observable(dora));
+        assertEquals(carl.hash(), dora.hash());
+        GameStatus.PlayerView view = (GameStatus.PlayerView) carl.status();
+        assertTrue(view.speedhunt().active());
+        assertEquals(List.of(), view.live());
+        assertEquals(List.of(game.ben().id()), view.receiving().stream().map(GameStatus.Receiving::memberId)
+                .toList());
+        assertEquals(List.of(), player(game.anna()).receiving());
+        assertEquals(List.of(), player(game.ben()).receiving());
+        assertNoPrivateFields(statusOf(game.anna()));
+        // Hunters see the speedhunt on the roster; spectators see the live share with its audiences.
+        assertEquals(List.of(new GameStatus.LiveShare(game.carl().id(), game.carl().displayName(), until.toString(),
+                "speedhunt", null, List.of("hunters", "players", "supporters")), new GameStatus.LiveShare(
+                game.ben().id(), game.ben().displayName(), null, "manual", null, List.of("supporters"))),
+                spectator(game).liveShares());
+    }
+
+    @Test
+    void theRecipientSeesItsLiveRelayAndItsLastOneOffRelay() throws Exception {
+        Game game = game();
+        long session = game.session();
+        Instant until = T0.plus(Duration.ofMinutes(20));
+        publisher.clear();
+        long relay = apply(session, new GameOperation.LiveUploadStarted(GameState.HUNTER_RELAY, null,
+                game.anna().id(), false, false, false, 10, until.toString(), null, null, null, null, null, null))
+                .results().getFirst().id();
+        assertEquals(Set.of(game.anna().id()), statusTargets());
+        assertEquals(new GameStatus.HunterPositions(true, until.toString(), false, null),
+                player(game.anna()).hunterPositions());
+        execute("UPDATE tc_game_live_uploads SET lastsampleat = ? WHERE id = ?", T0, relay);
+        assertEquals(new GameStatus.HunterPositions(true, until.toString(), true, null),
+                player(game.anna()).hunterPositions());
+        assertNull(player(game.ben()).hunterPositions());
+
+        execute("INSERT INTO tc_game_relays (gamesessionid, recipientmemberid, deliveredat, hunters)"
+                + " VALUES (?, ?, ?, 1)", session, game.ben().id(), T0.minusSeconds(60));
+        execute("INSERT INTO tc_game_relays (gamesessionid, recipientmemberid, deliveredat, hunters)"
+                + " VALUES (?, ?, ?, 1)", session, game.ben().id(), T0.minusSeconds(30));
+        assertEquals(new GameStatus.HunterPositions(false, null, false, T0.minusSeconds(30).toString()),
+                player(game.ben()).hunterPositions());
+        assertHunterViewUnchanged(game);
+        assertFalse(fieldNames(mapper.valueToTree(spectator(game))).contains("hunterPositions"));
+
+        publisher.clear();
+        apply(session, new GameOperation.LiveUploadEnded(relay, "stopped"));
+        assertEquals(Set.of(game.anna().id()), statusTargets());
+        assertNull(player(game.anna()).hunterPositions());
+        stopGame(session);
+        assertNull(player(game.ben()).hunterPositions());
+    }
+
+    @Test
+    void proximityAndMonitoringAreTheirMembersOwnAndTheSpectatorsAndLeaseRenewalsChangeNoHash() throws Exception {
+        Game game = game();
+        long session = game.session();
+        Instant lease = T0.plusSeconds(120);
+        Instant circleAt = T0.plusSeconds(90);
+        var close = episode("ab", game.anna(), game.ben(), lease, GameProximityService.CLOSE, circleAt, null);
+        var circle = List.of(new GameProximityService.CircleInput("c1", 47, 8, 200, lease.toString(),
+                List.of(game.carl().id(), game.dora().id())));
+        var outside = List.of(new GameProximityService.MemberInput(game.dora().id(), T0.minusSeconds(60).toString(),
+                T0.plusSeconds(240).toString(), null, null, lease.toString()), new GameProximityService.MemberInput(
+                game.carl().id(), null, null, GameProximityService.STALE, T0.minusSeconds(600).toString(),
+                lease.toString()));
+        Set<String> hashes = new HashSet<>();
+        for (GameMember member : List.of(game.anna(), game.ben(), game.carl(), game.dora(), game.hunter())) {
+            hashes.add(member.id() + ":" + statusOf(member).hash());
+        }
+        publisher.clear();
+        proximity.replace(session, 0, close, circle, outside);
+        // Only the participants whose projection changed and the spectator are told, never a hunter.
+        assertEquals(Set.of(game.anna().id(), game.ben().id(), game.carl().id(), game.dora().id(),
+                game.spectator().id()), statusTargets());
+
+        GameStatus.PlayerView anna = player(game.anna());
+        assertEquals(List.of(new GameStatus.ProximityEpisode(game.ben().id(), game.ben().displayName(),
+                GameProximityService.CLOSE, circleAt.toString(), null)), anna.proximity());
+        assertFalse(anna.exposed());
+        assertNull(anna.monitoring());
+        assertEquals(List.of(new GameStatus.ProximityEpisode(game.anna().id(), game.anna().displayName(),
+                GameProximityService.CLOSE, circleAt.toString(), null)), player(game.ben()).proximity());
+        GameStatus.PlayerView dora = player(game.dora());
+        assertTrue(dora.exposed());
+        assertEquals(List.of(), dora.proximity());
+        assertEquals(new GameStatus.Monitoring(T0.minusSeconds(60).toString(), T0.plusSeconds(240).toString(), null,
+                null), dora.monitoring());
+        assertEquals(new GameStatus.Monitoring(null, null, GameProximityService.STALE,
+                T0.minusSeconds(600).toString()), player(game.carl()).monitoring());
+        assertNoPrivateFields(statusOf(game.anna()));
+        assertNoPrivateFields(statusOf(game.dora()));
+        // Hunters get none of it, and their status is unchanged.
+        assertHunterViewUnchanged(game);
+        assertTrue(hashes.contains(game.hunter().id() + ":" + statusOf(game.hunter()).hash()));
+        // The spectators see every episode and monitoring row.
+        GameStatus.SpectatorView spectator = spectator(game);
+        assertEquals(List.of(new GameStatus.ProximityPair(List.of(game.anna().id(), game.ben().id()),
+                GameProximityService.CLOSE, circleAt.toString(), null)), spectator.proximity());
+        assertEquals(List.of(game.carl().id(), game.dora().id()), spectator.monitoring().stream()
+                .map(GameStatus.MemberMonitoring::memberId).toList());
+
+        // A lease renewal: new expiries, the same projections and hashes.
+        Map<Long, String> before = new java.util.HashMap<>();
+        for (GameMember member : List.of(game.anna(), game.ben(), game.carl(), game.dora(), game.spectator())) {
+            before.put(member.id(), statusOf(member).hash());
+        }
+        clock.advance(Duration.ofSeconds(30));
+        Instant renewed = lease.plusSeconds(30);
+        var renewedCircle = List.of(new GameProximityService.CircleInput("c1", 47, 8, 200, renewed.toString(),
+                List.of(game.carl().id(), game.dora().id())));
+        var renewedRows = outside.stream().map(row -> new GameProximityService.MemberInput(row.memberId(),
+                row.outsideSince(), row.liveAt(), row.location(), row.lastFixAt(), renewed.toString())).toList();
+        publisher.clear();
+        proximity.replace(session, 1, episode("ab", game.anna(), game.ben(), renewed, GameProximityService.CLOSE,
+                circleAt, null), renewedCircle, renewedRows);
+        assertEquals(List.of(), publisher.topic(GamePublisher.STATUS));
+        for (var entry : before.entrySet()) {
+            GameMember member = members.get(session, entry.getKey());
+            assertEquals(entry.getValue(), statusOf(member).hash(), member.label());
+        }
+
+        // A phase change changes the pair's and the spectators' hashes only.
+        publisher.clear();
+        proximity.replace(session, 2, episode("ab", game.anna(), game.ben(), renewed, GameProximityService.PAUSED,
+                null, 60), renewedCircle, renewedRows);
+        assertEquals(Set.of(game.anna().id(), game.ben().id(), game.spectator().id()), statusTargets());
+        assertNotEquals(before.get(game.anna().id()), statusOf(game.anna()).hash());
+        assertNotEquals(before.get(game.ben().id()), statusOf(game.ben()).hash());
+        assertNotEquals(before.get(game.spectator().id()), statusOf(game.spectator()).hash());
+        assertEquals(before.get(game.carl().id()), statusOf(game.carl()).hash());
+        assertEquals(before.get(game.dora().id()), statusOf(game.dora()).hash());
+        assertEquals(List.of(new GameStatus.ProximityEpisode(game.ben().id(), game.ben().displayName(),
+                GameProximityService.PAUSED, null, 60)), player(game.anna()).proximity());
+
+        // A lease the Tool stopped renewing drops out at the next read, before the purge.
+        clock.set(renewed);
+        assertEquals(List.of(), player(game.anna()).proximity());
+        assertEquals(List.of(), spectator(game).proximity());
+        proximity.reset(session);
     }
 
     // Operator snapshot -------------------------------------------------------------------------------------

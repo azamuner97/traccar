@@ -27,7 +27,9 @@ public final class GameRequestRepository {
 
     private static final String SELECT = "SELECT id, gamesessionid, type, requestermemberid, requesterlabel,"
             + " requesterrole, targetmemberid, targetlabel, baserevision, parameters, status, approvalrequired,"
-            + " message, detail, epoch, createdat, decidedat, completedat, updatedat FROM tc_game_requests";
+            + " message, detail, epoch, createdat, decidedat, completedat, updatedat,"
+            + " (SELECT m.number FROM tc_game_session_members m WHERE m.id = tc_game_requests.requestermemberid)"
+            + " AS requesternumber FROM tc_game_requests";
 
     /** What a settlement changed: the members whose jokers changed, and whether the hunters' pool did. */
     public record Settled(Set<Long> members, boolean pool) {
@@ -54,11 +56,17 @@ public final class GameRequestRepository {
         Boolean approvalRequired = rows.wasNull() ? null : approval;
         return new GameRequest(rows.getLong("id"), rows.getLong("gamesessionid"), rows.getString("type"),
                 GameTransaction.longOrNull(rows, "requestermemberid"), rows.getString("requesterlabel"),
-                rows.getString("requesterrole"), GameTransaction.longOrNull(rows, "targetmemberid"),
+                rows.getString("requesterrole"), requesterNumber(rows),
+                GameTransaction.longOrNull(rows, "targetmemberid"),
                 rows.getString("targetlabel"), GameTransaction.longOrNull(rows, "baserevision"), parameters,
                 rows.getString("status"), approvalRequired, rows.getString("message"), rows.getString("detail"),
                 GameTransaction.longOrNull(rows, "epoch"), GameTime.get(rows, "createdat"),
                 GameTime.get(rows, "decidedat"), GameTime.get(rows, "completedat"), GameTime.get(rows, "updatedat"));
+    }
+
+    private static Integer requesterNumber(ResultSet rows) throws SQLException {
+        Long number = GameTransaction.longOrNull(rows, "requesternumber");
+        return number == null ? null : number.intValue();
     }
 
     public static Optional<GameRequest> find(GameTransaction transaction, long sessionId, long id)

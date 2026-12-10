@@ -15,9 +15,10 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Deletes expired proximity grants and circles every second ({@link GameProximityService#purgeExpired}). Readers and
- * the permission union never see expired rows; the purge refreshes the device access of the expired grants'
- * recipients, so their WebSocket stops carrying the target's positions.
+ * Deletes expired proximity grants, circles and monitoring rows every second
+ * ({@link GameProximityService#purgeExpired}). Readers and the permission union never see expired rows; the purge
+ * refreshes the device access of the expired grants' recipients, so their WebSocket stops carrying the target's
+ * positions, and tells the participants whose rows expired (and the spectators) to read their status again.
  */
 public class TaskGameProximity implements ScheduleTask {
 

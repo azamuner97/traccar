@@ -567,8 +567,10 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         assertFalse(outcome.jokers().getFirst().overAllocated());
         assertEquals(1, inventory(anna, GameJokerRepository.HUNTER_POSITIONS).used());
         assertEquals(Set.of(anna.id()), publisher.topic(GamePublisher.JOKERS).getFirst().members());
-        // Private to the recipient: hunters observe nothing.
+        // Private to the recipient: hunters observe nothing; only the recipient's status shows the delivery.
         assertEquals(revision, memberRevision(anna.id()));
+        assertEquals(List.of(Set.of(anna.id())), publisher.topic(GamePublisher.STATUS).stream()
+                .map(GamePublisher.Invalidation::members).toList());
         // The relay leaves its record, so the last delivery is on the server without any live relay row.
         var record = relays(game).getFirst();
         assertEquals(anna.id(), record.recipientMemberId());

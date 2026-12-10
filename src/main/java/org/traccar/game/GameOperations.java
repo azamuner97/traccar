@@ -34,6 +34,11 @@ import java.util.TreeSet;
  * pings, breaks that start or end, and live uploads that reach hunters or belong to a speedhunt. Private changes
  * (planned, waiting, cancelled and missed breaks, fakes, joker uses, hunter relays) leave them unchanged, because
  * hunters see member revisions (plan §2.4).
+ *
+ * <p>Changes that only some members' status shows (game-status-panel-plan.md §4.4) are announced to those members
+ * alone ({@link #statusMembers}): a manual or geofence live upload that starts or ends to its source, the players
+ * or supporters it reaches and the spectators; a live relay that starts, delivers for the first time or ends, and a
+ * one-off relay that delivered, to its recipient.
  */
 public final class GameOperations {
 
@@ -60,6 +65,7 @@ public final class GameOperations {
 
     private final GameTransaction transaction;
     private final long session;
+    private Map<String, String> groupNames;
     private final String actor;
     private final ObjectMapper objectMapper;
     private final GamePublisher publisher;
@@ -72,6 +78,7 @@ public final class GameOperations {
     private final Map<Long, AppliedFake> appliedFakes = new HashMap<>();
     private final Set<Long> immediateBreaks = new LinkedHashSet<>();
     private final Set<Long> succeededBreaks = new LinkedHashSet<>();
+    private final Set<Long> statusMembers = new TreeSet<>();
     private boolean statusChanged;
     private boolean historyChanged;
     private boolean requestsChanged;
@@ -139,6 +146,16 @@ public final class GameOperations {
         return statusChanged;
     }
 
+    /** Members whose status changed privately; every member's changed when {@link #statusChanged()}. */
+    Set<Long> statusMembers() {
+        return statusMembers;
+    }
+
+    /** A one-off hunter relay delivered to the recipient with these operations: only it sees the time. */
+    void relayDelivered(long recipientMemberId) {
+        statusMembers.add(recipientMemberId);
+    }
+
     boolean historyChanged() {
         return historyChanged;
     }
@@ -160,14 +177,18 @@ public final class GameOperations {
     }
 
     /**
-     * Registers what applied operations publish after commit. Status, history and request changes are announced to
-     * every member alike; joker changes only to their owners (and the hunters for their pool).
+     * Registers what applied operations publish after commit. Status changes hunters can observe, history and
+     * request changes are announced to every member alike; private status changes only to the members whose status
+     * shows them, joker changes only to their owners (and the hunters for their pool).
      */
     static void publish(GameTransaction transaction, GamePublisher publisher, long sessionId, GameOperations applied)
             throws SQLException {
         List<GamePublisher.Invalidation> invalidations = new ArrayList<>();
         if (applied.statusChanged()) {
             invalidations.add(new GamePublisher.Invalidation(sessionId, GamePublisher.STATUS, null));
+        } else if (!applied.statusMembers().isEmpty()) {
+            invalidations.add(new GamePublisher.Invalidation(sessionId, GamePublisher.STATUS,
+                    Set.copyOf(applied.statusMembers())));
         }
         if (applied.historyChanged()) {
             invalidations.add(new GamePublisher.Invalidation(sessionId, GamePublisher.SPEEDHUNT_HISTORY, null));
@@ -257,14 +278,30 @@ public final class GameOperations {
     // Helpers -----------------------------------------------------------------------------------------------
 
     /** An active player or supporter of the session. */
+    /** "Anarchist:in 3": the member's group name and number, for messages; the group names are read once. */
+    private String label(GameMember member) throws SQLException {
+        if (groupNames == null) {
+            groupNames = GameMemberRepository.groupNames(transaction, session);
+        }
+        return GameMemberRepository.groupLabel(groupNames, member);
+    }
+
+    /** The hunters' group name ("Tschugger"), or "hunters" without one. */
+    private String hunters() throws SQLException {
+        if (groupNames == null) {
+            groupNames = GameMemberRepository.groupNames(transaction, session);
+        }
+        return groupNames.getOrDefault(GameMember.HUNTER, "hunters");
+    }
+
     private GameMember participant(long memberId) throws SQLException {
         GameMember member = GameMemberRepository.find(transaction, session, memberId)
                 .orElseThrow(() -> GameErrors.invalid("Member " + memberId + " not found in this game session"));
         if (!GameMember.hasState(member.role())) {
-            throw GameErrors.invalid("The " + member.label() + " is not a player or supporter");
+            throw GameErrors.invalid(label(member) + " is not a player or supporter");
         }
         if (!member.active()) {
-            throw GameErrors.conflict("The " + member.label() + " is retired");
+            throw GameErrors.conflict(label(member) + " is retired");
         }
         return member;
     }
@@ -282,6 +319,26 @@ public final class GameOperations {
     private void visible(long memberId) throws SQLException {
         transaction.bumpMemberState(memberId);
         statusChanged = true;
+    }
+
+    /**
+     * Marks the members whose status shows a live upload that started or ended: a manual or geofence upload's
+     * source, the players or supporters it reaches and the spectators; a live relay's recipient. A live speedhunt
+     * ping is speedhunt state, which every member's status shows ({@link #visible}).
+     */
+    private void uploadChanged(GameState.LiveUpload upload) throws SQLException {
+        if (upload.relay()) {
+            statusMembers.add(upload.recipientMemberId());
+        } else if (!GameState.SPEEDHUNT_PING.equals(upload.purpose())) {
+            statusMembers.add(upload.sourceMemberId());
+            if (upload.toPlayers()) {
+                statusMembers.addAll(GameMemberRepository.withRole(transaction, session, GameMember.PLAYER));
+            }
+            if (upload.toSupporters()) {
+                statusMembers.addAll(GameMemberRepository.withRole(transaction, session, GameMember.SUPPORTER));
+            }
+            statusMembers.addAll(GameMemberRepository.withRole(transaction, session, GameMember.SPECTATOR));
+        }
     }
 
     private void result(int index, GameOperation operation, Long id, Long runId, Integer number, String source,
@@ -338,7 +395,7 @@ public final class GameOperations {
     private void catchMember(int index, GameOperation.Catch item) throws Exception {
         GameMember member = participant(item.memberId());
         if (caught(member.id())) {
-            throw GameErrors.conflict("The " + member.label() + " is already caught");
+            throw GameErrors.conflict(label(member) + " is already caught");
         }
         long id = GameStateRepository.insertCatch(transaction, session, member.id(),
                 item.actor() == null ? actor : item.actor());
@@ -376,8 +433,9 @@ public final class GameOperations {
 
     private void release(int index, GameOperation.Release item) throws Exception {
         GameMember member = participant(item.memberId());
+        String shown = label(member);
         GameState.Catch active = GameStateRepository.activeCatch(transaction, session, member.id())
-                .orElseThrow(() -> GameErrors.conflict("The " + member.label() + " is not caught"));
+                .orElseThrow(() -> GameErrors.conflict(shown + " is not caught"));
         GameStateRepository.release(transaction, session, active.id());
         visible(member.id());
         result(index, item, active.id(), null, null, null, null);
@@ -396,10 +454,10 @@ public final class GameOperations {
         GameExecutionService.requireRunning(transaction, session);
         GameMember target = participant(item.targetMemberId());
         if (caught(target.id())) {
-            throw GameErrors.conflict("The " + target.label() + " is out of the game");
+            throw GameErrors.conflict(label(target) + " is out of the game");
         }
         if (onBreak(target.id())) {
-            throw GameErrors.conflict("The " + target.label() + " is on a break");
+            throw GameErrors.conflict(label(target) + " is on a break");
         }
         if (item.requestId() != null
                 && GameRequestRepository.find(transaction, session, item.requestId()).isEmpty()) {
@@ -412,8 +470,8 @@ public final class GameOperations {
             }
             upload = upload(item.liveUploadId());
             if (!GameState.SPEEDHUNT_PING.equals(upload.purpose()) || upload.sourceMemberId() != target.id()) {
-                throw GameErrors.invalid("Live upload " + upload.id() + " is not a live ping of the "
-                        + target.label());
+                throw GameErrors.invalid("Live upload " + upload.id() + " is not a live ping of "
+                        + label(target));
             }
             if (upload.pingId() != null) {
                 throw GameErrors.conflict("Live upload " + upload.id() + " already delivered its ping");
@@ -426,7 +484,7 @@ public final class GameOperations {
         long runId;
         if (active.isEmpty()) {
             if (item.number() != 1) {
-                throw GameErrors.conflict("The " + target.label() + " has no running speedhunt; ping "
+                throw GameErrors.conflict(label(target) + " has no running speedhunt; ping "
                         + item.number() + " cannot be delivered");
             }
             if (item.toHunters() == null || item.toPlayers() == null || item.toSupporters() == null) {
@@ -550,8 +608,9 @@ public final class GameOperations {
         if (!GameState.COMPLETED.equals(item.outcome()) && !GameState.TERMINATED.equals(item.outcome())) {
             throw GameErrors.invalid("A speedhunt is completed or terminated");
         }
+        String shown = label(target);
         GameState.Run run = GameStateRepository.activeRun(transaction, session, target.id())
-                .orElseThrow(() -> GameErrors.conflict("The " + target.label() + " has no running speedhunt"));
+                .orElseThrow(() -> GameErrors.conflict(shown + " has no running speedhunt"));
         endRun(run, item.outcome(), item.reason());
         // The run's live ping ends with it.
         for (GameState.LiveUpload upload : GameStateRepository.activeUploads(transaction, session)) {
@@ -606,14 +665,14 @@ public final class GameOperations {
         GameExecutionService.requireRunning(transaction, session);
         GameMember member = participant(relay ? item.recipientMemberId() : item.sourceMemberId());
         if (caught(member.id())) {
-            throw GameErrors.conflict("The " + member.label() + " is out of the game");
+            throw GameErrors.conflict(label(member) + " is out of the game");
         }
         if (speedhunt && onBreak(member.id())) {
-            throw GameErrors.conflict("The " + member.label() + " is on a break");
+            throw GameErrors.conflict(label(member) + " is on a break");
         }
         for (GameState.LiveUpload other : GameStateRepository.activeUploads(transaction, session)) {
             if (other.purpose().equals(item.purpose()) && other.memberId() == member.id()) {
-                throw GameErrors.conflict("The " + member.label() + " already has an active " + item.purpose()
+                throw GameErrors.conflict(label(member) + " already has an active " + item.purpose()
                         + " live upload");
             }
         }
@@ -628,7 +687,7 @@ public final class GameOperations {
         }
         if (Boolean.TRUE.equals(item.useJoker()) && !overAllocate && GameJokerRepository.available(transaction,
                 session, member.id(), GameJokerRepository.HUNTER_POSITIONS) <= 0) {
-            throw GameErrors.conflict("No Get hunter positions joker is left for the " + member.label()
+            throw GameErrors.conflict("No joker to get the " + hunters() + " positions is left for " + label(member)
                     + "; confirm a use beyond the allocation");
         }
         long id = GameStateRepository.insertUpload(transaction, session, item.purpose(),
@@ -641,6 +700,7 @@ public final class GameOperations {
         if (upload.visibleToHunters()) {
             visible(member.id());
         }
+        uploadChanged(upload);
         GameLiveEvents.started(transaction, publisher, session, upload);
         result(index, item, id, null, number, null, GameState.ACTIVE);
     }
@@ -658,12 +718,12 @@ public final class GameOperations {
         }
         Integer limit = settings().pingsPerSpeedhunt();
         if (limit != null && next > limit) {
-            throw GameErrors.conflict("The speedhunt of the " + target.label() + " reached its ping limit");
+            throw GameErrors.conflict("The speedhunt of " + label(target) + " reached its ping limit");
         }
         if (run.isEmpty() && !overAllocate && poolReservation(target.id(), false) == null
                 && GameJokerRepository.available(transaction, session, null, GameJokerRepository.SPEEDHUNT) <= 0) {
-            throw GameErrors.conflict("No speedhunt joker is left in the hunters' pool; confirm a use beyond the"
-                    + " allocation");
+            throw GameErrors.conflict("No speedhunt joker is left in the pool of the " + hunters()
+                    + "; confirm a use beyond the allocation");
         }
         return next;
     }
@@ -677,7 +737,8 @@ public final class GameOperations {
             return;
         }
         var used = GameJokerRepository.useDirect(transaction, session, upload.recipientMemberId(),
-                GameJokerRepository.HUNTER_POSITIONS, Boolean.TRUE.equals(overAllocate), actor, "Live hunter relay");
+                GameJokerRepository.HUNTER_POSITIONS, Boolean.TRUE.equals(overAllocate), actor,
+                "Live " + GameMemberRepository.hunters(transaction, session, "hunter") + " relay");
         GameStateRepository.linkReservation(transaction, session, upload.id(), used.id());
         jokerMembers.add(upload.recipientMemberId());
     }
@@ -686,6 +747,10 @@ public final class GameOperations {
     private void liveUploadSample(int index, GameOperation.LiveUploadSample item) throws Exception {
         GameState.LiveUpload upload = upload(item.liveUploadId());
         GameStateRepository.sample(transaction, session, upload.id());
+        if (upload.relay() && upload.lastSampleAt() == null) {
+            // The recipient's status shows that the live relay delivers.
+            statusMembers.add(upload.recipientMemberId());
+        }
         if (Boolean.TRUE.equals(item.useJoker())) {
             relayJoker(upload, item.overAllocate());
         }
@@ -724,6 +789,7 @@ public final class GameOperations {
         if (upload.visibleToHunters()) {
             visible(upload.memberId());
         }
+        uploadChanged(upload);
         GameLiveEvents.Ended effects = GameLiveEvents.Ended.NONE;
         if (GameState.SPEEDHUNT_PING.equals(upload.purpose())) {
             historyChanged = true;
@@ -778,7 +844,7 @@ public final class GameOperations {
      */
     String breakBlocked(GameMember member) throws Exception {
         if (caught(member.id())) {
-            return "The " + member.label() + " is out of the game";
+            return label(member) + " is out of the game";
         }
         Optional<GameState.Break> active = GameStateRepository.activeBreak(transaction, session, member.id());
         if (active.isPresent() && !active.get().protects(transaction.now())) {
@@ -786,7 +852,7 @@ public final class GameOperations {
             active = Optional.empty();
         }
         if (active.isPresent()) {
-            return "The " + member.label() + " is already on a break";
+            return label(member) + " is already on a break";
         }
         if (GameStateRepository.speedhuntRunning(transaction, session)) {
             return BREAK_UNAVAILABLE;

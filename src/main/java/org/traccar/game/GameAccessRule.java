@@ -102,12 +102,14 @@ public class GameAccessRule implements GameBindingHook {
         }
         Map<Long, Hunter> hunters = new LinkedHashMap<>();
         Map<Long, Long> trackers = new java.util.TreeMap<>();
+        Map<String, String> groupNames = GameMemberRepository.groupNames(transaction, sessionId);
         for (GameMember member : GameMemberRepository.list(transaction, sessionId)) {
             if (!member.active()) {
                 continue;
             }
             if (GameMember.HUNTER.equals(member.role()) && member.userId() != null) {
-                hunters.put(member.userId(), new Hunter(member.id(), member.label()));
+                hunters.put(member.userId(),
+                        new Hunter(member.id(), GameMemberRepository.groupLabel(groupNames, member)));
             } else if (GameMember.hasState(member.role()) && member.trackerId() != null) {
                 trackers.put(member.trackerId(), member.id());
             }
@@ -161,12 +163,17 @@ public class GameAccessRule implements GameBindingHook {
         return result;
     }
 
-    static String message(List<Violation> violations, String action) {
+    /** The refusal, naming the roles by their group names ("Tschugger must see Anarchist:in and ..."). */
+    static String message(GameTransaction transaction, long sessionId, List<Violation> violations, String action)
+            throws SQLException {
+        Map<String, String> groups = GameMemberRepository.groupNames(transaction, sessionId);
         Violation first = violations.getFirst();
         String more = violations.size() > 1 ? " (and " + (violations.size() - 1) + " more)" : "";
-        return action + ": hunters must see players and supporters only through mirrors while break or fake jokers"
-                + " are allocated or active, but the " + first.hunter() + " could see the real tracker of device "
-                + first.deviceId() + more + ". Remove that access first.";
+        return action + ": " + groups.getOrDefault(GameMember.HUNTER, "hunters") + " must see "
+                + groups.getOrDefault(GameMember.PLAYER, "players") + " and "
+                + groups.getOrDefault(GameMember.SUPPORTER, "supporters") + " only through mirrors while break or"
+                + " fake jokers are allocated or active, but " + first.hunter() + " could see the real tracker of"
+                + " device " + first.deviceId() + more + ". Remove that access first.";
     }
 
     /** Refuses a break or fake joker grant while hunters of the session see real participant trackers (409). */
@@ -176,7 +183,8 @@ public class GameAccessRule implements GameBindingHook {
         }
         List<Violation> found = violations(transaction, sessionId, Change.NONE);
         if (!found.isEmpty()) {
-            throw GameErrors.conflict(message(found, "Break and fake jokers cannot be granted"));
+            throw GameErrors.conflict(
+                    message(transaction, sessionId, found, "Break and fake jokers cannot be granted"));
         }
     }
 
@@ -185,7 +193,7 @@ public class GameAccessRule implements GameBindingHook {
         List<Violation> found = violations(transaction, sessionId, Change.NONE).stream()
                 .filter(violation -> violation.participantMemberId() == memberId).toList();
         if (!found.isEmpty()) {
-            throw GameErrors.conflict(message(found, "The break cannot start"));
+            throw GameErrors.conflict(message(transaction, sessionId, found, "The break cannot start"));
         }
     }
 
@@ -216,7 +224,7 @@ public class GameAccessRule implements GameBindingHook {
             }
         }
         if (!added.isEmpty()) {
-            throw refused(message(added, "The binding cannot be changed"));
+            throw refused(message(transaction, sessionId, added, "The binding cannot be changed"));
         }
     }
 
@@ -242,7 +250,7 @@ public class GameAccessRule implements GameBindingHook {
                     }
                 }
                 if (!added.isEmpty()) {
-                    throw refused(message(added, "This access cannot be granted"));
+                    throw refused(message(transaction, sessionId, added, "This access cannot be granted"));
                 }
             }
             return null;

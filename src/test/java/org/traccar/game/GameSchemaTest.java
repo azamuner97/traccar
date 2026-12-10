@@ -39,7 +39,7 @@ public abstract class GameSchemaTest {
             "tc_game_notification_state",
             "tc_game_notifications", "tc_game_proximity_state", "tc_game_proximity_grants",
             "tc_game_proximity_circles", "tc_game_proximity_circle_members", "tc_game_deliveries",
-            "tc_game_push_outbox", "tc_game_controller");
+            "tc_game_push_outbox", "tc_game_controller", "tc_game_monitoring_members");
 
     private DataSource source;
 
@@ -478,6 +478,60 @@ public abstract class GameSchemaTest {
             execute(connection, "DELETE FROM tc_users WHERE id = ?", account);
             assertEquals(0, number(connection,
                     "SELECT COUNT(*) FROM tc_game_proximity_grants WHERE gamesessionid = ?", session));
+        }
+    }
+
+    @Test
+    void proximityGrantsCarryAKnownPhase() throws Exception {
+        try (Connection connection = source.getConnection()) {
+            long session = session(connection);
+            int account = user(connection);
+            int tracker = device(connection);
+            long first = member(connection, session, "player", 1, account, tracker);
+            long second = member(connection, session, "player", 2, null, null);
+            String grant = "INSERT INTO tc_game_proximity_grants (gamesessionid, recipientmemberid, targetmemberid,"
+                    + " episodeid, userid, deviceid, expiresat, phase, deadline, remainingseconds)"
+                    + " VALUES (?, ?, ?, 'episode', ?, ?, ?, ?, ?, ?)";
+            rejected(connection, grant, session, first, second, account, tracker, T0, "near", null, null);
+            insert(connection, grant, session, first, second, account, tracker, T0, "paused", null, 30);
+            // A grant written without a phase is close.
+            insert(connection, "INSERT INTO tc_game_proximity_grants (gamesessionid, recipientmemberid,"
+                    + " targetmemberid, episodeid, userid, deviceid, expiresat) VALUES (?, ?, ?, 'episode', ?, ?, ?)",
+                    session, second, first, account, tracker, T0);
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_proximity_grants"
+                    + " WHERE gamesessionid = ? AND phase = 'close' AND deadline IS NULL", session));
+            assertEquals(30, number(connection, "SELECT remainingseconds FROM tc_game_proximity_grants"
+                    + " WHERE gamesessionid = ? AND phase = 'paused'", session));
+        }
+    }
+
+    @Test
+    void monitoringRowsSayWhyAndBelongToAMemberOfTheirSession() throws Exception {
+        try (Connection connection = source.getConnection()) {
+            long session = session(connection);
+            long other = session(connection);
+            long outside = player(connection, session, 1);
+            long stale = player(connection, session, 2);
+            long member = player(connection, session, 3);
+            String row = "INSERT INTO tc_game_monitoring_members (gamesessionid, memberid, outsidesince, liveat,"
+                    + " location, lastfixat, expiresat) VALUES (?, ?, ?, ?, ?, ?, ?)";
+            insert(connection, row, session, outside, T0, T0.plusSeconds(300), null, null, T0);
+            insert(connection, row, session, stale, null, null, "stale", T0.minusSeconds(600), T0);
+            // One row per member.
+            rejected(connection, row, session, outside, null, null, "missing", null, T0);
+            // Something to say: outside, or a stale or missing location.
+            rejected(connection, row, session, member, null, null, null, null, T0);
+            rejected(connection, row, session, member, null, null, "late", null, T0);
+            // The live ping follows the exit.
+            rejected(connection, row, session, member, T0, T0.minusSeconds(1), null, null, T0);
+            rejected(connection, row, session, member, null, T0, "missing", null, T0);
+            // A fix time belongs to a stale or missing location.
+            rejected(connection, row, session, member, T0, null, null, T0, T0);
+            rejected(connection, row, session, member, T0, null, null, null, null);
+            rejected(connection, row, other, member, T0, null, null, null, T0);
+            insert(connection, row, session, member, T0, T0, "missing", null, T0);
+            assertEquals(3, number(connection, "SELECT COUNT(*) FROM tc_game_monitoring_members"
+                    + " WHERE gamesessionid = ?", session));
         }
     }
 

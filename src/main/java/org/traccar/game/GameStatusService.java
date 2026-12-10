@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * The computed member status of data model 2 (plan §2.1, §3.3): role projections over the typed tables. Nothing
@@ -35,6 +36,10 @@ import java.util.Set;
  * <p>The projections follow the visibility matrix of {@link GameStatus}. The "current" speedhunt that anonymous
  * progress describes is the latest speedhunt's target while it still runs, otherwise the newest running speedhunt,
  * otherwise a live speedhunt ping that has not reached anyone yet.
+ *
+ * <p>Live uploads and relays count while the game runs and before their deadline; proximity grants, circles and
+ * monitoring rows count until their lease expires ({@code expiresAt > now}), so a lease the Tool stopped renewing
+ * drops out at the next read, before the purge deletes it. No projection holds a lease expiry.
  */
 @Singleton
 public class GameStatusService {
@@ -56,6 +61,71 @@ public class GameStatusService {
     @Inject
     public GameStatusService(GameTransactions transactions) {
         this.transactions = transactions;
+    }
+
+    /**
+     * The proximity and monitoring rows of a session that have not expired at a time: the source of the
+     * participants' {@code proximity}, {@code exposed} and {@code monitoring} and of the spectators' lists. The
+     * proximity publication compares what each participant's projection shows of them before and after a write
+     * ({@link #changed}), so only participants whose projection changed are told (game-status-panel-plan.md PD3).
+     */
+    record ProximityRows(List<GameProximityRepository.Grant> grants, Set<Long> exposed,
+                         Map<Long, GameProximityRepository.Member> members) {
+
+        /** What a participant's projection shows of these rows; {@code names} label the other members. */
+        record Projected(List<GameStatus.ProximityEpisode> proximity, boolean exposed,
+                         GameStatus.Monitoring monitoring) {
+        }
+
+        static ProximityRows read(GameTransaction transaction, long session, Instant now) throws SQLException {
+            Map<Long, GameProximityRepository.Member> members = new LinkedHashMap<>();
+            for (GameProximityRepository.Member member : GameProximityRepository.members(transaction, session, now)) {
+                members.put(member.memberId(), member);
+            }
+            return new ProximityRows(GameProximityRepository.grants(transaction, session, now),
+                    GameProximityRepository.exposed(transaction, session, now), members);
+        }
+
+        /** The participant's own episodes (as recipient), ordered by the other member. */
+        List<GameStatus.ProximityEpisode> episodes(long memberId, Map<Long, String> names) {
+            List<GameStatus.ProximityEpisode> result = new ArrayList<>();
+            for (GameProximityRepository.Grant grant : grants) {
+                if (grant.recipientMemberId() == memberId) {
+                    result.add(new GameStatus.ProximityEpisode(grant.targetMemberId(),
+                            names.get(grant.targetMemberId()), grant.phase(), GameTime.text(grant.deadline()),
+                            grant.remainingSeconds()));
+                }
+            }
+            result.sort(Comparator.comparingLong(GameStatus.ProximityEpisode::memberId));
+            return result;
+        }
+
+        GameStatus.Monitoring monitoring(long memberId) {
+            GameProximityRepository.Member member = members.get(memberId);
+            return member == null ? null : new GameStatus.Monitoring(GameTime.text(member.outsideSince()),
+                    GameTime.text(member.liveAt()), member.location(), GameTime.text(member.lastFixAt()));
+        }
+
+        Projected projected(long memberId) {
+            return new Projected(episodes(memberId, Map.of()), exposed.contains(memberId), monitoring(memberId));
+        }
+
+        /** The participants these rows concern. */
+        private Set<Long> concerned() {
+            Set<Long> result = new TreeSet<>(exposed);
+            result.addAll(members.keySet());
+            grants.forEach(grant -> result.add(grant.recipientMemberId()));
+            return result;
+        }
+
+        /** The participants whose projection differs between two readings of the rows. */
+        static Set<Long> changed(ProximityRows before, ProximityRows after) {
+            Set<Long> result = before.concerned();
+            result.addAll(after.concerned());
+            result.removeIf(member -> before.projected(member).equals(after.projected(member)));
+            return result;
+        }
+
     }
 
     private static GameMember caller(GameTransaction transaction, long userId) throws SQLException {
@@ -114,21 +184,23 @@ public class GameStatusService {
         };
         boolean timetableRunning = view.active
                 && GameTimetableRepository.header(transaction, member.gameSessionId()).enabled();
+        Map<String, String> groups = GameMemberRepository.groupNames(transaction, member.gameSessionId());
         return new GameStatus.Status(member.gameSessionId(), member.id(), member.role(), member.number(),
                 member.displayName(), view.active, timetableRunning, transaction.now().toString(),
-                hash(member.role(), view.active, timetableRunning, projection), projection);
+                hash(member.role(), view.active, timetableRunning, groups, projection), groups, projection);
     }
 
     /**
-     * A hash of what the member observes: role, game state, timetable execution and projection; no identity, time or
-     * revision.
+     * A hash of what the member observes: role, game state, timetable execution, group names and projection; no
+     * identity, time or revision.
      */
-    static String hash(String role, boolean running, boolean timetableRunning, GameStatus.Projection projection)
-            throws Exception {
+    static String hash(String role, boolean running, boolean timetableRunning, Map<String, String> groups,
+                       GameStatus.Projection projection) throws Exception {
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("role", role);
         content.put("running", running);
         content.put("timetableRunning", timetableRunning);
+        content.put("groups", groups);
         content.put("status", projection);
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(
                 CANONICAL.writeValueAsString(content).getBytes(StandardCharsets.UTF_8));
@@ -150,8 +222,11 @@ public class GameStatusService {
         private final Map<Long, GameState.Run> runs = new LinkedHashMap<>();
         private final Map<Long, List<GameState.Ping>> pings = new HashMap<>();
         private final Map<Long, GameState.LiveUpload> livePings = new LinkedHashMap<>();
+        /** Participants' live uploads and live relays that count now: the game runs and their deadline is ahead. */
+        private final List<GameState.LiveUpload> uploads = new ArrayList<>();
         private final Map<Long, GameState.Break> breaks = new HashMap<>();
         private final GameState.Run lastRun;
+        private final ProximityRows proximity;
 
         View(GameTransaction transaction, long session) throws SQLException {
             this.transaction = transaction;
@@ -177,6 +252,9 @@ public class GameStatusService {
                 if (GameState.SPEEDHUNT_PING.equals(upload.purpose())) {
                     livePings.putIfAbsent(upload.sourceMemberId(), upload);
                 }
+                if (active && (upload.deadline() == null || upload.deadline().isAfter(now))) {
+                    uploads.add(upload);
+                }
             }
             for (GameState.Break pause : GameStateRepository.currentBreaks(transaction, session, null)) {
                 if (pause.active()) {
@@ -184,6 +262,7 @@ public class GameStatusService {
                 }
             }
             this.lastRun = GameStateRepository.lastRun(transaction, session).orElse(null);
+            this.proximity = ProximityRows.read(transaction, session, now);
         }
 
         private List<GameStatus.PingTime> pingTimes(GameState.Run run) {
@@ -259,17 +338,127 @@ public class GameStatusService {
                 if (!listed.contains(share.memberId())) {
                     continue;
                 }
-                String reason = share.reason() == null ? "" : share.reason().strip();
                 shares.add(new GameStatus.LiveShare(share.memberId(), labels.get(share.memberId()),
-                        GameTime.text(share.endsAt()), share.source(),
-                        reason.isEmpty() || reason.codePointCount(0, reason.length()) > MAX_REASON ? null : reason));
+                        GameTime.text(share.endsAt()), share.source(), reason(share.reason()), null));
             }
             return new GameStatus.HunterView(progress(true), participants(labels, false), limits(),
                     lastRun == null ? null : lastRun.targetMemberId(), shares);
         }
 
+        /** The operator's reason of a live upload as members see it: null when blank or too long. */
+        private static String reason(String value) {
+            String reason = value == null ? "" : value.strip();
+            return reason.isEmpty() || reason.codePointCount(0, reason.length()) > MAX_REASON ? null : reason;
+        }
+
+        private Map<Long, String> names() {
+            Map<Long, String> result = new HashMap<>();
+            participants.forEach(member -> result.put(member.id(), member.displayName()));
+            return result;
+        }
+
+        /**
+         * The audiences a participant's upload reaches now, in the engine's order: a break that protects the source
+         * withholds the hunters (as {@link GamePingEngine#decide} does), and a caught source reaches nobody.
+         */
+        private List<String> reached(GameState.LiveUpload upload) {
+            long member = upload.sourceMemberId();
+            if (caught.contains(member)) {
+                return List.of();
+            }
+            GameState.Break pause = breaks.get(member);
+            boolean protectedNow = pause != null && pause.protects(now);
+            return upload.audiences().stream()
+                    .filter(audience -> !protectedNow || !TimetableInstruction.HUNTERS.equals(audience)).toList();
+        }
+
+        /** A manual or geofence live upload, never a live speedhunt ping or a relay. */
+        private static boolean ownLive(GameState.LiveUpload upload) {
+            return GameState.MANUAL.equals(upload.purpose()) || GameState.GEOFENCE_AUTO.equals(upload.purpose());
+        }
+
         GameStatus.SpectatorView spectator() {
-            return new GameStatus.SpectatorView(progress(true), participants(null, true), limits());
+            Map<Long, String> names = names();
+            List<GameStatus.LiveShare> shares = new ArrayList<>();
+            for (GameState.LiveUpload upload : uploads) {
+                List<String> audiences = upload.relay() ? List.of() : reached(upload);
+                if (!audiences.isEmpty() && names.containsKey(upload.sourceMemberId())) {
+                    shares.add(new GameStatus.LiveShare(upload.sourceMemberId(), names.get(upload.sourceMemberId()),
+                            GameTime.text(upload.deadline()), GameStateRepository.shareSource(upload),
+                            reason(upload.reason()), audiences));
+                }
+            }
+            List<GameStatus.MemberMonitoring> monitoring = new ArrayList<>();
+            for (GameProximityRepository.Member member : proximity.members().values()) {
+                if (names.containsKey(member.memberId())) {
+                    monitoring.add(new GameStatus.MemberMonitoring(member.memberId(),
+                            GameTime.text(member.outsideSince()), GameTime.text(member.liveAt()), member.location(),
+                            GameTime.text(member.lastFixAt())));
+                }
+            }
+            Map<String, GameStatus.ProximityPair> pairs = new LinkedHashMap<>();
+            for (GameProximityRepository.Grant grant : proximity.grants()) {
+                long first = Math.min(grant.recipientMemberId(), grant.targetMemberId());
+                long second = Math.max(grant.recipientMemberId(), grant.targetMemberId());
+                if (names.containsKey(first) && names.containsKey(second)) {
+                    pairs.putIfAbsent(grant.episodeId(), new GameStatus.ProximityPair(List.of(first, second),
+                            grant.phase(), GameTime.text(grant.deadline()), grant.remainingSeconds()));
+                }
+            }
+            List<GameStatus.ProximityPair> episodes = new ArrayList<>(pairs.values());
+            episodes.sort(Comparator.comparing((GameStatus.ProximityPair pair) -> pair.memberIds().get(0))
+                    .thenComparing(pair -> pair.memberIds().get(1)));
+            return new GameStatus.SpectatorView(progress(true), participants(null, true), limits(), shares,
+                    monitoring, episodes);
+        }
+
+        /** The member's own manual and geofence live pings that reach anyone now. */
+        private List<GameStatus.OwnLive> live(long memberId) {
+            List<GameStatus.OwnLive> result = new ArrayList<>();
+            for (GameState.LiveUpload upload : uploads) {
+                if (ownLive(upload) && upload.sourceMemberId() == memberId) {
+                    List<String> audiences = reached(upload);
+                    if (!audiences.isEmpty()) {
+                        result.add(new GameStatus.OwnLive(GameStateRepository.shareSource(upload), audiences,
+                                GameTime.text(upload.deadline()), reason(upload.reason())));
+                    }
+                }
+            }
+            return result;
+        }
+
+        /** Other participants' manual and geofence live pings that reach the member's role. */
+        private List<GameStatus.Receiving> receiving(GameMember member, Map<Long, String> names) {
+            boolean player = GameMember.PLAYER.equals(member.role());
+            List<GameStatus.Receiving> result = new ArrayList<>();
+            for (GameState.LiveUpload upload : uploads) {
+                if (ownLive(upload) && upload.sourceMemberId() != member.id()
+                        && names.containsKey(upload.sourceMemberId())
+                        && reached(upload).contains(player ? TimetableInstruction.PLAYERS
+                                : TimetableInstruction.SUPPORTERS)) {
+                    result.add(new GameStatus.Receiving(upload.sourceMemberId(), names.get(upload.sourceMemberId()),
+                            GameStateRepository.shareSource(upload), GameTime.text(upload.deadline())));
+                }
+            }
+            return result;
+        }
+
+        /** The live relay to the member and its newest one-off relay, while the game runs; null when neither. */
+        private GameStatus.HunterPositions hunterPositions(long memberId) throws SQLException {
+            if (!active) {
+                return null;
+            }
+            GameState.LiveUpload relay = uploads.stream()
+                    .filter(upload -> upload.relay() && upload.recipientMemberId() == memberId)
+                    .findFirst().orElse(null);
+            GameState.Relay last = GameStateRepository.lastRelay(transaction, session, memberId).orElse(null);
+            if (relay == null && last == null) {
+                return null;
+            }
+            return new GameStatus.HunterPositions(relay != null,
+                    relay == null ? null : GameTime.text(relay.deadline()),
+                    relay != null && relay.lastSampleAt() != null,
+                    last == null ? null : GameTime.text(last.deliveredAt()));
         }
 
         GameStatus.PlayerView player(GameMember member) throws SQLException {
@@ -289,8 +478,11 @@ public class GameStatusService {
                 roster.add(new GameStatus.RosterEntry(participant.id(), participant.role(), participant.number(),
                         participant.displayName(), caught.contains(participant.id())));
             }
+            Map<Long, String> names = names();
             return new GameStatus.PlayerView(progress(true), pause(member.id()), running, roster,
-                    fakes(member.id()), plannedBreaks(member.id()));
+                    fakes(member.id()), plannedBreaks(member.id()), live(member.id()), hunterPositions(member.id()),
+                    receiving(member, names), proximity.episodes(member.id(), names),
+                    proximity.exposed().contains(member.id()), proximity.monitoring(member.id()));
         }
 
         /** The owner's armed fakes; a fake on a running speedhunt names the run token the owner chose. */
