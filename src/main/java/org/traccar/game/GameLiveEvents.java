@@ -12,22 +12,25 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
  * The execution events of server-run live uploads (plan phase 2, B5): category {@code live} for a participant's
  * uploads (live speedhunt ping, manual and geofence live tracking) and {@code relay} for live hunter relays, each
- * with {@code data.type} {@code started}, {@code sample}, {@code waitingForLocation} or {@code ended}. Unlike other
- * outcomes of Tool-sent intents, starts and stops are events too: the upload lives on the server, so its log line
- * is the server's. A {@code sample} is written when a tick's outcome differs from the previous tick's (the first
- * delivery, a failure, a recovery) or when it records something (a live ping's ping, a relay's joker), never for
- * every tick. Their English {@code message} is the Tool's fallback.
+ * with {@code data.type} {@code started}, {@code sample}, {@code waitingForLocation}, {@code changed} (a manual
+ * upload's timer and reason) or {@code ended}. Unlike other outcomes of Tool-sent intents, starts, changes and stops
+ * are events too: the upload lives on the server, so its log line is the server's. A {@code sample} is written when a
+ * tick's outcome differs from the previous tick's (the first delivery, a failure, a recovery) or when it records
+ * something (a live ping's ping, a relay's joker), never for every tick. Their English {@code message} is the Tool's
+ * fallback.
  */
 public final class GameLiveEvents {
 
     public static final String STARTED = "started";
     public static final String SAMPLE = "sample";
     public static final String WAITING = "waitingForLocation";
+    public static final String CHANGED = "changed";
     public static final String ENDED = "ended";
 
     /** End reasons of the server's own ends; a Tool's stop carries its own {@code endReason}. */
@@ -223,6 +226,42 @@ public final class GameLiveEvents {
         GameLogService.event(transaction, publisher, sessionId, category(upload), upload.relay()
                 ? "Hunter live relay for " + name + " is waiting for the first hunter position."
                 : "Live tracking for " + name + " is waiting for first location data from the real device.", data);
+    }
+
+    /**
+     * A manual upload's timer and reason changed ({@code liveUploadChanged}): {@code deadline} (left out: no timer),
+     * {@code previousDeadline} (left out: it had none), {@code reason} (left out: none) and the audiences.
+     */
+    static void changed(GameTransaction transaction, GamePublisher publisher, long sessionId,
+                        GameState.LiveUpload before, GameState.LiveUpload after) throws SQLException {
+        ObjectNode data = JsonNodeFactory.instance.objectNode();
+        String name = base(transaction, sessionId, after, CHANGED, data);
+        data.set("audiences", strings(after.audiences()));
+        if (after.deadline() != null) {
+            data.put("deadline", after.deadline().toString());
+        }
+        if (before.deadline() != null) {
+            data.put("previousDeadline", before.deadline().toString());
+        }
+        if (after.reason() != null) {
+            data.put("reason", after.reason());
+        }
+        StringBuilder message = new StringBuilder(label(after)).append(" of ").append(name).append(" to ")
+                .append(code(after));
+        if (after.deadline() == null) {
+            message.append(" now runs without a timer");
+            if (before.deadline() != null) {
+                message.append(" (was until ").append(before.deadline()).append(')');
+            }
+        } else {
+            message.append(" now runs until ").append(after.deadline()).append(before.deadline() == null
+                    ? " (was without a timer)" : " (was " + before.deadline() + ")");
+        }
+        if (!Objects.equals(before.reason(), after.reason())) {
+            message.append(after.reason() == null ? "; reason removed" : "; reason: " + after.reason());
+        }
+        GameLogService.event(transaction, publisher, sessionId, category(after), message.append('.').toString(),
+                data);
     }
 
     /** What ending a live speedhunt ping did to its speedhunt. */

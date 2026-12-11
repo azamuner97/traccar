@@ -1,5 +1,6 @@
 package org.traccar.game;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.ws.rs.WebApplicationException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -365,6 +366,179 @@ public abstract class GameEffectsTest extends GameTestBase {
         // The JSON API does not know the operation at all.
         assertThrows(Exception.class, () -> mapper.readValue("{\"type\": \"liveUploadSample\", \"liveUploadId\": "
                 + upload + "}", GameOperation.class));
+    }
+
+    // Live tracking per target ------------------------------------------------------------------------------
+
+    private static GameOperation.LiveUploadStarted stream(String purpose, GameMember source, boolean hunters,
+                                                          boolean players, boolean supporters, Instant deadline,
+                                                          String reason) {
+        return new GameOperation.LiveUploadStarted(purpose, source.id(), null, hunters, players, supporters, 10,
+                deadline == null ? null : deadline.toString(), reason, null, null, null, null, null);
+    }
+
+    private static GameOperation.LiveUploadChanged changed(long upload, Instant deadline, String reason) {
+        return new GameOperation.LiveUploadChanged(upload, deadline == null ? null : deadline.toString(), reason);
+    }
+
+    private long started(Game game, GameOperation... operations) throws Exception {
+        return deliver(game.session(), delivery(id(), operations)).operations().getFirst().id();
+    }
+
+    private GameState.LiveUpload upload(Game game, long id) throws Exception {
+        return state.liveUploads(game.session()).stream().filter(item -> item.id() == id).findFirst().orElseThrow();
+    }
+
+    private List<Long> active(Game game) throws Exception {
+        return state.snapshot(game.session()).liveUploads().stream().map(GameState.LiveUpload::id).toList();
+    }
+
+    private static String message(org.junit.jupiter.api.function.Executable executable) {
+        return assertThrows(WebApplicationException.class, executable).getMessage();
+    }
+
+    @Test
+    void liveTrackingNamesOneAudienceAndRunsOneStreamPerTarget() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null),
+                "Operator");
+        // A manual or geofence upload names exactly one audience.
+        for (String purpose : List.of(GameState.MANUAL, GameState.GEOFENCE_AUTO)) {
+            for (boolean[] audiences : new boolean[][] {{true, true, false}, {false, true, true},
+                    {true, true, true}, {false, false, false}}) {
+                assertStatus(400, () -> deliver(game.session(), delivery(id(), stream(purpose, anna, audiences[0],
+                        audiences[1], audiences[2], null, null))));
+            }
+        }
+        assertEquals("Live tracking names exactly one audience", message(() -> deliver(game.session(),
+                delivery(id(), stream(GameState.MANUAL, anna, true, false, true, null, null)))));
+        // Live Pings reach several audiences and hunter relays none, as before.
+        long livePing = started(game, new GameOperation.LiveUploadStarted(GameState.SPEEDHUNT_PING, anna.id(), null,
+                true, true, true, 10, null, null, null, null, null, null, null));
+        long relay = started(game, new GameOperation.LiveUploadStarted(GameState.HUNTER_RELAY, null, anna.id(),
+                false, false, false, 10, null, null, null, null, null, null, null));
+
+        // Streams to different audiences coexist, also beside the Live Ping; one start of several targets is one
+        // delivery.
+        var both = deliver(game.session(), delivery(id(), stream(GameState.MANUAL, anna, true, false, false, null,
+                null), stream(GameState.MANUAL, anna, false, true, false, null, null)));
+        long hunters = both.operations().get(0).id();
+        long players = both.operations().get(1).id();
+        long supporters = started(game, stream(GameState.GEOFENCE_AUTO, anna, false, false, true, null, null));
+        // A second stream to the same audience is refused, whatever its purpose; another member's is not.
+        assertEquals("Player 1 already has live tracking to hunters", message(() -> deliver(game.session(),
+                delivery(id(), stream(GameState.GEOFENCE_AUTO, anna, true, false, false, null, null)))));
+        assertStatus(409, () -> deliver(game.session(), delivery(id(), stream(GameState.MANUAL, anna, false, true,
+                false, null, null))));
+        assertStatus(409, () -> deliver(game.session(), delivery(id(), stream(GameState.MANUAL, anna, false, false,
+                true, null, null))));
+        long benHunters = started(game, stream(GameState.MANUAL, game.ben(), true, false, false, null, null));
+        // Live Pings and relays keep one per purpose and member.
+        assertStatus(409, () -> deliver(game.session(), delivery(id(), new GameOperation.LiveUploadStarted(
+                GameState.SPEEDHUNT_PING, anna.id(), null, true, false, false, 10, null, null, null, null, true,
+                null, null))));
+        assertStatus(409, () -> deliver(game.session(), delivery(id(), new GameOperation.LiveUploadStarted(
+                GameState.HUNTER_RELAY, null, anna.id(), false, false, false, 10, null, null, null, null, null, null,
+                null))));
+        assertEquals(List.of(livePing, relay, hunters, players, supporters, benHunters), active(game));
+
+        // A delivery whose second start conflicts records neither.
+        deliver(game.session(), delivery(id(), new GameOperation.LiveUploadEnded(players, "stopped")));
+        String refused = id();
+        assertStatus(409, () -> deliver(game.session(), delivery(refused, stream(GameState.MANUAL, anna, false, true,
+                false, null, null), stream(GameState.MANUAL, anna, true, false, false, null, null))));
+        assertEquals(List.of(livePing, relay, hunters, supporters, benHunters), active(game));
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_deliveries WHERE deliveryid = ?", refused));
+        // So does one whose second start names the target of its first.
+        assertStatus(409, () -> deliver(game.session(), delivery(id(), stream(GameState.MANUAL, anna, false, true,
+                false, null, null), stream(GameState.GEOFENCE_AUTO, anna, false, true, false, null, null))));
+        assertEquals(List.of(livePing, relay, hunters, supporters, benHunters), active(game));
+        assertEquals(List.of(), reconcile(game.session()));
+    }
+
+    @Test
+    void aManualStreamsTimerAndReasonChangeInPlace() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        GameStatusService status = new GameStatusService(transactions);
+        Instant until = T0.plus(Duration.ofMinutes(30));
+        long hunters = started(game, stream(GameState.MANUAL, anna, true, false, false, until, "Left the zone"));
+        long players = started(game, stream(GameState.MANUAL, anna, false, true, false, null, null));
+        String hash = status.status(anna.userId()).hash();
+        long revision = memberRevision(anna.id());
+        publisher.clear();
+
+        // A later timer and another reason replace both values in place; the JSON names the operation.
+        Instant later = until.plus(Duration.ofMinutes(15));
+        GameOperation operation = mapper.readValue("{\"type\": \"liveUploadChanged\", \"liveUploadId\": " + hunters
+                + ", \"deadline\": \"" + later + "\", \"reason\": \"Used public transport\"}", GameOperation.class);
+        assertEquals(changed(hunters, later, "Used public transport"), operation);
+        var outcome = deliver(game.session(), delivery(id(), operation));
+        assertEquals(new GameOperations.Result(0, "liveUploadChanged", hunters, null, null, null, GameState.ACTIVE),
+                outcome.operations().getFirst());
+        GameState.LiveUpload upload = upload(game, hunters);
+        assertEquals(GameState.ACTIVE, upload.state());
+        assertEquals(later, upload.deadline());
+        assertEquals("Used public transport", upload.reason());
+        assertEquals(1, publisher.events.size());
+        GameEvent event = publisher.events.getFirst();
+        assertEquals(GameEvent.LIVE, event.category());
+        JsonNode data = event.data();
+        assertEquals(GameLiveEvents.CHANGED, data.get("type").asText());
+        assertEquals(hunters, data.get("liveUploadId").asLong());
+        assertEquals(GameState.MANUAL, data.get("purpose").asText());
+        assertEquals(anna.id(), data.get("memberId").asLong());
+        assertEquals(anna.displayName(), data.get("displayName").asText());
+        assertEquals(List.of("hunters"), GameVectors.strings(data.get("audiences")));
+        assertEquals(later.toString(), data.get("deadline").asText());
+        assertEquals(until.toString(), data.get("previousDeadline").asText());
+        assertEquals("Used public transport", data.get("reason").asText());
+        assertEquals("Live ping of " + anna.displayName() + " to 2H now runs until " + later + " (was " + until
+                + "); reason: Used public transport.", event.message());
+        // Hunters see it: the member revision advances, every member is told and the status changes.
+        assertEquals(revision + 1, memberRevision(anna.id()));
+        assertNull(publisher.topic(GamePublisher.STATUS).getFirst().members());
+        assertNotEquals(hash, status.status(anna.userId()).hash());
+
+        // No timer and a blank reason: it runs until stopped, without a reason.
+        publisher.clear();
+        deliver(game.session(), delivery(id(), changed(hunters, null, "  ")));
+        upload = upload(game, hunters);
+        assertNull(upload.deadline());
+        assertNull(upload.reason());
+        data = publisher.events.getFirst().data();
+        assertFalse(data.has("deadline"));
+        assertFalse(data.has("reason"));
+        assertEquals(later.toString(), data.get("previousDeadline").asText());
+        assertEquals("Live ping of " + anna.displayName() + " to 2H now runs without a timer (was until " + later
+                + "); reason removed.", publisher.events.getFirst().message());
+
+        // The players stream: only its source, the players and the spectators are told; hunters see no revision.
+        publisher.clear();
+        revision = memberRevision(anna.id());
+        deliver(game.session(), delivery(id(), changed(players, until, null)));
+        assertEquals(until, upload(game, players).deadline());
+        assertEquals(revision, memberRevision(anna.id()));
+        assertEquals(Set.of(anna.id()), publisher.topic(GamePublisher.STATUS).getFirst().members());
+        assertFalse(publisher.events.getFirst().data().has("previousDeadline"));
+        assertEquals("Live ping of " + anna.displayName() + " to 2P now runs until " + until
+                + " (was without a timer).", publisher.events.getFirst().message());
+
+        // Refusals: another purpose and an unknown upload (400), a deadline that has passed (409, as for a start),
+        // an ended upload and a stopped game (409).
+        long geofence = started(game, stream(GameState.GEOFENCE_AUTO, anna, false, false, true, null, null));
+        assertStatus(400, () -> deliver(game.session(), delivery(id(), changed(geofence, later, null))));
+        assertStatus(400, () -> deliver(game.session(), delivery(id(), changed(987654321L, later, null))));
+        assertStatus(409, () -> deliver(game.session(), delivery(id(), changed(players, T0, null))));
+        deliver(game.session(), delivery(id(), new GameOperation.LiveUploadEnded(players, "stopped")));
+        assertEquals("Live upload " + players + " has ended", message(() -> deliver(game.session(),
+                delivery(id(), changed(players, later, null)))));
+        stopGame(game.session());
+        assertEquals(GameExecutionService.NOT_RUNNING, message(() -> deliver(game.session(), delivery(id(),
+                changed(hunters, later, null)))));
+        assertEquals(until, upload(game, players).deadline());
+        assertNull(upload(game, hunters).deadline());
     }
 
     @Test

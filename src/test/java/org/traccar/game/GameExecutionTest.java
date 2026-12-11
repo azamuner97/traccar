@@ -196,9 +196,7 @@ public abstract class GameExecutionTest extends GameTestBase {
                 ben.id(), memberRevision(ben.id()), null));
         epoch = acquire(alice, A);
         requests.claim(session, ping.id(), epoch);
-        long upload = state.apply(session, List.of(new GameOperation.LiveUploadStarted(GameState.MANUAL,
-                anna.id(), null, true, true, true, 30, null, "Operator", null, null, null, null, null))).results()
-                .getFirst().id();
+        long upload = state.apply(session, List.of(manualLive(anna))).results().getFirst().id();
         long annaRevision = memberRevision(anna.id());
         publisher.clear();
 
@@ -231,7 +229,7 @@ public abstract class GameExecutionTest extends GameTestBase {
     }
 
     private static GameOperation.LiveUploadStarted manualLive(GameMember source) {
-        return new GameOperation.LiveUploadStarted(GameState.MANUAL, source.id(), null, true, true, true, 30, null,
+        return new GameOperation.LiveUploadStarted(GameState.MANUAL, source.id(), null, true, false, false, 30, null,
                 "Operator", null, null, null, null, null);
     }
 

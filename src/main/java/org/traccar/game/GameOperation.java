@@ -25,6 +25,7 @@ import com.fasterxml.jackson.databind.JsonNode;
     @JsonSubTypes.Type(value = GameOperation.PingFailed.class, name = "pingFailed"),
     @JsonSubTypes.Type(value = GameOperation.RunEnded.class, name = "runEnded"),
     @JsonSubTypes.Type(value = GameOperation.LiveUploadStarted.class, name = "liveUploadStarted"),
+    @JsonSubTypes.Type(value = GameOperation.LiveUploadChanged.class, name = "liveUploadChanged"),
     @JsonSubTypes.Type(value = GameOperation.LiveUploadEnded.class, name = "liveUploadEnded"),
     @JsonSubTypes.Type(value = GameOperation.BreakStarted.class, name = "breakStarted"),
     @JsonSubTypes.Type(value = GameOperation.BreakCancelled.class, name = "breakCancelled"),
@@ -75,11 +76,13 @@ public sealed interface GameOperation {
 
     /**
      * Repeated uploads start, run by the server at {@code intervalSeconds} until {@code deadline} (plan phase 2): a
-     * live speedhunt ping, manual or geofence live tracking of {@code sourceMemberId}, or a live hunter relay to
-     * {@code recipientMemberId}. A hunter relay with {@code useJoker} uses one "Get hunter positions" joker with its
-     * first tick that delivers; {@code overAllocate} allows that use beyond the allocation. A live speedhunt ping's
-     * first delivered sample is ping {@code pingNumber} (default: the next ping of the target's speedhunt) started by
-     * {@code startedBy}; when it starts a speedhunt, {@code overAllocate} allows a pool joker beyond the allocation.
+     * live speedhunt ping, manual or geofence live tracking of {@code sourceMemberId} to exactly one audience (one
+     * stream per target: at most one active manual or geofence upload per member and audience), or a live hunter
+     * relay to {@code recipientMemberId}. A hunter relay with {@code useJoker} uses one "Get hunter positions" joker
+     * with its first tick that delivers; {@code overAllocate} allows that use beyond the allocation. A live speedhunt
+     * ping's first delivered sample is ping {@code pingNumber} (default: the next ping of the target's speedhunt)
+     * started by {@code startedBy}; when it starts a speedhunt, {@code overAllocate} allows a pool joker beyond the
+     * allocation.
      */
     record LiveUploadStarted(String purpose, Long sourceMemberId, Long recipientMemberId, boolean toHunters,
                              boolean toPlayers, boolean toSupporters, int intervalSeconds, String deadline,
@@ -97,6 +100,13 @@ public sealed interface GameOperation {
         public String name() {
             return "liveUploadSample";
         }
+    }
+
+    /**
+     * An active manual live upload gets a new {@code deadline} (null: it runs until stopped) and {@code reason} (null
+     * or blank: none); both replace the current values.
+     */
+    record LiveUploadChanged(long liveUploadId, String deadline, String reason) implements GameOperation {
     }
 
     /** An active live upload ends: an operator's stop, a {@code speedhuntStopLivePing} request. */

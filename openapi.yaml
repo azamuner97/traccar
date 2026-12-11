@@ -84,7 +84,7 @@ tags:
   - name: Game Sessions
     description: >-
       Sessions, settings, members, resource rows, documents (including the device list), timetable and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 13): each
+      (operators only). The game endpoints describe game data model 2 (game-session API version 14): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. Members are resolved from the caller's account; an account without membership gets 403 from
@@ -3977,7 +3977,7 @@ paths:
   /game-sessions/capabilities:
     get:
       operationId: getGameCapabilities
-      summary: The game-session API version (13)
+      summary: The game-session API version (14)
       tags: [Game Sessions]
       responses:
         '200':
@@ -5065,7 +5065,8 @@ paths:
         answers the recorded outcome; the same ID with other content answers 409. The run of a speedhunt's first
         delivered ping binds every armed speedhunt fake, and the server applies the target's own fake to the
         target's hunter mirror positions. Execution needs a running game: a delivery with ping intents, a
-        pingDelivered or a liveUploadStarted answers 409 "The game is stopped" while the session's game is stopped
+        pingDelivered, a liveUploadStarted or a liveUploadChanged answers 409 "The game is stopped" while the
+        session's game is stopped
         (checked under the session lock, so nothing executes after a stop commits); ending and cleanup operations
         (liveUploadEnded, pingFailed, runEnded, breaks, catches, joker uses) stay allowed, and a recorded delivery
         still replays. A request succeeds only under the controller epoch that claimed it (409 otherwise).
@@ -6820,8 +6821,9 @@ components:
             stopped; test has message and sentBy. timetable:
             slotStarted, ping, slotFinished, slotMissed, execution. live (a participant's live uploads: purposes
             speedhuntPing, manual, geofenceAuto) and relay (live hunter relays): started, sample, waitingForLocation,
-            ended. Every live and relay event has liveUploadId, purpose, memberId (source, or relay recipient),
-            displayName and trackerId; started adds audiences, intervalSeconds, startedAt, deadline, reason,
+            changed (live only), ended. Every live and relay event has liveUploadId, purpose, memberId (source, or
+            relay recipient), displayName and trackerId; started adds audiences, intervalSeconds, startedAt, deadline,
+            reason,
             requestId, pingNumber and for relays useJoker and overAllocate; sample (written when a tick's outcome
             differs from the previous tick's (status, reason or delivered audiences), or when it recorded a ping or
             a joker; never for every tick) adds
@@ -6829,11 +6831,15 @@ components:
             for relays hunters (how many were relayed), ping {pingId, runId, number, limit, source, jokerFake,
             audiences, startedAt, deadline} when a live speedhunt ping delivered its ping, and joker {reservationId,
             overAllocated} when a relay used its joker; waitingForLocation (once, when a tick finds no position at
-            all) adds detail; ended adds endReason (deadline, caught, retired, runEnded, noJoker, rejected,
-            gameStopped, or the Tool's own), detail, audiences, lastSampleAt, reason, for live speedhunt pings
-            pingDelivered, pingFailed and runCompleted (the completed run's ID), and for relays jokerUsed. break
-            (break timers the server runs): started (a planned break started), waiting (a planned break reached its
-            start but cannot start yet; once per wait and reason), ended (an active break reached its deadline),
+            all) adds detail; changed (a manual upload's liveUploadChanged) adds audiences, deadline (left out: no
+            timer), previousDeadline (left out: it had none) and reason (left out: none); ended adds endReason
+            (deadline, caught, retired, runEnded, noJoker, rejected, gameStopped, or the Tool's own), detail,
+            audiences, lastSampleAt, reason, for live speedhunt pings pingDelivered, pingFailed and runCompleted (the
+            completed run's ID), and for relays jokerUsed. A member's manual and geofenceAuto uploads whose deadlines
+            have passed end together with endReason deadline: one transaction, one endedAt, consecutive ended events.
+            break (break timers the server runs): started (a planned break started), waiting (a planned break
+            reached its start but cannot start yet; once per wait and reason), ended (an active break reached its
+            deadline),
             missed (a planned break's planned end passed before it could start; its joker returned). Every break
             event has breakId, memberId, displayName, trackerId, plannedBy, reservationId, requestId and plannedStart
             where known; started adds startedAt, deadline, late (its start passed while the game was not running,
@@ -6930,7 +6936,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 13
+          const: 14
     GameSessionSummary:
       type: object
       properties:
@@ -7854,7 +7860,16 @@ components:
         with its live upload's first sample. liveUploadStarted (purpose speedhuntPing, manual, geofenceAuto with
         sourceMemberId and at least one of toHunters/toPlayers/toSupporters, or hunterRelay with recipientMemberId
         and no audiences; intervalSeconds 1-3600; deadline; reason; requestId) starts an upload that the server runs
-        at its interval until its deadline while the game runs, whatever the controller lease does. A hunterRelay
+        at its interval until its deadline while the game runs, whatever the controller lease does. Live tracking
+        is one stream per target: a manual or geofenceAuto upload names exactly one of toHunters/toPlayers/
+        toSupporters (400 "Live tracking names exactly one audience"), and a member has at most one active manual or
+        geofenceAuto upload per audience, whatever its purpose (409 "... already has live tracking to ..."); a
+        speedhuntPing or hunterRelay is refused (409) while the member has an active upload of the same purpose.
+        Several targets start with one liveUploadStarted each in one delivery: all start or none does.
+        liveUploadChanged (liveUploadId, deadline, reason) replaces the deadline (null: no timer) and the reason
+        (null or blank: none) of an active manual upload in place and writes a live changed event; 409 while the
+        game is stopped or when the upload has ended ("Live upload ... has ended"), 400 for an unknown upload or
+        another purpose, 409 for a deadline that has passed. A hunterRelay
         with useJoker uses one Get hunter positions joker with its first tick that delivers (409 at the start when
         none is left and overAllocate is not set; a relay whose joker is gone before then ends with noJoker). A
         speedhuntPing delivers ping pingNumber (default and only accepted value: the next ping of the target's
@@ -7873,8 +7888,8 @@ components:
       properties:
         type:
           type: string
-          enum: [catch, release, pingDelivered, pingFailed, runEnded, liveUploadStarted, liveUploadEnded,
-                 breakStarted, breakCancelled, checkpoint]
+          enum: [catch, release, pingDelivered, pingFailed, runEnded, liveUploadStarted, liveUploadChanged,
+                 liveUploadEnded, breakStarted, breakCancelled, checkpoint]
       additionalProperties: true
     GameEffectsDelivery:
       type: object
@@ -8513,7 +8528,9 @@ components:
                 enum: [participant, operator]
         live:
           type: array
-          description: The caller's own manual and geofence live pings that reach somebody now
+          description: >-
+            The caller's own manual and geofence live pings that reach somebody now, one per stream (each names one
+            audience), ordered by audience (hunters, players, supporters)
           items:
             $ref: '#/components/schemas/GameOwnLive'
         hunterPositions:
@@ -8753,6 +8770,7 @@ components:
           $ref: '#/components/schemas/NullableId'
         liveShares:
           type: array
+          description: One per participant whose positions reach the hunters live, ordered by member
           items:
             $ref: '#/components/schemas/GameLiveShare'
     GameSpectatorView:
@@ -8772,7 +8790,9 @@ components:
           $ref: '#/components/schemas/GameLimits'
         liveShares:
           type: array
-          description: Live uploads that reach somebody now, ordered by member; live hunter relays are left out
+          description: >-
+            Live uploads that reach somebody now, ordered by member and then audience (hunters, players,
+            supporters); live hunter relays are left out
           items:
             $ref: '#/components/schemas/GameLiveShare'
         monitoring:

@@ -461,6 +461,26 @@ public abstract class GameSchemaTest {
         }
     }
 
+    @Test
+    void manualAndGeofenceLiveUploadsNameExactlyOneAudience() throws Exception {
+        try (Connection connection = source.getConnection()) {
+            long session = session(connection);
+            long member = player(connection, session, 1);
+            String live = "INSERT INTO tc_game_live_uploads (gamesessionid, purpose, sourcememberid, tohunters,"
+                    + " toplayers, tosupporters, intervalseconds, startedat, state)"
+                    + " VALUES (?, ?, ?, ?, ?, ?, 10, ?, 'active')";
+            insert(connection, live, session, "manual", member, false, true, false, T0);
+            insert(connection, live, session, "manual", member, false, false, true, T0);
+            insert(connection, live, session, "geofenceAuto", member, true, false, false, T0);
+            rejected(connection, live, session, "manual", member, true, true, false, T0);
+            rejected(connection, live, session, "manual", member, true, true, true, T0);
+            rejected(connection, live, session, "geofenceAuto", member, false, true, true, T0);
+            rejected(connection, live, session, "geofenceAuto", member, false, false, false, T0);
+            // A live speedhunt ping reaches several audiences.
+            insert(connection, live, session, "speedhuntPing", member, true, true, true, T0);
+        }
+    }
+
     // Access and deletion -----------------------------------------------------------------------------------
 
     @Test

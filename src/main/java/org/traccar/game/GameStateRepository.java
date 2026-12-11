@@ -10,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -341,6 +342,13 @@ public final class GameStateRepository {
                 reservationId, sessionId, id);
     }
 
+    /** Replaces the deadline (null: none) and the operator's reason (null: none) of a live upload. */
+    public static void changeUpload(GameTransaction transaction, long sessionId, long id, Instant deadline,
+                                    String reason) throws SQLException {
+        transaction.update("UPDATE tc_game_live_uploads SET deadline = ?, reason = ? WHERE gamesessionid = ?"
+                + " AND id = ?", deadline, GameJokerRepository.clip(reason, 512), sessionId, id);
+    }
+
     public static void endUpload(GameTransaction transaction, long sessionId, long id, String endReason)
             throws SQLException {
         transaction.update("UPDATE tc_game_live_uploads SET state = ?, endedat = ?, endreason = ?"
@@ -417,7 +425,8 @@ public final class GameStateRepository {
     /**
      * Hunter live shares, derived from the active live uploads that reach hunters, while the session's game runs.
      * The server runs live uploads whatever the controller lease does, so a share stays while its upload is active;
-     * members who are caught or protected by a break, and uploads past their deadline, are not shown.
+     * members who are caught or protected by a break, and uploads past their deadline, are not shown. One share per
+     * member (the oldest upload that reaches hunters), ordered by member.
      */
     public static List<LiveShare> liveShares(GameTransaction transaction, long sessionId) throws SQLException {
         List<LiveShare> result = new ArrayList<>();
@@ -439,6 +448,7 @@ public final class GameStateRepository {
             }
             result.add(new LiveShare(member, shareSource(upload), upload.deadline(), upload.reason()));
         }
+        result.sort(Comparator.comparingLong(LiveShare::memberId));
         return result;
     }
 

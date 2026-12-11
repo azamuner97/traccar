@@ -1,12 +1,14 @@
 package org.traccar.api.game;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSubTypes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import org.junit.jupiter.api.Test;
+import org.traccar.game.GameOperation;
 import org.traccar.game.GameProximityService;
 import org.traccar.game.GameSessionService;
 import org.traccar.game.GameStatus;
@@ -27,7 +29,8 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * The game paths of {@code openapi.yaml} ({@code /game-*}) describe exactly the endpoints of the game resources of
  * data model 2 and the controller lease, every reference in the document resolves, the document names the server's
- * API version, and the status projections and proximity inputs have exactly the documented properties.
+ * API version and exactly the operation types a delivery accepts, and the status projections and proximity inputs
+ * have exactly the documented properties.
  */
 public class GameApiContractTest {
 
@@ -149,6 +152,18 @@ public class GameApiContractTest {
     void theDocumentNamesTheApiVersion() throws Exception {
         assertEquals(GameSessionService.API_VERSION, resolve(spec(),
                 "#/components/schemas/GameCapabilities/properties/apiVersion/const"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theDocumentNamesEveryOperationTypeADeliveryAccepts() throws Exception {
+        Set<String> accepted = new TreeSet<>();
+        for (JsonSubTypes.Type type : GameOperation.class.getAnnotation(JsonSubTypes.class).value()) {
+            accepted.add(type.name());
+        }
+        assertTrue(accepted.contains("liveUploadChanged"));
+        assertEquals(accepted, new TreeSet<>((List<String>) resolve(spec(),
+                "#/components/schemas/GameOperation/properties/type/enum")));
     }
 
     @Test

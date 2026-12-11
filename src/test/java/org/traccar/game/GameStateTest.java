@@ -66,12 +66,17 @@ public abstract class GameStateTest extends GameTestBase {
                 null, upload, "Operator", true);
     }
 
+    /**
+     * A live upload: a speedhunt ping to the players and supporters (and the hunters), manual or geofence live
+     * tracking to the hunters or else the players (one audience), a relay to nobody.
+     */
     private static GameOperation.LiveUploadStarted upload(String purpose, GameMember member, boolean toHunters,
                                                           String reason) {
         boolean relay = GameState.HUNTER_RELAY.equals(purpose);
+        boolean speedhunt = GameState.SPEEDHUNT_PING.equals(purpose);
         return new GameOperation.LiveUploadStarted(purpose, relay ? null : member.id(), relay ? member.id() : null,
-                toHunters && !relay, !relay, !relay, 30, null, reason, null, null,
-                GameState.SPEEDHUNT_PING.equals(purpose) ? Boolean.TRUE : null, null, null);
+                toHunters && !relay, !relay && (speedhunt || !toHunters), speedhunt, 30, null, reason, null, null,
+                speedhunt ? Boolean.TRUE : null, null, null);
     }
 
     // Catches -----------------------------------------------------------------------------------------------
@@ -357,8 +362,8 @@ public abstract class GameStateTest extends GameTestBase {
 
         long manual = applyId(session, upload(GameState.MANUAL, anna, true, "Too far out"));
         assertEquals(revision + 1, memberRevision(anna.id()));
-        applyId(session, new GameOperation.LiveUploadStarted(GameState.GEOFENCE_AUTO, ben.id(), null, true, true,
-                true, 30, clock.instant().plusSeconds(300).toString(), null, null, null, null, null, null));
+        applyId(session, new GameOperation.LiveUploadStarted(GameState.GEOFENCE_AUTO, ben.id(), null, true, false,
+                false, 30, clock.instant().plusSeconds(300).toString(), null, null, null, null, null, null));
         long playersOnly = applyId(session, upload(GameState.MANUAL, carla, false, null));
         long carlaRevision = memberRevision(carla.id());
         long relay = applyId(session, new GameOperation.LiveUploadStarted(GameState.HUNTER_RELAY, null, dora.id(),
@@ -399,11 +404,11 @@ public abstract class GameStateTest extends GameTestBase {
         assertStatus(400, () -> apply(session, new GameOperation.LiveUploadStarted(GameState.HUNTER_RELAY,
                 anna.id(), null, true, true, true, 30, null, null, null, null, null, null, null)));
         assertStatus(400, () -> apply(session, new GameOperation.LiveUploadStarted(GameState.MANUAL, ben.id(), null,
-                true, true, true, 0, null, null, null, null, null, null, null)));
+                true, false, false, 0, null, null, null, null, null, null, null)));
         assertStatus(400, () -> apply(session, new GameOperation.LiveUploadStarted(GameState.MANUAL, carla.id(),
-                null, true, true, true, 30, null, null, null, true, null, null, null)));
+                null, true, false, false, 30, null, null, null, true, null, null, null)));
         assertStatus(409, () -> apply(session, new GameOperation.LiveUploadStarted(GameState.MANUAL, carla.id(),
-                null, true, true, true, 30, clock.instant().toString(), null, null, null, null, null, null)));
+                null, true, false, false, 30, clock.instant().toString(), null, null, null, null, null, null)));
         assertEquals(List.of(), reconcile(session));
         assertEquals(Set.of(dora.id()), publisher.topic(GamePublisher.JOKERS).getLast().members());
     }

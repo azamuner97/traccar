@@ -36,8 +36,10 @@ import java.util.Set;
  * {@code onDelivered} and {@code onNotDelivered}, so it commits with the ping) and a one-off hunter relay (path
  * {@code relay}, its joker use in {@code onDelivered}), which leaves a {@code tc_game_relays} row when it delivers.
  *
- * <p>A delivery with ping intents, {@code pingDelivered} or {@code liveUploadStarted} answers 409
- * ({@value GameExecutionService#NOT_RUNNING}) unless the session's game runs; a recorded delivery still replays.
+ * <p>A delivery with ping intents, {@code pingDelivered}, {@code liveUploadStarted} or {@code liveUploadChanged}
+ * answers 409 ({@value GameExecutionService#NOT_RUNNING}) unless the session's game runs; a recorded delivery still
+ * replays. Several {@code liveUploadStarted} (one per target of a live tracking start) or {@code liveUploadEnded}
+ * (a stop of all streams) of one delivery apply together or not at all, and their events share one batch.
  *
  * <p>The order is the effects transaction's: validate, lock the session and then the touched member states in
  * ascending order, apply, advance the member and session revisions, commit, and only then publish positions,

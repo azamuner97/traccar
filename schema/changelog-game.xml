@@ -1696,4 +1696,17 @@
     </sql>
   </changeSet>
 
+  <!--
+    Live tracking per target (live-tracking-targets-plan.md, game-session API version 14): a manual or geofence live
+    upload names exactly one audience. CASE keeps the sum valid on H2 and MySQL.
+  -->
+  <changeSet author="traccar-tool" id="ck_gm_live_uploads_one_audience">
+    <sql>
+      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_one_audience
+        CHECK (purpose NOT IN ('manual', 'geofenceAuto')
+          OR (CASE WHEN tohunters THEN 1 ELSE 0 END + CASE WHEN toplayers THEN 1 ELSE 0 END
+            + CASE WHEN tosupporters THEN 1 ELSE 0 END) = 1)
+    </sql>
+  </changeSet>
+
 </databaseChangeLog>

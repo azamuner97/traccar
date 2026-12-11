@@ -26,9 +26,13 @@ import java.util.TreeSet;
  * each against the current state of its row. It is shared by the effects delivery and the server's own execution,
  * and collects what the transaction must publish after commit ({@link #publish}).
  *
- * <p>Execution needs a running game: {@code pingDelivered} and {@code liveUploadStarted} answer 409
- * ({@value GameExecutionService#NOT_RUNNING}) on a stopped session, while ending and cleanup operations
+ * <p>Execution needs a running game: {@code pingDelivered}, {@code liveUploadStarted} and {@code liveUploadChanged}
+ * answer 409 ({@value GameExecutionService#NOT_RUNNING}) on a stopped session, while ending and cleanup operations
  * ({@code liveUploadEnded}, {@code pingFailed}, {@code runEnded}, breaks, catches) stay allowed.
+ *
+ * <p>Live tracking is one stream per target: a manual or geofence live upload names exactly one audience, and a
+ * member has at most one active manual or geofence upload per audience, whatever its purpose. Live speedhunt pings
+ * and hunter relays keep one active upload per purpose and member.
  *
  * <p>Member state revisions advance only with changes that hunters and spectators can observe: catches, runs and
  * pings, breaks that start or end, and live uploads that reach hunters or belong to a speedhunt. Private changes
@@ -36,9 +40,9 @@ import java.util.TreeSet;
  * hunters see member revisions (plan §2.4).
  *
  * <p>Changes that only some members' status shows (game-status-panel-plan.md §4.4) are announced to those members
- * alone ({@link #statusMembers}): a manual or geofence live upload that starts or ends to its source, the players
- * or supporters it reaches and the spectators; a live relay that starts, delivers for the first time or ends, and a
- * one-off relay that delivered, to its recipient.
+ * alone ({@link #statusMembers}): a manual or geofence live upload that starts, changes or ends to its source, the
+ * players or supporters it reaches and the spectators; a live relay that starts, delivers for the first time or
+ * ends, and a one-off relay that delivered, to its recipient.
  */
 public final class GameOperations {
 
@@ -253,6 +257,8 @@ public final class GameOperations {
                 }
                 case GameOperation.LiveUploadSample item -> GameStateRepository.upload(transaction, session,
                         item.liveUploadId()).ifPresent(upload -> result.add(upload.memberId()));
+                case GameOperation.LiveUploadChanged item -> GameStateRepository.upload(transaction, session,
+                        item.liveUploadId()).ifPresent(upload -> result.add(upload.memberId()));
                 case GameOperation.LiveUploadEnded item -> GameStateRepository.upload(transaction, session,
                         item.liveUploadId()).ifPresent(upload -> result.add(upload.memberId()));
                 case GameOperation.BreakStarted item -> {
@@ -288,10 +294,25 @@ public final class GameOperations {
 
     /** The hunters' group name ("Tschugger"), or "hunters" without one. */
     private String hunters() throws SQLException {
+        return audience(TimetableInstruction.HUNTERS);
+    }
+
+    /** An audience in a sentence: its group name ("Tschugger"), or the audience ("players") without one. */
+    private String audience(String audience) throws SQLException {
         if (groupNames == null) {
             groupNames = GameMemberRepository.groupNames(transaction, session);
         }
-        return groupNames.getOrDefault(GameMember.HUNTER, "hunters");
+        String role = switch (audience) {
+            case TimetableInstruction.HUNTERS -> GameMember.HUNTER;
+            case TimetableInstruction.PLAYERS -> GameMember.PLAYER;
+            default -> GameMember.SUPPORTER;
+        };
+        return groupNames.getOrDefault(role, audience);
+    }
+
+    /** Manual or geofence live tracking: one stream per member and audience. */
+    private static boolean stream(String purpose) {
+        return GameState.MANUAL.equals(purpose) || GameState.GEOFENCE_AUTO.equals(purpose);
     }
 
     private GameMember participant(long memberId) throws SQLException {
@@ -322,7 +343,7 @@ public final class GameOperations {
     }
 
     /**
-     * Marks the members whose status shows a live upload that started or ended: a manual or geofence upload's
+     * Marks the members whose status shows a live upload that started, changed or ended: a manual or geofence upload's
      * source, the players or supporters it reaches and the spectators; a live relay's recipient. A live speedhunt
      * ping is speedhunt state, which every member's status shows ({@link #visible}).
      */
@@ -379,6 +400,7 @@ public final class GameOperations {
             case GameOperation.RunEnded item -> runEnded(index, item);
             case GameOperation.LiveUploadStarted item -> liveUploadStarted(index, item);
             case GameOperation.LiveUploadSample item -> liveUploadSample(index, item);
+            case GameOperation.LiveUploadChanged item -> liveUploadChanged(index, item);
             case GameOperation.LiveUploadEnded item -> liveUploadEnded(index, item);
             case GameOperation.BreakStarted item -> breakStarted(index, item);
             case GameOperation.BreakCancelled item -> breakCancelled(index, item);
@@ -662,6 +684,10 @@ public final class GameOperations {
         if (!relay && !item.toHunters() && !item.toPlayers() && !item.toSupporters()) {
             throw GameErrors.invalid("A live upload names its audiences");
         }
+        boolean stream = stream(item.purpose());
+        if (stream && (item.toHunters() ? 1 : 0) + (item.toPlayers() ? 1 : 0) + (item.toSupporters() ? 1 : 0) != 1) {
+            throw GameErrors.invalid("Live tracking names exactly one audience");
+        }
         GameExecutionService.requireRunning(transaction, session);
         GameMember member = participant(relay ? item.recipientMemberId() : item.sourceMemberId());
         if (caught(member.id())) {
@@ -670,8 +696,16 @@ public final class GameOperations {
         if (speedhunt && onBreak(member.id())) {
             throw GameErrors.conflict(label(member) + " is on a break");
         }
+        String target = item.toHunters() ? TimetableInstruction.HUNTERS
+                : item.toPlayers() ? TimetableInstruction.PLAYERS : TimetableInstruction.SUPPORTERS;
         for (GameState.LiveUpload other : GameStateRepository.activeUploads(transaction, session)) {
-            if (other.purpose().equals(item.purpose()) && other.memberId() == member.id()) {
+            if (other.memberId() != member.id()) {
+                continue;
+            }
+            if (stream && stream(other.purpose()) && other.audiences().contains(target)) {
+                throw GameErrors.conflict(label(member) + " already has live tracking to " + audience(target));
+            }
+            if (!stream && other.purpose().equals(item.purpose())) {
                 throw GameErrors.conflict(label(member) + " already has an active " + item.purpose()
                         + " live upload");
             }
@@ -741,6 +775,29 @@ public final class GameOperations {
                 "Live " + GameMemberRepository.hunters(transaction, session, "hunter") + " relay");
         GameStateRepository.linkReservation(transaction, session, upload.id(), used.id());
         jokerMembers.add(upload.recipientMemberId());
+    }
+
+    /**
+     * An active manual live upload's timer and reason change in place: both are replaced (a null deadline runs until
+     * stopped, a null or blank reason is none). Its source, the members it reaches and the spectators see the change,
+     * hunters too when it reaches them; a {@code changed} event is written.
+     */
+    private void liveUploadChanged(int index, GameOperation.LiveUploadChanged item) throws Exception {
+        GameExecutionService.requireRunning(transaction, session);
+        GameState.LiveUpload before = upload(item.liveUploadId());
+        if (!GameState.MANUAL.equals(before.purpose())) {
+            throw GameErrors.invalid("Only manual live tracking changes its timer and reason");
+        }
+        Instant deadline = deadline(item.deadline(), "live upload deadline");
+        String reason = item.reason() == null || item.reason().isBlank() ? null : item.reason();
+        GameStateRepository.changeUpload(transaction, session, before.id(), deadline, reason);
+        GameState.LiveUpload after = GameStateRepository.upload(transaction, session, before.id()).orElseThrow();
+        if (after.visibleToHunters()) {
+            visible(after.memberId());
+        }
+        uploadChanged(after);
+        GameLiveEvents.changed(transaction, publisher, session, before, after);
+        result(index, item, after.id(), null, null, null, GameState.ACTIVE);
     }
 
     /** A delivering tick of a server-run upload (server-internal). */

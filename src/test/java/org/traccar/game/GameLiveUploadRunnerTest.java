@@ -180,10 +180,10 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         long toHunters = mirror(game, anna, GameMember.HUNTER);
         long toPlayers = mirror(game, anna, GameMember.PLAYER);
         long toSupporters = mirror(game, anna, GameMember.SUPPORTER);
-        long upload = start(game, new GameOperation.LiveUploadStarted(GameState.MANUAL, anna.id(), null, true, true,
+        long upload = start(game, new GameOperation.LiveUploadStarted(GameState.MANUAL, anna.id(), null, true, false,
                 false, 5, T0.plusSeconds(60).toString(), "Left the zone", null, null, null, null, null));
         JsonNode started = events(GameEvent.LIVE, GameLiveEvents.STARTED).getFirst();
-        assertEquals(List.of("hunters", "players"), GameVectors.strings(started.get("audiences")));
+        assertEquals(List.of("hunters"), GameVectors.strings(started.get("audiences")));
         assertEquals("Left the zone", started.get("reason").asText());
         assertEquals(anna.displayName(), started.get("displayName").asText());
         // The Tool loses control: the upload goes on.
@@ -192,13 +192,13 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
 
         advance(1);
         assertArrayEquals(new double[] {46.0, 7.0}, latest(toHunters));
-        assertArrayEquals(new double[] {46.0, 7.0}, latest(toPlayers));
+        assertNull(latest(toPlayers));
         assertNull(latest(toSupporters));
         assertEquals(T0.plusSeconds(1), upload(game, upload).lastSampleAt());
         assertEquals(GamePingEngine.SENT, upload(game, upload).lastStatus());
         assertEquals(List.of("started", "sample"), types(upload));
         JsonNode sample = events(GameEvent.LIVE, GameLiveEvents.SAMPLE).getFirst();
-        assertEquals(List.of("hunters", "players"), GameVectors.strings(sample.get("delivered")));
+        assertEquals(List.of("hunters"), GameVectors.strings(sample.get("delivered")));
         assertEquals(46.0, sample.get("position").get("latitude").asDouble());
         // Hunters see the share while the upload is active, whatever the lease does.
         assertEquals(List.of(anna.id()), state.liveShares(game.session()).stream()
@@ -245,7 +245,7 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         assertEquals(GameLiveEvents.DEADLINE, ended.endReason());
         JsonNode end = events(GameEvent.LIVE, GameLiveEvents.ENDED).getFirst();
         assertEquals(GameLiveEvents.DEADLINE, end.get("endReason").asText());
-        assertEquals(List.of("hunters", "players"), GameVectors.strings(end.get("audiences")));
+        assertEquals(List.of("hunters"), GameVectors.strings(end.get("audiences")));
         long sent = positions(toHunters);
         advance(20);
         assertEquals(sent, positions(toHunters));
@@ -305,31 +305,36 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         trackerPosition(anna.trackerId(), 46.0, 7.0, T0);
         long toHunters = mirror(game, anna, GameMember.HUNTER);
         long toPlayers = mirror(game, anna, GameMember.PLAYER);
-        long upload = start(game, live(GameState.MANUAL, anna, true, true, false, 5, null));
+        long hunters = start(game, live(GameState.MANUAL, anna, true, false, false, 5, null));
+        long players = start(game, live(GameState.MANUAL, anna, false, true, false, 5, null));
         startRunner();
         advance(1);
         assertEquals(1, positions(toHunters));
 
-        // A break starting during a live upload keeps only the other audiences.
+        // A break starting during live tracking withholds the hunters stream; the players stream goes on.
         onBreak(game.session(), anna, clock.instant().plusSeconds(60));
         advance(5);
         assertEquals(1, positions(toHunters));
         assertEquals(2, positions(toPlayers));
-        JsonNode withheld = events(GameEvent.LIVE, GameLiveEvents.SAMPLE).getLast();
+        JsonNode withheld = publisher.events.stream().map(GameEvent::data)
+                .filter(data -> data.path("liveUploadId").asLong() == hunters).toList().getLast();
+        assertEquals(GameLiveEvents.SAMPLE, withheld.get("type").asText());
         assertEquals(GamePingEngine.SKIPPED, withheld.get("status").asText());
         assertEquals(GamePingEngine.BREAK, withheld.get("reason").asText());
         assertEquals(List.of("hunters"), GameVectors.strings(withheld.get("withheld")));
         assertTrue(state.liveShares(game.session()).isEmpty());
 
-        // The players' mirror goes missing: the tick fails, the upload keeps ticking and recovers.
+        // The players' mirror goes missing: the tick fails, the stream keeps ticking and recovers.
         execute("UPDATE tc_game_mirrors SET state = 'retiring' WHERE deviceid = ?", toPlayers);
         advance(5);
-        assertEquals(GamePingEngine.NO_MIRROR, upload(game, upload).lastReason());
-        assertEquals(GameState.ACTIVE, upload(game, upload).state());
+        assertEquals(GamePingEngine.NO_MIRROR, upload(game, players).lastReason());
+        assertEquals(GameState.ACTIVE, upload(game, players).state());
         execute("UPDATE tc_game_mirrors SET state = 'active' WHERE deviceid = ?", toPlayers);
         advance(5);
-        assertEquals(GamePingEngine.BREAK, upload(game, upload).lastReason());
-        assertEquals(List.of("started", "sample", "sample", "sample", "sample"), types(upload));
+        assertEquals(GamePingEngine.SENT, upload(game, players).lastStatus());
+        assertEquals(GamePingEngine.BREAK, upload(game, hunters).lastReason());
+        assertEquals(List.of("started", "sample", "sample", "sample"), types(players));
+        assertEquals(List.of("started", "sample", "sample"), types(hunters));
     }
 
     // Endings -----------------------------------------------------------------------------------------------
@@ -343,7 +348,7 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         }
         trackerPosition(game.hunter().trackerId(), 46.2, 7.2, T0);
         long stopped = start(game, live(GameState.MANUAL, game.ben(), true, false, false, 5, null));
-        long annaLive = start(game, live(GameState.MANUAL, game.anna(), true, true, true, 5, null));
+        long annaLive = start(game, live(GameState.MANUAL, game.anna(), true, false, false, 5, null));
         long annaRelay = start(game, relay(game.anna(), 5, false, false));
         long sueLive = start(game, live(GameState.MANUAL, game.sue(), false, true, false, 5, null));
         long sueRelay = start(game, relay(game.sue(), 5, false, false));
@@ -380,6 +385,56 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         assertEquals(List.of(stopped, annaLive, annaRelay, sueLive, sueRelay, last), publisher.events.stream()
                 .filter(event -> event.data().path("type").asText().equals(GameLiveEvents.ENDED))
                 .map(event -> event.data().get("liveUploadId").asLong()).toList());
+        assertTrue(state.liveUploads(game.session()).stream().noneMatch(GameState.LiveUpload::active));
+    }
+
+    @Test
+    void aMembersDueStreamsEndTogetherWhileALaterOneKeepsTicking() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        GameMember ben = game.ben();
+        lease(game.session(), EPOCH);
+        trackerPosition(anna.trackerId(), 46.0, 7.0, T0);
+        trackerPosition(ben.trackerId(), 46.1, 7.1, T0);
+        Instant due = T0.plusSeconds(30);
+        // Anna: hunters and players until 30 s, supporters until 60 s, started in one delivery; Ben: hunters until
+        // 30 s.
+        var started = tool(game, live(GameState.MANUAL, anna, true, false, false, 5, due),
+                live(GameState.MANUAL, anna, false, true, false, 5, due),
+                live(GameState.MANUAL, anna, false, false, true, 5, T0.plusSeconds(60)));
+        long hunters = started.operations().get(0).id();
+        long players = started.operations().get(1).id();
+        long supporters = started.operations().get(2).id();
+        long benHunters = start(game, live(GameState.MANUAL, ben, true, false, false, 5, due));
+        assertEquals(3, publisher.eventBatches.stream().filter(batch -> batch.size() == 3).findFirst()
+                .orElseThrow().stream().filter(event -> GameLiveEvents.STARTED.equals(event.data().path("type")
+                        .asText())).count());
+        startRunner();
+        advanceTo(due.minusSeconds(1));
+        long revision = revision(game.session());
+        publisher.clear();
+
+        advanceTo(due);
+        // Anna's due streams end in one transaction: one endedAt, one batch of events; Ben's ends in its own.
+        for (long id : List.of(hunters, players, benHunters)) {
+            assertEquals(GameState.ENDED, upload(game, id).state());
+            assertEquals(GameLiveEvents.DEADLINE, upload(game, id).endReason());
+        }
+        assertEquals(upload(game, hunters).endedAt(), upload(game, players).endedAt());
+        assertEquals(List.of(List.of(hunters, players), List.of(benHunters)), publisher.eventBatches.stream()
+                .map(batch -> batch.stream().map(event -> event.data().path("liveUploadId").asLong()).toList())
+                .filter(ids -> !ids.isEmpty()).toList());
+        assertEquals(revision + 2, revision(game.session()));
+        assertEquals(List.of(GameLiveEvents.ENDED, GameLiveEvents.ENDED, GameLiveEvents.ENDED), publisher.events
+                .stream().map(event -> event.data().path("type").asText()).toList());
+
+        // The supporters stream keeps ticking until its own deadline.
+        assertEquals(GameState.ACTIVE, upload(game, supporters).state());
+        long sent = positions(mirror(game, anna, GameMember.SUPPORTER));
+        advance(10);
+        assertTrue(positions(mirror(game, anna, GameMember.SUPPORTER)) > sent);
+        advanceTo(T0.plusSeconds(60));
+        assertEquals(GameLiveEvents.DEADLINE, upload(game, supporters).endReason());
         assertTrue(state.liveUploads(game.session()).stream().noneMatch(GameState.LiveUpload::active));
     }
 
@@ -470,8 +525,8 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         lease(game.session(), EPOCH);
         trackerPosition(game.ben().trackerId(), 46.0, 7.0, T0);
         publisher.clear();
-        // Toward hunters and supporters: the hunters' roster shows it, so every member is told.
-        long hunters = start(game, live(GameState.MANUAL, game.anna(), true, false, true, 5, null));
+        // Toward the hunters: the hunters' roster shows it, so every member is told.
+        long hunters = start(game, live(GameState.MANUAL, game.anna(), true, false, false, 5, null));
         assertEquals(1, publisher.topic(GamePublisher.STATUS).size());
         assertNull(publisher.topic(GamePublisher.STATUS).getFirst().members());
         publisher.clear();

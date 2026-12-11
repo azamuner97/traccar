@@ -88,6 +88,8 @@ public abstract class GameTestBase {
         final List<Set<Long>> accounts = new CopyOnWriteArrayList<>();
         final List<String> operatorTopics = new CopyOnWriteArrayList<>();
         final List<GameEvent> events = new CopyOnWriteArrayList<>();
+        /** The events of each transaction, as published together after its commit. */
+        final List<List<GameEvent>> eventBatches = new CopyOnWriteArrayList<>();
 
         @Override
         public void positions(Collection<Long> received, List<Position> latest) {
@@ -124,6 +126,7 @@ public abstract class GameTestBase {
         @Override
         public void gameEvents(List<GameEvent> published) {
             events.addAll(published);
+            eventBatches.add(List.copyOf(published));
         }
 
         public void clear() {
@@ -136,6 +139,7 @@ public abstract class GameTestBase {
             accountTopics.clear();
             operatorTopics.clear();
             events.clear();
+            eventBatches.clear();
         }
 
         public List<Invalidation> topic(String topic) {

@@ -56,6 +56,17 @@ public class GameStatusService {
             .comparing((GameMember member) -> GameMember.PLAYER.equals(member.role()) ? 0 : 1)
             .thenComparingInt(GameMember::number);
 
+    /**
+     * The order of live uploads in every projection: by member, then by audience (hunters, players, supporters; a
+     * relay last), then by age. A member's streams keep their places whatever order they started in, so the lists
+     * and the status hash are stable.
+     */
+    private static final Comparator<GameState.LiveUpload> UPLOAD_ORDER = Comparator
+            .comparingLong(GameState.LiveUpload::memberId)
+            .thenComparingInt(upload -> upload.audiences().isEmpty() ? TimetableInstruction.AUDIENCES.size()
+                    : TimetableInstruction.AUDIENCES.indexOf(upload.audiences().getFirst()))
+            .thenComparingLong(GameState.LiveUpload::id);
+
     private final GameTransactions transactions;
 
     @Inject
@@ -222,7 +233,10 @@ public class GameStatusService {
         private final Map<Long, GameState.Run> runs = new LinkedHashMap<>();
         private final Map<Long, List<GameState.Ping>> pings = new HashMap<>();
         private final Map<Long, GameState.LiveUpload> livePings = new LinkedHashMap<>();
-        /** Participants' live uploads and live relays that count now: the game runs and their deadline is ahead. */
+        /**
+         * Participants' live uploads and live relays that count now: the game runs and their deadline is ahead;
+         * ordered by member, then audience ({@code UPLOAD_ORDER}).
+         */
         private final List<GameState.LiveUpload> uploads = new ArrayList<>();
         private final Map<Long, GameState.Break> breaks = new HashMap<>();
         private final GameState.Run lastRun;
@@ -256,6 +270,7 @@ public class GameStatusService {
                     uploads.add(upload);
                 }
             }
+            uploads.sort(UPLOAD_ORDER);
             for (GameState.Break pause : GameStateRepository.currentBreaks(transaction, session, null)) {
                 if (pause.active()) {
                     breaks.put(pause.memberId(), pause);

@@ -37,8 +37,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * relay ends ({@code noJoker}).</li>
  * <li><b>Ticks are never replayed:</b> a tick that comes late sends the current position once and the next one
  * follows an interval later. A tick that delivers nothing changes nothing but its outcome.</li>
- * <li><b>Ending:</b> an upload past its deadline ends ({@code deadline}). Stops, catches, the end of a speedhunt,
- * the game stopping and retirements end uploads where they happen ({@link GameOperations#endUpload}).</li>
+ * <li><b>Ending:</b> an upload past its deadline ends ({@code deadline}); a member's manual and geofence uploads
+ * that are due end together, in one transaction with one {@code endedAt} and one batch of events. Stops, catches,
+ * the end of a speedhunt, the game stopping and retirements end uploads where they happen
+ * ({@link GameOperations#endUpload}).</li>
  * </ul>
  * Each tick's outcome is stored on the row ({@code lastStatus}, {@code lastReason}, {@code lastDelivered}); a
  * {@code sample} or {@code waitingForLocation} event is written only when it changes or when the tick recorded a
@@ -110,28 +112,66 @@ public class GameLiveUploadRunner implements GameExecutionRunner<GameLiveUploadR
 
     // Ending ------------------------------------------------------------------------------------------------
 
-    private void expire(long sessionId, long uploadId) throws Exception {
-        end(sessionId, uploadId, GameLiveEvents.DEADLINE, null, true);
+    private static boolean due(GameState.LiveUpload upload, Instant now) {
+        return upload.active() && upload.deadline() != null && !upload.deadline().isAfter(now);
     }
 
-    /** Ends an upload in its own transaction; {@code deadlineOnly} ends it only once its deadline passed. */
-    private void end(long sessionId, long uploadId, String reason, String detail, boolean deadlineOnly)
-            throws Exception {
+    /** Manual or geofence live tracking: a member's streams whose deadlines pass together end together. */
+    private static boolean stream(GameState.LiveUpload upload) {
+        return GameState.MANUAL.equals(upload.purpose()) || GameState.GEOFENCE_AUTO.equals(upload.purpose());
+    }
+
+    /**
+     * Ends an upload past its deadline, and with it every other manual or geofence upload of the same member whose
+     * deadline has passed, in one transaction: they share {@code endedAt} and their events one batch. The END work
+     * already queued for those finds them ended and does nothing.
+     */
+    private void expire(long sessionId, long uploadId) throws Exception {
+        List<Long> ended = transactions.write(transaction -> {
+            transaction.lockSession(sessionId);
+            var upload = GameStateRepository.upload(transaction, sessionId, uploadId).orElse(null);
+            if (upload == null || !due(upload, transaction.now())) {
+                return List.of();
+            }
+            List<GameState.LiveUpload> uploads = new ArrayList<>();
+            if (stream(upload)) {
+                for (GameState.LiveUpload other : GameStateRepository.activeUploads(transaction, sessionId)) {
+                    if (stream(other) && other.memberId() == upload.memberId() && due(other, transaction.now())) {
+                        uploads.add(other);
+                    }
+                }
+            } else {
+                uploads.add(upload);
+            }
+            finish(transaction, sessionId, uploads, GameLiveEvents.DEADLINE, null);
+            return uploads.stream().map(GameState.LiveUpload::id).toList();
+        });
+        ended.forEach(nextTicks::remove);
+    }
+
+    /** Ends an upload in its own transaction, whatever its deadline. */
+    private void end(long sessionId, long uploadId, String reason, String detail) throws Exception {
         transactions.write(transaction -> {
             transaction.lockSession(sessionId);
             var upload = GameStateRepository.upload(transaction, sessionId, uploadId).orElse(null);
-            if (upload == null || !upload.active() || deadlineOnly && (upload.deadline() == null
-                    || upload.deadline().isAfter(transaction.now()))) {
-                return null;
+            if (upload != null && upload.active()) {
+                finish(transaction, sessionId, List.of(upload), reason, detail);
             }
-            transaction.lockMemberStates(Set.of(upload.memberId()));
-            GameOperations ended = new GameOperations(transaction, sessionId, "Server", null, publisher);
-            ended.endUpload(upload, reason, detail);
-            transaction.bumpSession();
-            GameOperations.publish(transaction, publisher, sessionId, ended);
             return null;
         });
         nextTicks.remove(uploadId);
+    }
+
+    /** Ends active uploads of one member in the caller's transaction, which holds the session lock. */
+    private void finish(GameTransaction transaction, long sessionId, List<GameState.LiveUpload> uploads,
+                        String reason, String detail) throws Exception {
+        transaction.lockMemberStates(Set.of(uploads.getFirst().memberId()));
+        GameOperations ended = new GameOperations(transaction, sessionId, "Server", null, publisher);
+        for (GameState.LiveUpload upload : uploads) {
+            ended.endUpload(upload, reason, detail);
+        }
+        transaction.bumpSession();
+        GameOperations.publish(transaction, publisher, sessionId, ended);
     }
 
     // Ticking -----------------------------------------------------------------------------------------------
@@ -270,7 +310,7 @@ public class GameLiveUploadRunner implements GameExecutionRunner<GameLiveUploadR
                 && message != null && message.contains("joker");
         LOGGER.info("Live upload {} ends: its tick was refused: {}", upload.id(), message);
         try {
-            end(sessionId, upload.id(), joker ? GameLiveEvents.NO_JOKER : GameLiveEvents.REJECTED, message, false);
+            end(sessionId, upload.id(), joker ? GameLiveEvents.NO_JOKER : GameLiveEvents.REJECTED, message);
         } catch (Exception failure) {
             LOGGER.warn("Live upload {} could not be ended", upload.id(), failure);
         }
