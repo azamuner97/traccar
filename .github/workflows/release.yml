@@ -274,8 +274,13 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: ${{ matrix.artifact }}
-      - name: Extract installer
+      - name: Extract installer (Linux)
+        if: runner.os == 'Linux'
         run: unzip -q ${{ matrix.file }}
+      - name: Extract installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Expand-Archive -Path ${{ matrix.file }} -DestinationPath .
       - name: Install (Linux)
         if: runner.os == 'Linux'
         run: sudo bash traccar.run
