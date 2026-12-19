@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP audit of game data model 2 (game-session API version 15) with isolated fixtures.
+"""Local MySQL/HTTP audit of game data model 2 (game-session API version 16) with isolated fixtures.
 
 Creates a temporary administrator and temporary members' accounts, exercises the game-session, controller, member,
 request, joker, timetable and status endpoints directly and, with ``--tool-source``, through Traccar Tool's model-2
@@ -1942,7 +1942,7 @@ def main(tool_source=None):
         if tool_source:
             audit_one_off_pings(tool_source, game)
             audit_tool(tool_source)
-        print("MySQL/HTTP game-session audit passed: admin-only access, API version 15, the device list (stored "
+        print("MySQL/HTTP game-session audit passed: admin-only access, API version 16 (operator break stops and length changes), the device list (stored "
               "trimmed, retry, 409, 422 with every failing row, fenced while running, deleted with its session), "
               "one-off pings as "
               "intents through the Tool (manual, speedhunt static and operator fake, relay with its joker and "
