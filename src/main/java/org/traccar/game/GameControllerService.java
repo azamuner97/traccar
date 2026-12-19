@@ -161,6 +161,19 @@ public class GameControllerService {
     private static final String HISTORY = "SELECT id, epoch, event, userid, userlabel, instanceid, label,"
             + " gamesessionid, detail, occurredat FROM tc_game_controller_history";
 
+    /**
+     * Whether a Tool holds an unexpired lease at the transaction's time: the hunter proximity joker's
+     * {@code watching} (hunter-proximity-joker-plan.md §5.5). False without a lease row.
+     */
+    static boolean controlled(GameTransaction transaction) throws SQLException {
+        Instant now = transaction.now();
+        return transaction.first("SELECT state, expiresat FROM tc_game_controller WHERE id = 1",
+                rows -> {
+                    Instant expires = GameTime.get(rows, "expiresat");
+                    return STATE_ACTIVE.equals(rows.getString("state")) && expires != null && expires.isAfter(now);
+                }).orElse(false);
+    }
+
     /** The lease row; {@code lock} locks it until the transaction ends. */
     static Row row(GameTransaction transaction, boolean lock) throws SQLException {
         return transaction.first("SELECT epoch, state, userid, userlabel, instanceid, label, acquiredat, renewedat,"
@@ -212,6 +225,38 @@ public class GameControllerService {
         }
         if (publisher != null) {
             publisher.operators(INVALIDATION);
+            watchingChanged();
+        }
+    }
+
+    /**
+     * A lease that starts or ends changes whether the Tool watches the distances of the running session's hunter
+     * proximity jokers: their holders and the spectators are told ({@code game-status}), never the hunters.
+     */
+    private void watchingChanged() {
+        try {
+            GamePublisher.Invalidation invalidation = transactions.read(transaction -> {
+                Long session = GameExecutionService.runningSession(transaction).orElse(null);
+                if (session == null) {
+                    return null;
+                }
+                java.util.Set<Long> members = new java.util.TreeSet<>();
+                for (GameState.HunterProximity row : GameHunterProximityRepository.active(transaction, session)) {
+                    if (row.on(transaction.now())) {
+                        members.add(row.memberId());
+                    }
+                }
+                if (members.isEmpty()) {
+                    return null;
+                }
+                members.addAll(GameMemberRepository.withRole(transaction, session, GameMember.SPECTATOR));
+                return new GamePublisher.Invalidation(session, GamePublisher.STATUS, java.util.Set.copyOf(members));
+            });
+            if (invalidation != null) {
+                publisher.invalidate(invalidation);
+            }
+        } catch (Exception error) {
+            LOGGER.warn("Hunter proximity status could not be announced after a change of control", error);
         }
     }
 

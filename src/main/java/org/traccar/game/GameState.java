@@ -63,9 +63,13 @@ public final class GameState {
                        Long fakePlanId) {
     }
 
-    /** A break: {@code planned} and {@code waiting} breaks are private to their owner and the operators. */
+    /**
+     * A break: {@code planned} and {@code waiting} breaks are private to their owner and the operators. It lasts
+     * {@code durationSeconds}, the duration of its break joker.
+     */
     public record Break(long id, long memberId, String state, Instant plannedStart, Instant startedAt,
-                        Instant deadline, Instant endedAt, String plannedBy, Long requestId, Long reservationId) {
+                        Instant deadline, Instant endedAt, String plannedBy, Long requestId, Long reservationId,
+                        int durationSeconds) {
         public boolean pending() {
             return PLANNED.equals(state) || WAITING.equals(state);
         }
@@ -76,6 +80,26 @@ public final class GameState {
 
         /** Protects the member at {@code now}: active and before its deadline, which ends it by itself. */
         public boolean protects(Instant now) {
+            return active() && deadline.isAfter(now);
+        }
+    }
+
+    /**
+     * A hunter proximity joker (tc_game_hunter_proximity): while it is on, the Tool alerts its holder when hunters
+     * come within the alert radius. It is {@code active} from {@code startedAt} until it ends ({@code ended} with
+     * {@code endReason} {@code deadline}, {@code stopped}, {@code caught} or {@code retired}); an active row whose
+     * {@code deadline} has passed counts as ended before the server marks it. {@code reservationId} is the joker use;
+     * {@code requestId} the {@code jokerHunterProximity} request that started it, null for an operator's start.
+     */
+    public record HunterProximity(long id, long memberId, String state, Instant startedAt, Instant deadline,
+                                  int durationSeconds, Instant endedAt, String endReason, Long requestId,
+                                  Long reservationId) {
+        public boolean active() {
+            return ACTIVE.equals(state);
+        }
+
+        /** On at {@code now}: active and before its deadline. */
+        public boolean on(Instant now) {
             return active() && deadline.isAfter(now);
         }
     }

@@ -56,7 +56,7 @@ public abstract class GameJokerTest extends GameTestBase {
 
     private void grant(long session, GameMember member, String type, int quantity) throws Exception {
         jokers.change(session, new GameJokerService.Change(member == null ? null : member.id(), type, quantity,
-                null), "Operator");
+                null, null), "Operator");
     }
 
     private GameJokerService.Inventory inventory(GameMember member, String type) throws Exception {
@@ -392,10 +392,6 @@ public abstract class GameJokerTest extends GameTestBase {
         grant(session, anna, GameJokerRepository.BREAK, 2);
         grant(session, ben, GameJokerRepository.BREAK, 2);
         grant(session, carla, GameJokerRepository.BREAK, 1);
-        execute("UPDATE tc_game_session_settings SET settings = '{}' WHERE gamesessionid = ?", session);
-        assertEquals("Breaks are not set up for this game", message(() -> submit(anna, GameRequest.BREAK, null)));
-        execute("UPDATE tc_game_session_settings SET settings = ? WHERE gamesessionid = ?",
-                "{\"game_settings\": " + SETTINGS + "}", session);
 
         // While any speedhunt runs, the target and everybody else get the same answer.
         long upload = apply(session, new GameOperation.LiveUploadStarted(GameState.SPEEDHUNT_PING, anna.id(), null,
@@ -415,7 +411,7 @@ public abstract class GameJokerTest extends GameTestBase {
         // A break that starts now is used with its request's outcome and published with it.
         var now = submit(carla, GameRequest.BREAK, null);
         long revision = memberRevision(carla.id());
-        succeed(session, now.id(), new GameOperation.BreakStarted(now.id(), null));
+        succeed(session, now.id(), new GameOperation.BreakStarted(now.id()));
         assertEquals(revision + 1, memberRevision(carla.id()));
         var active = state.snapshot(session).breaks().stream().filter(GameState.Break::active).findFirst()
                 .orElseThrow();
@@ -424,7 +420,7 @@ public abstract class GameJokerTest extends GameTestBase {
         assertEquals(1, inventory(carla, GameJokerRepository.BREAK).used());
         grant(session, carla, GameJokerRepository.BREAK, 1);
         assertEquals("You are already on a break", message(() -> submit(carla, GameRequest.BREAK, null)));
-        assertStatus(409, () -> deliver(session, List.of(), new GameOperation.BreakStarted(now.id(), null)));
+        assertStatus(409, () -> deliver(session, List.of(), new GameOperation.BreakStarted(now.id())));
         GameMember hunter = bound(session, "hunter");
         // Anna's speedhunt used one pool joker beyond the allocation.
         grant(session, null, GameJokerRepository.SPEEDHUNT, 2);
@@ -433,6 +429,210 @@ public abstract class GameJokerTest extends GameTestBase {
         clock.advance(Duration.ofSeconds(601));
         assertNotNull(hunt(hunter, GameRequest.STATIC_PING, carla));
         assertEquals(GameRequest.PENDING, planned.status());
+        assertReconciled(session);
+    }
+
+    // Durations ---------------------------------------------------------------------------------------------
+
+    private GameJokerService.Inventory change(long session, GameMember member, String type, int quantity,
+                                              Integer seconds) throws Exception {
+        return jokers.change(session, new GameJokerService.Change(member.id(), type, quantity, seconds, null),
+                "Operator");
+    }
+
+    private List<GameJokerService.Inventory> inventories(GameMember member, String type) throws Exception {
+        return jokers.own(member).inventories().stream().filter(item -> item.type().equals(type)).toList();
+    }
+
+    private int resolve(long session, GameMember member, Integer requested, boolean overAllocate) throws Exception {
+        return transactions.write(transaction -> {
+            transaction.lockSession(session);
+            return GameJokerService.resolveDuration(transaction, session, member.id(), GameJokerRepository.BREAK,
+                    requested, overAllocate);
+        });
+    }
+
+    @Test
+    void jokerSettingsAreValidatedAndRead() throws Exception {
+        // Default durations: blank, or minutes above 0 and at most 24 h; the radius: whole metres, 5 to 5,000.
+        long session = session("{\"break_duration_minutes\": 0.5, \"hunter_proximity_duration_minutes\": 1440,"
+                + " \"hunter_proximity_radius_m\": 150}");
+        var settings = transactions.read(transaction -> GameSettings.read(transaction, session));
+        assertEquals(0.5, settings.breakMinutes());
+        assertEquals(1440.0, settings.hunterProximityMinutes());
+        assertEquals(150, settings.hunterProximityRadiusMeters());
+        assertEquals(30, settings.defaultJokerSeconds(GameJokerRepository.BREAK));
+        assertEquals(86400, settings.defaultJokerSeconds(GameJokerRepository.HUNTER_PROXIMITY));
+        assertNull(settings.defaultJokerSeconds(GameJokerRepository.FAKE_PING));
+        assertEquals(1, GameSettings.jokerSeconds(0.001));
+        assertEquals(1200, GameSettings.jokerSeconds(20));
+        long empty = session("{\"break_duration_minutes\": \"\", \"hunter_proximity_duration_minutes\": null,"
+                + " \"hunter_proximity_radius_m\": \"\"}");
+        var blank = transactions.read(transaction -> GameSettings.read(transaction, empty));
+        assertNull(blank.breakMinutes());
+        assertNull(blank.hunterProximityMinutes());
+        assertNull(blank.hunterProximityRadiusMeters());
+        session("{\"hunter_proximity_radius_m\": 5, \"break_duration_minutes\": 1440}");
+        session("{\"hunter_proximity_radius_m\": 5000.0}");
+        for (String invalid : List.of("{\"break_duration_minutes\": 0}", "{\"break_duration_minutes\": -5}",
+                "{\"break_duration_minutes\": 1441}", "{\"break_duration_minutes\": \"20\"}",
+                "{\"hunter_proximity_duration_minutes\": 0}", "{\"hunter_proximity_duration_minutes\": 1440.5}",
+                "{\"hunter_proximity_radius_m\": 4}", "{\"hunter_proximity_radius_m\": 5001}",
+                "{\"hunter_proximity_radius_m\": 150.5}", "{\"hunter_proximity_radius_m\": \"150\"}",
+                "{\"hunter_proximity_radius_m\": true}")) {
+            assertStatus(400, () -> session(invalid));
+        }
+    }
+
+    @Test
+    void timedJokersAreGrantedAndRevokedPerDuration() throws Exception {
+        long session = running("{\"break_duration_minutes\": 10, \"hunter_proximity_radius_m\": 150}");
+        GameMember anna = bound(session, "player");
+        // Untimed types have no duration; timed types without any joker show one empty item.
+        assertNull(inventory(anna, GameJokerRepository.FAKE_PING).durationSeconds());
+        assertEquals(List.of(new GameJokerService.Inventory(anna.id(), GameJokerRepository.BREAK, null, 0, 0, 0, 0,
+                0)), inventories(anna, GameJokerRepository.BREAK));
+        assertEquals(1, inventories(anna, GameJokerRepository.HUNTER_PROXIMITY).size());
+
+        // A grant without a duration takes the default; another duration is a separate inventory.
+        var granted = change(session, anna, GameJokerRepository.BREAK, 2, null);
+        assertEquals(Integer.valueOf(600), granted.durationSeconds());
+        assertEquals(2, granted.granted());
+        assertEquals(1200, change(session, anna, GameJokerRepository.BREAK, 1, 1200).durationSeconds());
+        assertEquals(List.of(600, 1200), inventories(anna, GameJokerRepository.BREAK).stream()
+                .map(GameJokerService.Inventory::durationSeconds).toList());
+        assertEquals(List.of(2, 1), inventories(anna, GameJokerRepository.BREAK).stream()
+                .map(GameJokerService.Inventory::available).toList());
+        // The operators' overview lists the same items.
+        assertEquals(2, jokers.overview(session).inventories().stream().filter(item -> item.memberId() != null
+                && item.memberId() == anna.id() && item.type().equals(GameJokerRepository.BREAK)).count());
+
+        // Durations are whole seconds from 1 to 24 h, and only timed types have one.
+        assertStatus(400, () -> change(session, anna, GameJokerRepository.BREAK, 1, 0));
+        assertStatus(400, () -> change(session, anna, GameJokerRepository.BREAK, 1, 86401));
+        assertStatus(400, () -> change(session, anna, GameJokerRepository.FAKE_PING, 1, 600));
+        assertStatus(400, () -> jokers.change(session, new GameJokerService.Change(null,
+                GameJokerRepository.SPEEDHUNT, 1, 600, null), "Operator"));
+
+        // A revocation needs the duration while unused jokers of several durations are held.
+        assertTrue(message(() -> change(session, anna, GameJokerRepository.BREAK, -1, null))
+                .startsWith("Choose the duration to revoke"));
+        assertEquals(0, change(session, anna, GameJokerRepository.BREAK, -1, 1200).available());
+        assertStatus(409, () -> change(session, anna, GameJokerRepository.BREAK, -1, 1200));
+        // With one duration left, it is the one revoked.
+        assertEquals(1, change(session, anna, GameJokerRepository.BREAK, -1, null).available());
+        assertEquals(List.of(600), inventories(anna, GameJokerRepository.BREAK).stream()
+                .map(GameJokerService.Inventory::durationSeconds).toList());
+
+        // Hunter proximity jokers need an alert radius, and a duration or its default.
+        assertEquals("Set a default hunter proximity duration in the game settings or give a duration",
+                message(() -> change(session, anna, GameJokerRepository.HUNTER_PROXIMITY, 1, null)));
+        assertEquals(900, change(session, anna, GameJokerRepository.HUNTER_PROXIMITY, 1, 900).durationSeconds());
+        long unset = running("{\"hunter_proximity_duration_minutes\": 15}");
+        GameMember dora = bound(unset, "player");
+        assertEquals("Set an alert radius in the game settings first",
+                message(() -> change(unset, dora, GameJokerRepository.HUNTER_PROXIMITY, 1, null)));
+        assertEquals("Set a default break duration in the game settings or give a duration",
+                message(() -> change(unset, dora, GameJokerRepository.BREAK, 1, null)));
+        assertEquals(300, change(unset, dora, GameJokerRepository.BREAK, 1, 300).durationSeconds());
+
+        // Every ledger entry names its duration; the balances still equal the ledger per duration.
+        var ledger = jokers.ledger(session, 0);
+        assertEquals(List.of(900, 600, 1200, 1200, 600), ledger.stream()
+                .map(GameJokerService.LedgerEntry::durationSeconds).toList());
+        assertReconciled(session);
+        assertReconciled(unset);
+    }
+
+    @Test
+    void theDurationOfAUseIsResolvedFromTheHeldDurations() throws Exception {
+        long session = running(SETTINGS);
+        GameMember anna = bound(session, "player");
+        GameMember ben = bound(session, "player");
+        // None held: only beyond the allocation, with the given duration or the default.
+        assertStatus(409, () -> resolve(session, anna, null, false));
+        assertStatus(409, () -> resolve(session, anna, 1200, false));
+        assertEquals(600, resolve(session, anna, null, true));
+        assertEquals(1200, resolve(session, anna, 1200, true));
+        assertStatus(400, () -> resolve(session, anna, 86401, true));
+        // A single held duration is used when none is given; another needs overAllocate.
+        change(session, anna, GameJokerRepository.BREAK, 1, 1200);
+        assertEquals(1200, resolve(session, anna, null, false));
+        assertEquals(1200, resolve(session, anna, 1200, false));
+        assertStatus(409, () -> resolve(session, anna, 600, false));
+        assertEquals(600, resolve(session, anna, 600, true));
+        // Several: the caller must choose.
+        change(session, anna, GameJokerRepository.BREAK, 1, 300);
+        assertEquals("Choose a duration: 5 min, 20 min", message(() -> resolve(session, anna, null, false)));
+        assertEquals("Choose a duration: 5 min, 20 min", message(() -> resolve(session, anna, null, true)));
+        assertEquals(300, resolve(session, anna, 300, false));
+        // Beyond the allocation without a default duration there is nothing to choose from.
+        execute("UPDATE tc_game_session_settings SET settings = '{}' WHERE gamesessionid = ?", session);
+        assertEquals("Set a default break duration in the game settings or give a duration",
+                message(() -> resolve(session, ben, null, true)));
+
+        // A break request stores the resolved duration and reserves a joker of it.
+        assertTrue(message(() -> submit(anna, GameRequest.BREAK, null)).startsWith("Choose a duration"));
+        assertStatus(400, () -> submit(anna, GameRequest.BREAK, "{\"durationSeconds\": 0}"));
+        assertStatus(400, () -> submit(anna, GameRequest.BREAK, "{\"durationSeconds\": \"600\"}"));
+        assertStatus(409, () -> submit(anna, GameRequest.BREAK, "{\"durationSeconds\": 600}"));
+        assertStatus(409, () -> submit(ben, GameRequest.BREAK, null));
+        var request = submit(anna, GameRequest.BREAK, "{\"durationSeconds\": 1200}");
+        assertEquals(1200, request.parameters().get("durationSeconds").asInt());
+        var reservation = jokers.own(anna).reservations().getFirst();
+        assertEquals(Integer.valueOf(1200), reservation.durationSeconds());
+        assertEquals(List.of(300, 1200), inventories(anna, GameJokerRepository.BREAK).stream()
+                .map(GameJokerService.Inventory::durationSeconds).toList());
+        assertEquals(List.of(1, 0), inventories(anna, GameJokerRepository.BREAK).stream()
+                .map(GameJokerService.Inventory::available).toList());
+        // The remaining duration is now the only one: a request without a duration takes it.
+        requests.cancel(anna, request.id());
+        assertEquals(1200, resolve(session, anna, 1200, false));
+        assertReconciled(session);
+    }
+
+    @Test
+    void breaksLastTheirJokersOwnDuration() throws Exception {
+        long session = running(SETTINGS);
+        GameMember anna = bound(session, "player");
+        GameMember ben = bound(session, "player");
+        change(session, anna, GameJokerRepository.BREAK, 1, 600);
+        change(session, anna, GameJokerRepository.BREAK, 1, 1200);
+        Instant start = clock.instant().plusSeconds(3600);
+        // A 20-minute planned break, then a 10-minute one: each overlap check uses each break's own length.
+        var twenty = jokers.planBreak(session, anna.id(), start.toString(), 1200, false, "Operator");
+        assertEquals(Integer.valueOf(1200), twenty.durationSeconds());
+        assertEquals(1200, state.breaks(session).getFirst().durationSeconds());
+        assertEquals("This break would overlap another break of this participant", message(() -> jokers.planBreak(
+                session, anna.id(), start.plusSeconds(1199).toString(), 600, false, "Operator")));
+        assertEquals("This break would overlap another break of this participant", message(() -> jokers.planBreak(
+                session, anna.id(), start.minusSeconds(599).toString(), 600, false, "Operator")));
+        var ten = jokers.planBreak(session, anna.id(), start.minusSeconds(600).toString(), null, false, "Operator");
+        assertEquals(Integer.valueOf(600), ten.durationSeconds());
+        assertEquals(List.of(1200, 600), state.breaks(session).stream().map(GameState.Break::durationSeconds)
+                .toList());
+        // Beyond the allocation, the plan takes the given duration or the default break duration.
+        var over = jokers.planBreak(session, ben.id(), null, null, true, "Operator");
+        assertEquals(Integer.valueOf(600), over.durationSeconds());
+        assertTrue(over.overAllocated());
+
+        // An immediate break of a request lasts its reservation's duration, not the default.
+        GameMember carla = bound(session, "player");
+        change(session, carla, GameJokerRepository.BREAK, 1, 300);
+        var now = submit(carla, GameRequest.BREAK, null);
+        assertEquals(300, now.parameters().get("durationSeconds").asInt());
+        // Its open request counts with that duration in overlap checks.
+        change(session, carla, GameJokerRepository.BREAK, 1, 600);
+        assertEquals(GameRequestService.BREAK_OVERLAP, message(() -> submit(carla, GameRequest.BREAK,
+                "{\"durationSeconds\": 600, \"startsAt\": \"" + clock.instant().plusSeconds(299) + "\"}")));
+        succeed(session, now.id(), new GameOperation.BreakStarted(now.id()));
+        var active = state.snapshot(session).breaks().stream().filter(GameState.Break::active).findFirst()
+                .orElseThrow();
+        assertEquals(clock.instant().plusSeconds(300), active.deadline());
+        assertEquals(300, active.durationSeconds());
+        var later = submit(carla, GameRequest.BREAK, "{\"startsAt\": \"" + clock.instant().plusSeconds(300)
+                + "\"}");
+        assertEquals(600, later.parameters().get("durationSeconds").asInt());
         assertReconciled(session);
     }
 
@@ -462,7 +662,7 @@ public abstract class GameJokerTest extends GameTestBase {
 
         assertEquals(GameRequestService.BREAK_OVERLAP, message(() -> submit(anna, GameRequest.BREAK,
                 "{\"startsAt\": \"" + start.plusSeconds(300) + "\"}")));
-        assertStatus(409, () -> jokers.planBreak(session, anna.id(), start.minusSeconds(300).toString(), false,
+        assertStatus(409, () -> jokers.planBreak(session, anna.id(), start.minusSeconds(300).toString(), null, false,
                 "Operator"));
         // Another owner's reservation answers like a missing one.
         long reservation = own.getFirst().id();
@@ -473,11 +673,11 @@ public abstract class GameJokerTest extends GameTestBase {
         assertEquals(GameState.CANCELLED, state.breaks(session).getFirst().state());
 
         // An operator plans one beyond the allocation only with a confirmation.
-        assertStatus(409, () -> jokers.planBreak(session, ben.id(), null, false, "Operator"));
-        var operatorPlan = jokers.planBreak(session, ben.id(), start.toString(), true, "Operator");
+        assertStatus(409, () -> jokers.planBreak(session, ben.id(), null, null, false, "Operator"));
+        var operatorPlan = jokers.planBreak(session, ben.id(), start.toString(), null, true, "Operator");
         assertEquals(GameState.BY_OPERATOR, operatorPlan.plannedBreak().plannedBy());
         assertTrue(operatorPlan.overAllocated());
-        assertStatus(400, () -> jokers.planBreak(session, hunter.id(), null, true, "Operator"));
+        assertStatus(400, () -> jokers.planBreak(session, hunter.id(), null, null, true, "Operator"));
         // A plan whose start passed starts at once, with its full duration.
         clock.set(start.plusSeconds(5));
         long breakId = operatorPlan.plannedBreak().breakId();
@@ -585,7 +785,7 @@ public abstract class GameJokerTest extends GameTestBase {
                 anna.id()).id())).id();
         succeed(session, armed);
         var breakRequest = submit(anna, GameRequest.BREAK, null);
-        succeed(session, breakRequest.id(), new GameOperation.BreakStarted(breakRequest.id(), null));
+        succeed(session, breakRequest.id(), new GameOperation.BreakStarted(breakRequest.id()));
         assertEquals(0, inventory(anna, GameJokerRepository.FAKE_PING).reserved());
         assertEquals(0, inventory(anna, GameJokerRepository.FAKE_PING).used());
         assertTrue(message(() -> submit(anna, GameRequest.FAKE_PING, "{\"pingNumber\": 9, \"latitude\": 1,"
@@ -729,7 +929,7 @@ public abstract class GameJokerTest extends GameTestBase {
         grant(session, null, GameJokerRepository.SPEEDHUNT, 1);
 
         var breakRequest = submit(anna, GameRequest.BREAK, null);
-        succeed(session, breakRequest.id(), new GameOperation.BreakStarted(breakRequest.id(), null));
+        succeed(session, breakRequest.id(), new GameOperation.BreakStarted(breakRequest.id()));
         succeed(session, submit(anna, GameRequest.FAKE_PING, nextSpeedhunt(1, 47)).id());
         succeed(session, submit(anna, GameRequest.BREAK, "{\"startsAt\": \""
                 + clock.instant().plusSeconds(7200) + "\"}").id());
@@ -804,7 +1004,7 @@ public abstract class GameJokerTest extends GameTestBase {
         assertStatus(409, () -> grant(session, anna, GameJokerRepository.BREAK, 1));
         assertStatus(409, () -> grant(session, anna, GameJokerRepository.FAKE_PING, 1));
         grant(session, anna, GameJokerRepository.HUNTER_POSITIONS, 1);
-        assertStatus(409, () -> jokers.planBreak(session, anna.id(), null, true, "Operator"));
+        assertStatus(409, () -> jokers.planBreak(session, anna.id(), null, null, true, "Operator"));
         execute("DELETE FROM tc_user_device WHERE userid = ?", hunter.userId());
         grant(session, anna, GameJokerRepository.BREAK, 1);
 
@@ -850,7 +1050,7 @@ public abstract class GameJokerTest extends GameTestBase {
         // No break joker is granted: the session has no rule yet.
         rule.check(direct);
 
-        var plan = jokers.planBreak(session, anna.id(), null, true, "Operator");
+        var plan = jokers.planBreak(session, anna.id(), null, null, true, "Operator");
         assertTrue(plan.overAllocated());
         // The held reservation protects the session: new hunter access to the tracker is refused.
         assertStatus(422, () -> rule.check(direct));

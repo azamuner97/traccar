@@ -9,7 +9,9 @@ or resets volumes. The server restart uses ``docker compose --profile full resta
 This module also holds the helpers the other audits import (``import game_notification_integration as api``):
 an isolated temporary administrator, the controller lease, game sessions, members and bindings, effects deliveries,
 member WebSockets and the server restart. Pass ``--tool-source /path/to/Traccar-Tool/src`` to also verify the
-Tool's monitoring against the server.
+Tool's monitoring against the server, including the hunter proximity joker's alerts (game-session API 15): the
+server never produces them, the Tool's monitoring does, so without ``--tool-source`` the audit checks only the
+server's side of that joker.
 """
 
 import argparse
@@ -197,7 +199,7 @@ GAME_SESSION_IDS = []
 
 
 def create_game_session(label, game_settings=None):
-    """A stored game session of model 2 (API version 13) with its settings; deleted by ``delete_game_sessions``."""
+    """A stored game session of model 2 with its settings; deleted by ``delete_game_sessions``."""
     session = request("POST", "/game-sessions", {
         "name": PREFIX + "-" + label, "schemaVersion": SCHEMA_VERSION,
         "config": {"game_settings": game_settings or {}}})
@@ -564,6 +566,569 @@ def audit_geofence_monitoring(session_id, trackers, roles, sockets, fixtures, to
             client.delete_monitoring_notifications(session_id, lambda message: None)
 
 
+# Hunter proximity joker (API 15) -----------------------------------------------------------------------------------
+
+HUNTER_PROXIMITY_RADIUS = 150
+HUNTER_PROXIMITY_DEFAULT_MINUTES = 5
+HUNTER_PROXIMITY_SHORT_SECONDS = 6
+HUNTER_GROUP_NAMES = {"hunter": "Tschugger"}
+METRES_PER_DEGREE = 111195.0
+BASE_LATITUDE, BASE_LONGITUDE = 47.3, 8.5
+
+
+def north(metres):
+    """The latitude a number of metres north of the audit's base point."""
+    return BASE_LATITUDE + metres / METRES_PER_DEGREE
+
+
+def place(device, latitude):
+    """One real upload of a fixture tracker, awaited until the server serves it as the latest position."""
+    upload(device["uniqueId"], latitude, BASE_LONGITUDE)
+    deadline = time.monotonic() + 15
+    while True:
+        positions = request("GET", f"/positions?deviceId={device['id']}")
+        if positions and abs(positions[-1]["latitude"] - latitude) < 1e-6:
+            return positions[-1]
+        assert time.monotonic() < deadline, "The uploaded position was not stored"
+        time.sleep(0.1)
+
+
+def moment(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def execution_events(session_id, after, category):
+    """The execution events of a category after an event ID, oldest first."""
+    return [item for item in request("GET", f"/game-sessions/{session_id}/logs?events=true&after={after}")["items"]
+            if item["category"] == category]
+
+
+def last_event_id(session_id):
+    return request("GET", f"/game-sessions/{session_id}/timetable")["execution"]["lastEventId"] or 0
+
+
+def wait_until(condition, seconds, message):
+    deadline = time.monotonic() + seconds
+    while True:
+        result = condition()
+        if result:
+            return result
+        assert time.monotonic() < deadline, message
+        time.sleep(0.5)
+
+
+def audit_hunter_proximity(fixtures, tool_source=None):
+    """The hunter proximity joker (API 15): the alert radius and default duration, grants per duration, a request the
+    controller approves with ``hunterProximityStarted``, the status countdown for the holder, spectators and hunters,
+    operator start and stop, a catch, the end at the deadline, the alerts' contract and, with ``--tool-source``, the
+    Tool's alerts: real positions of moved trackers go through the Tool's ``MonitoringService`` and
+    ``HunterProximityWatcher``, the events are published through the Tool's alert delivery and gateway, and the audit
+    reads the archive and the push outbox. The server never produces these alerts: the Tool does."""
+    session_id = create_game_session("hunter-proximity")
+    execute(session_id)
+    base = f"/game-sessions/{session_id}"
+    change, start = base + "/jokers/change", base + "/jokers/hunter-proximity"
+    hunter_group = fixtures.group(PREFIX + "-hp-hunters")
+    trackers = {"player": fixtures.device(PREFIX + "-hp-player"),
+                "hunter": fixtures.device(PREFIX + "-hp-hunter", groupId=hunter_group["id"])}
+    members, credentials, sockets = {}, {}, {}
+    watcher = None
+    for key, role in (("player", "player"), ("hunter", "hunter"), ("spectator", "spectator")):
+        members[key] = plan(session_id, role, {"player": "Mia", "hunter": "Hunter", "spectator": "Spectator"}[key])
+        user, credentials[key] = fixtures.account(PREFIX + "-hp-" + key, readonly=True)
+        bind_account(session_id, members[key]["id"], user["id"])
+        if key in trackers:
+            members[key] = bind_tracker(session_id, members[key]["id"], trackers[key]["id"])
+    player = members["player"]["id"]
+    # A player without a tracker: an operator cannot start a joker for them (the Tool could not watch it).
+    members["nora"] = plan(session_id, "player", "Nora")
+    user, credentials["nora"] = fixtures.account(PREFIX + "-hp-nora", readonly=True)
+    bind_account(session_id, members["nora"]["id"], user["id"])
+    if tool_source:
+        watcher = ToolWatch(tool_source, session_id, members, trackers)
+    for key in ("player", "hunter"):
+        sockets[key] = fixtures.socket(credentials[key])
+
+    def status(key):
+        return request("GET", "/game-status", credentials=credentials[key])["status"]
+
+    def own_jokers():
+        return request("GET", "/game-jokers", credentials=credentials["player"])
+
+    def inventory(duration, key="player"):
+        items = [item for item in request("GET", "/game-jokers", credentials=credentials[key])["inventories"]
+                 if item["type"] == "hunterProximity" and item["durationSeconds"] == duration]
+        assert len(items) == 1, (duration, items)
+        return items[0]
+
+    def overview():
+        return request("GET", base + "/jokers")["hunterProximity"]
+
+    def outbox():
+        return int(sql(f"SELECT COUNT(*) FROM tc_game_push_outbox WHERE gamesessionid={session_id}"
+                       " AND subject='Hunter proximity'"))
+
+    # Settings: the alert radius and the default duration; out-of-range values are refused.
+    grant = {"memberId": player, "type": "hunterProximity", "quantity": 1, "reason": "audit"}
+    assert refusal("POST", change, grant) == "Set an alert radius in the game settings first"
+    current = request("GET", base)["settings"]
+    for key, value in (("hunter_proximity_radius_m", 4), ("hunter_proximity_radius_m", 5001),
+                       ("hunter_proximity_duration_minutes", 1441), ("hunter_proximity_duration_minutes", 0)):
+        request("PUT", base + "/config", {"expectedRevision": current["revision"], "schemaVersion": SCHEMA_VERSION,
+                                          "document": {**current["settings"], "game_settings": {key: value}}},
+                expected=400)
+    config(session_id, {"hunter_proximity_radius_m": HUNTER_PROXIMITY_RADIUS})
+    assert "Set a default hunter proximity duration" in refusal("POST", change, grant)
+    request("POST", change, {**grant, "durationSeconds": 0}, expected=400)
+    config(session_id, {"hunter_proximity_radius_m": HUNTER_PROXIMITY_RADIUS,
+                        "hunter_proximity_duration_minutes": HUNTER_PROXIMITY_DEFAULT_MINUTES})
+    request("POST", change, {**grant, "memberId": None}, expected=400)
+
+    joker_request_type = {"type": "jokerHunterProximity"}
+    # Grants: one with the default duration (5 min), one of an explicit 6 s for the deadline.
+    default = HUNTER_PROXIMITY_DEFAULT_MINUTES * 60
+    short = HUNTER_PROXIMITY_SHORT_SECONDS
+    receipt = request("POST", change, grant)
+    assert (receipt["type"], receipt["durationSeconds"], receipt["granted"], receipt["available"]) \
+        == ("hunterProximity", default, 1, 1), receipt
+    request("POST", change, {**grant, "durationSeconds": short})
+    held = [item for item in own_jokers()["inventories"] if item["type"] == "hunterProximity"]
+    assert [item["durationSeconds"] for item in held] == [short, default], held
+    assert own_jokers()["hunterProximity"] is None
+    assert all(item["type"] == "speedhunt" for item in request("GET", "/game-jokers",
+                                                               credentials=credentials["hunter"])["inventories"])
+    assert overview() == []
+    assert status("player")["hunterProximity"] == {"active": False}
+    assert status("hunter").get("hunterProximity") is None and "hunterProximity" not in json.dumps(status("hunter"))
+    assert status("spectator")["hunterProximity"] == []
+
+    # Without a tracker: an operator's start is refused (409), a member's own request stays 403.
+    assert refusal("POST", start, {"memberId": members["nora"]["id"], "durationSeconds": short,
+                                   "overAllocate": True}).endswith(" has no tracker")
+    request("POST", "/game-requests", {**joker_request_type, "parameters": {"durationSeconds": short}},
+            credentials=credentials["nora"], expected=403)
+
+    # The request must choose a duration while two are held, then the controller approves it.
+    last = last_event_id(session_id)
+    joker_request = joker_request_type
+    assert refusal("POST", "/game-requests", joker_request, credentials=credentials["player"]) \
+        == f"Choose a duration: {short} s, 5 min"
+    request("POST", "/game-requests", {**joker_request, "parameters": {"durationSeconds": 0}},
+            credentials=credentials["player"], expected=400)
+    submitted = request("POST", "/game-requests", {**joker_request, "parameters": {"durationSeconds": default}},
+                        credentials=credentials["player"])
+    assert submitted["type"] == "jokerHunterProximity" and submitted["status"] == "pending", submitted
+    assert submitted["parameters"]["durationSeconds"] == default, submitted
+    assert inventory(default)["reserved"] == 1 and inventory(short)["reserved"] == 0
+    request("POST", f"{base}/requests/{submitted['id']}/claim", {})
+    # The start and the request's success belong to one delivery: either alone is refused, and nothing changes.
+    done = {"id": submitted["id"], "status": "succeeded", "message": "Your hunter proximity joker is on."}
+    starting = {"type": "hunterProximityStarted", "requestId": submitted["id"]}
+    effects(session_id, operations=[starting], expected=400)
+    effects(session_id, requests=[done], expected=400)
+    assert request("GET", f"{base}/requests?state=all")[0]["status"] == "executing"
+    assert inventory(default)["reserved"] == 1 and overview() == []
+    # The alert radius cannot be cleared while a joker is held or reserved; another value is fine.
+    def put_config(game_settings, expected=200):
+        current = request("GET", base)["settings"]
+        return request("PUT", base + "/config", {
+            "expectedRevision": current["revision"], "schemaVersion": SCHEMA_VERSION,
+            "document": {**current["settings"], "game_settings": game_settings}}, expected=expected)
+
+    kept = {"hunter_proximity_radius_m": HUNTER_PROXIMITY_RADIUS,
+            "hunter_proximity_duration_minutes": HUNTER_PROXIMITY_DEFAULT_MINUTES}
+    assert refusal("PUT", base + "/config", {
+        "expectedRevision": request("GET", base)["settings"]["revision"], "schemaVersion": SCHEMA_VERSION,
+        "document": {**request("GET", base)["settings"]["settings"], "game_settings": {
+            "hunter_proximity_duration_minutes": HUNTER_PROXIMITY_DEFAULT_MINUTES}}}) \
+        == "The alert radius cannot be cleared while members hold, have reserved or have on hunter proximity jokers"
+    put_config({**kept, "hunter_proximity_radius_m": HUNTER_PROXIMITY_RADIUS + 50})
+    put_config(kept)
+    outcome = effects(session_id, requests=[done], operations=[starting])
+    result = outcome["operations"][0]
+    assert result["operation"] == "hunterProximityStarted" and result["status"] == "active", result
+    joker_id = result["id"]
+    assert request("GET", "/game-requests", credentials=credentials["player"])[0]["status"] == "succeeded"
+    used = inventory(default)
+    assert used["used"] == 1 and used["reserved"] == 0 and used["available"] == 0, used
+
+    # The joker object (operators, holder), the holder's countdown and the other members' views.
+    listed = overview()
+    assert len(listed) == 1, listed
+    joker = listed[0]
+    assert (joker["id"], joker["memberId"], joker["state"], joker["durationSeconds"], joker["requestId"],
+            joker["endedAt"], joker["endReason"], joker["overAllocated"]) \
+        == (joker_id, player, "active", default, submitted["id"], None, None, False), joker
+    assert abs((moment(joker["deadline"]) - moment(joker["startedAt"])).total_seconds() - default) < 1, joker
+    own = own_jokers()["hunterProximity"]
+    assert own["id"] == joker_id and own["state"] == "active" and own["durationSeconds"] == default, own
+    assert "requestId" not in own and "reservationId" not in own, own
+    countdown = status("player")["hunterProximity"]
+    assert countdown["active"] and countdown["radiusMeters"] == HUNTER_PROXIMITY_RADIUS, countdown
+    assert abs((moment(countdown["startedAt"]) - moment(joker["startedAt"])).total_seconds()) < 1, countdown
+    assert abs((moment(countdown["endsAt"]) - moment(joker["deadline"])).total_seconds()) < 1, countdown
+    # The controller (this audit) holds the lease and the game runs: the Tool watches.
+    assert countdown["watching"] is True and "pausedReason" not in countdown, countdown
+    remaining = (moment(countdown["endsAt"]) - datetime.now(timezone.utc)).total_seconds()
+    assert default - 30 < remaining <= default, remaining
+    watched = status("spectator")["hunterProximity"]
+    assert [item["memberId"] for item in watched] == [player] and watched[0]["watching"] is True, watched
+    assert watched[0]["radiusMeters"] == HUNTER_PROXIMITY_RADIUS, watched
+    assert abs((moment(watched[0]["endsAt"]) - moment(joker["deadline"])).total_seconds()) < 1, watched
+    assert "hunterProximity" not in json.dumps(status("hunter")), "hunters never see a hunter proximity joker"
+    assert joker["deadline"] not in json.dumps(request("GET", "/game-jokers", credentials=credentials["hunter"]))
+    # One at a time: a second start (request or operator) is refused while it is on.
+    on = refusal("POST", "/game-requests", {**joker_request, "parameters": {"durationSeconds": short}},
+                 credentials=credentials["player"])
+    assert on.startswith("Your hunter proximity joker is"), on
+    request("POST", start, {"memberId": player, "durationSeconds": short}, expected=409)
+    started = [item for item in execution_events(session_id, last, "hunterProximity")
+               if item["data"]["type"] == "started"]
+    assert len(started) == 1, started
+    assert {key: started[0]["data"][key] for key in ("hunterProximityId", "memberId", "durationSeconds", "requestId",
+                                                      "overAllocated")} \
+        == {"hunterProximityId": joker_id, "memberId": player, "durationSeconds": default,
+            "requestId": submitted["id"], "overAllocated": False}, started
+    assert started[0]["data"]["trackerId"] == trackers["player"]["id"]
+
+    # The alerts' contract: archived for the holder only, an entry alert with a push, the clear alert without.
+    generation = request("POST", f"/game-notifications/session/{session_id}", {})["generation"]
+    contract = {"id": "hp-contract-enter", "type": "hunterProximityEnter", "audience": "user", "occurredAt": iso(),
+                "timeZone": "UTC", "message": "[12:00:00] 1 hunter within 150 m of you.",
+                "recipientMemberId": player, "sourceMemberId": player}
+    payload = {"gameSessionId": session_id, "generation": generation}
+    for bad in ({"recipientMemberId": members["hunter"]["id"], "sourceMemberId": members["hunter"]["id"]},
+                {"recipientMemberId": members["spectator"]["id"], "sourceMemberId": members["spectator"]["id"]},
+                {"sourceMemberId": members["hunter"]["id"]}, {"audience": "session"},
+                {"audience": "hunters"}, {"type": "hunterProximityClear", "audience": "nonHunters"}):
+        request("POST", "/game-notifications", {**payload, "alert": {**contract, **bad}}, expected=400)
+    for socket in sockets.values():
+        drain(socket)
+    pushes_before = outbox()
+    delivered = effects(session_id, notifications={"generation": generation, "alerts": [contract]},
+                        pushes=[{"memberId": player, "subject": "Hunter proximity", "message": contract["message"],
+                                 "alertId": contract["id"]}])
+    assert delivered["alerts"] == [{"alertId": contract["id"], "created": True}], delivered
+    assert [item["status"] for item in delivered["pushes"]] == ["queued"], delivered
+    wait_for_invalidation(sockets["player"], "game-notifications")
+    assert "game-notifications" not in invalidations(sockets["hunter"], 0.5), "an alert for the holder leaked"
+    clear = {**contract, "id": "hp-contract-clear", "type": "hunterProximityClear",
+             "message": "[12:00:01] No hunter within 150 m any more."}
+    effects(session_id, notifications={"generation": generation, "alerts": [clear]})
+    assert outbox() == pushes_before + 1, "the clear alert sends no push"
+    own_ids = {item["id"]: item["type"] for item in page(session_id, credentials["player"], limit=100)["items"]}
+    assert (own_ids["hp-contract-enter"], own_ids["hp-contract-clear"]) \
+        == ("hunterProximityEnter", "hunterProximityClear"), own_ids
+    for key in ("hunter", "spectator"):
+        assert not {"hp-contract-enter", "hp-contract-clear"} & {
+            item["id"] for item in page(session_id, credentials[key], limit=100)["items"]}, key
+
+    if watcher:
+        watcher.alerts(joker_id, credentials, outbox, sockets)
+
+    # An operator stops it: it ends with "stopped" and is not returned; a second stop is refused.
+    if tool_source:
+        tool_client = tool_api_client(tool_source)
+        ended = tool_client.stop_hunter_proximity(session_id, joker_id)
+    else:
+        ended = request("POST", f"{start}/{joker_id}/stop", {})
+    assert ended["id"] == joker_id and ended["state"] == "ended" and ended["endReason"] == "stopped", ended
+    request("POST", f"{start}/{joker_id}/stop", {}, expected=409)
+    request("POST", f"{start}/{joker_id + 100000}/stop", {}, expected=404)
+    assert status("player")["hunterProximity"] == {"active": False}
+    assert own_jokers()["hunterProximity"] is None
+    assert status("spectator")["hunterProximity"] == []
+    assert overview()[0]["state"] == "ended" and overview()[0]["endReason"] == "stopped"
+    after_stop = inventory(default)
+    assert after_stop["used"] == 1 and after_stop["available"] == 0, "a used joker is never returned"
+    stopped_events = wait_until(lambda: [item for item in execution_events(session_id, last, "hunterProximity")
+                                         if item["data"]["type"] == "ended"], 15, "No ended event")
+    assert stopped_events[0]["data"]["endReason"] == "stopped", stopped_events
+    if watcher:
+        watcher.ended(stopped_events[0]["data"]["hunterProximityId"])
+
+    # Beyond the allocation: any duration, only with overAllocate (here 1 min). While no Tool holds the lease the
+    # holder is told that nobody watches. A catch ends the joker.
+    refused = refusal("POST", start, {"memberId": player, "durationSeconds": 60})
+    assert refused == f"No hunter proximity joker of this duration is available; choose {short} s", refused
+    if tool_source:
+        over = tool_client.start_hunter_proximity(session_id, player, 60, True)
+    else:
+        over = request("POST", start, {"memberId": player, "durationSeconds": 60, "overAllocate": True})
+    assert over["state"] == "active" and over["durationSeconds"] == 60 and over["overAllocated"] is True, over
+    assert over["requestId"] is None, over
+    assert status("player")["hunterProximity"]["watching"] is True
+    epoch = CONTROLLER["epoch"]
+    release_controller()
+    try:
+        assert not request("GET", "/game-controller")["active"]
+        paused = status("player")["hunterProximity"]
+        assert paused["active"] and paused["watching"] is False and paused["pausedReason"] == "noController", paused
+        assert status("spectator")["hunterProximity"][0]["watching"] is False
+    finally:
+        acquire_controller(resume=epoch)
+    assert status("player")["hunterProximity"]["watching"] is True
+    effects(session_id, operations=[{"type": "catch", "memberId": player, "actor": "audit"}])
+    caught = overview()[0]
+    assert caught["id"] == over["id"] and caught["state"] == "ended" and caught["endReason"] == "caught", caught
+    refusal("POST", start, {"memberId": player, "durationSeconds": 60, "overAllocate": True})
+    effects(session_id, operations=[{"type": "release", "memberId": player}])
+    assert status("player")["hunterProximity"] == {"active": False}
+    assert inventory(60)["overAllocated"] == 1 and inventory(60)["granted"] == 0
+
+    # The deadline: a 6 s joker ends by itself; the status stops counting down, the server writes the event.
+    last = last_event_id(session_id)
+    quick = request("POST", start, {"memberId": player, "durationSeconds": short})
+    assert quick["state"] == "active" and quick["durationSeconds"] == short and quick["overAllocated"] is False, quick
+    assert abs((moment(quick["deadline"]) - moment(quick["startedAt"])).total_seconds() - short) < 1, quick
+    began = time.monotonic()
+    assert status("player")["hunterProximity"]["active"] is True
+    if watcher:
+        watcher.during(quick["id"])
+    wait_until(lambda: not status("player")["hunterProximity"]["active"], 30, "The joker did not end")
+    assert time.monotonic() - began >= short - 2, "the joker ended before its own length"
+    assert status("player")["hunterProximity"] == {"active": False}
+    assert status("spectator")["hunterProximity"] == []
+    finished = wait_until(lambda: [item for item in execution_events(session_id, last, "hunterProximity")
+                                   if item["data"]["type"] == "ended"], 20, "No ended event at the deadline")
+    assert finished[0]["data"]["endReason"] == "deadline" and finished[0]["data"]["hunterProximityId"] == quick["id"]
+    ended = next(item for item in overview() if item["id"] == quick["id"])
+    assert ended["state"] == "ended" and ended["endReason"] == "deadline" and ended["endedAt"], ended
+    request("POST", f"{start}/{quick['id']}/stop", {}, expected=409)
+    if watcher:
+        watcher.after_deadline(outbox)
+    assert inventory(short)["used"] == 1 and inventory(short)["available"] == 0
+    request("POST", start, {"memberId": player}, expected=409)
+    request("POST", start, {"memberId": members["hunter"]["id"], "durationSeconds": 60, "overAllocate": True},
+            expected=400)
+    if watcher:
+        watcher.close()
+    stop_game(session_id)
+    request("POST", start, {"memberId": player, "durationSeconds": 60, "overAllocate": True}, expected=409)
+    request("DELETE", base, expected=204)
+    GAME_SESSION_IDS.remove(session_id)
+
+
+def tool_api_client(tool_source):
+    """The Tool's game-session gateway, carrying the audit's controller epoch."""
+    sys.path.insert(0, tool_source)
+    from traccar_game_manager.infrastructure.traccar.game_sessions import GameSessionApi
+    return GameSessionApi(BASE, EMAIL, PASSWORD, transport=FencedRequests(),
+                          epoch_provider=lambda: CONTROLLER["epoch"])
+
+
+class ToolWatch:
+    """The Tool's watching of hunter proximity jokers, run without its window against the real server.
+
+    Real: the position uploads and reads, the Tool's ``MonitoringService`` with its ``HunterProximityWatcher``, the
+    joker overview read through the Tool's ``hunter_proximity_jokers``, the alert and its text
+    (``create_game_alert``, ``hunter_proximity_message``) and the Tool's ``GameAlertDelivery`` through
+    ``TraccarClient`` and ``SessionEffects`` into the fenced effects endpoint. Only the window's thin handler is
+    repeated here (``LiveSessionWindow._handle_hunter_proximity_event`` and ``_queue_personal_alert``): it logs the
+    event and publishes the alert and its push (entry only) under the event's alert ID."""
+
+    def __init__(self, tool_source, session_id, members, trackers):
+        sys.path.insert(0, tool_source)
+        from traccar_game_manager.application.live_session import notifications
+        from traccar_game_manager.application.live_session.alert_delivery import GameAlertDelivery
+        from traccar_game_manager.application.monitoring.models import HunterProximityWatch
+        from traccar_game_manager.application.monitoring.service import MonitoringService
+        from traccar_game_manager.domain.game.jokers import active_hunter_proximity_jokers, hunter_proximity_jokers
+        from traccar_game_manager.domain.monitoring.hunter_proximity import WatchedJoker
+        from traccar_game_manager.domain.monitoring.rules import distance_meters
+        from traccar_game_manager.infrastructure.platform.runtime import SystemClock
+        from traccar_game_manager.infrastructure.traccar.client import TraccarClient
+        from traccar_game_manager.infrastructure.traccar.effects import SessionEffects
+
+        self.notifications = notifications
+        self.watch_type, self.watched_type = HunterProximityWatch, WatchedJoker
+        self.active_jokers, self.read_jokers = active_hunter_proximity_jokers, hunter_proximity_jokers
+        self.distance_meters = distance_meters
+        self.session_id, self.base = session_id, f"/game-sessions/{session_id}"
+        self.player_member = members["player"]["id"]
+        self.holder, self.hunter = trackers["player"], trackers["hunter"]
+        self.tracker_of = {members[key]["id"]: trackers[key]["id"] for key in trackers}
+        self.received, self.published, self.warnings, self.log = [], [], [], []
+        transport = FencedRequests()
+        self.client = TraccarClient(BASE, UPLOAD, EMAIL, PASSWORD, transport=transport)
+        self.client.effects = SessionEffects(tool_api_client(tool_source), session_id,
+                                             epoch_provider=lambda: CONTROLLER["epoch"])
+        self.delivery = GameAlertDelivery()
+
+        class Scheduler:
+            def call_later(self, delay_ms, callback):
+                return object()
+
+            def cancel(self, handle):
+                pass
+
+        self.service = MonitoringService(
+            self.client, SystemClock(), Scheduler(), stream_enabled=False, thread_factory=threading.Thread,
+            event_sink=lambda kind, payload: self.received.append((kind, payload)), persist=lambda snapshot: None)
+        self.service.configure(
+            participant_ids=(self.holder["id"],), hunter_ids=(self.hunter["id"],),
+            roles={self.holder["id"]: "player", self.hunter["id"]: "hunter"}, location_stale_minutes=5,
+            hunter_proximity_provider=self.watch)
+        self.service.running = self.service.connected = True
+
+    def close(self):
+        self.service.stop()
+
+    def ended(self, joker_id):
+        """The server's ``ended`` execution event of a joker: the Tool's window tells its monitoring to drop the state
+        (``LiveSessionWindow.apply_execution_event``)."""
+        self.service.end_hunter_proximity(joker_id)
+
+    def watch(self):
+        """What the Tool's window hands its monitoring: the active jokers by holder tracker, the radius from the
+        session settings and whether this controller runs the game."""
+        jokers = self.read_jokers(request("GET", self.base + "/jokers"), self.tracker_of.get)
+        active = self.active_jokers(jokers, datetime.now(timezone.utc))
+        radius = request("GET", self.base)["settings"]["settings"].get("game_settings", {}).get(
+            "hunter_proximity_radius_m")
+        running = request("GET", self.base + "/state")["state"] == "running" and CONTROLLER["epoch"] is not None
+        return self.watch_type(jokers={tracker: self.watched_type(joker.id, joker.started_at, joker.deadline)
+                                       for tracker, joker in active.items()},
+                               radius_m=radius if isinstance(radius, int) and not isinstance(radius, bool) else None,
+                               running=running)
+
+    def latest(self, device):
+        return request("GET", f"/positions?deviceId={device['id']}")[-1]
+
+    def distance(self):
+        return self.distance_meters(self.latest(self.holder), self.latest(self.hunter))
+
+    def drive(self):
+        """Feed the trackers' real latest positions to the monitoring service; publish the alerts it produces."""
+        positions = [self.latest(self.holder), self.latest(self.hunter)]
+        mark = len(self.received)
+        self.service.apply_positions(positions)
+        events = [payload for kind, payload in self.received[mark:] if kind == "hunter_proximity"]
+        for event in events:
+            self.publish(event)
+        return events
+
+    def publish(self, event):
+        notifications = self.notifications
+        transition, enter = event["transition"], event["transition"] == "enter"
+        assert event["holder"] == self.holder["id"], event
+        self.log.append(notifications.hunter_proximity_log_text(
+            transition, HUNTER_GROUP_NAMES, "Mia", radius_m=event["radius_m"], count=event["count"],
+            already=event["already"]))
+        alert = notifications.create_game_alert(
+            notifications.ALERT_TYPE_HUNTER_PROXIMITY_ENTER if enter else notifications.ALERT_TYPE_HUNTER_PROXIMITY_CLEAR,
+            notifications.ALERT_AUDIENCE_USER,
+            notifications.hunter_proximity_message(
+                transition, HUNTER_GROUP_NAMES, radius_m=event["radius_m"], count=event["count"],
+                already=event["already"]),
+            alert_id=event["alert_id"], occurred_at=event["occurred_at"], time_zone="UTC",
+            recipient_member_id=self.player_member, source_member_id=self.player_member)
+        delivered = self.delivery.publish(
+            self.client, {}, [alert], (), "Hunter proximity", warn=self.warnings.append, members=None,
+            binding=self.delivery.binding(self.delivery.key(self.client, {})), push=enter)
+        assert delivered and not self.warnings, self.warnings
+        self.published.append((transition, event["alert_id"], alert["message"]))
+
+    @staticmethod
+    def alert_number(joker_id, alert_id):
+        """The sequence of an alert ID ``hp-{joker}-{number}`` (time-anchored, never reused)."""
+        prefix = f"hp-{joker_id}-"
+        assert alert_id.startswith(prefix) and alert_id[len(prefix):].isdigit(), alert_id
+        return int(alert_id[len(prefix):])
+
+    def joker_state(self, joker_id):
+        return self.service.hunter_proximity.snapshot()["jokers"].get(str(joker_id))
+
+    def alerts(self, joker_id, credentials, outbox, sockets):
+        """A hunter moves inside and outside the radius: exactly one entry alert with a push, no repeated alert, the
+        hysteresis, one clear alert without a push, and no second entry alert inside the 30 s cooldown."""
+        baseline = outbox()
+        for socket in sockets.values():
+            drain(socket)
+        place(self.holder, north(0))
+        place(self.hunter, north(300))
+        assert self.drive() == [] and self.published == [], "a hunter 300 m away must not alert"
+        assert self.joker_state(joker_id)["started"] is True and self.joker_state(joker_id)["inside"] == []
+
+        # Inside the radius: one entry alert, archived for the holder and pushed once.
+        place(self.hunter, north(100))
+        assert 90 < self.distance() < 110, self.distance()
+        events = self.drive()
+        assert [item["transition"] for item in events] == ["enter"], events
+        entry = events[0]
+        assert (entry["count"], entry["already"], entry["radius_m"]) == (1, False, HUNTER_PROXIMITY_RADIUS), entry
+        enter_number = self.alert_number(joker_id, entry["alert_id"])
+        entered_at = time.monotonic()
+        assert outbox() == baseline + 1, "an entry alert sends one push"
+        push = sql(f"SELECT recipientmemberid, message FROM tc_game_push_outbox WHERE gamesessionid={self.session_id}"
+                   " AND subject='Hunter proximity' ORDER BY id DESC LIMIT 1").split("\t")
+        assert int(push[0]) == self.player_member and push[1] == self.published[-1][2], push
+        assert push[1].endswith("] 1 Tschugger within 150 m of you."), push
+        assert self.log[-1] == "Hunter proximity joker alert for Mia: 1 Tschugger within 150 m", self.log
+        wait_for_invalidation(sockets["player"], "game-notifications")
+        assert "game-notifications" not in invalidations(sockets["hunter"], 0.5), "an alert for the holder leaked"
+        archived = {item["id"]: item for item in page(self.session_id, credentials["player"], limit=100)["items"]}
+        record = archived[entry["alert_id"]]
+        assert (record["type"], record["audience"], record["recipientMemberId"]) \
+            == ("hunterProximityEnter", "user", self.player_member), record
+        assert record["message"] == push[1]
+        for key in ("hunter", "spectator"):
+            assert not any(item["id"].startswith("hp-")
+                           for item in page(self.session_id, credentials[key], limit=100)["items"]), key
+        # The same positions again, and a hunter at the edge (160 m, inside the 165 m hysteresis), change nothing.
+        assert self.drive() == []
+        place(self.hunter, north(160))
+        assert 150 < self.distance() < 165, self.distance()
+        assert self.drive() == [] and self.joker_state(joker_id)["inside"] == [self.hunter["id"]]
+        assert outbox() == baseline + 1
+
+        # Beyond the hysteresis the last hunter leaves: one clear alert, archived without a push.
+        place(self.hunter, north(300))
+        events = self.drive()
+        assert [item["transition"] for item in events] == ["clear"], events
+        assert events[0]["count"] == 0, events
+        assert self.alert_number(joker_id, events[0]["alert_id"]) > enter_number, "alert numbers only grow"
+        assert outbox() == baseline + 1, "the clear alert sends no push"
+        archived = {item["id"]: item for item in page(self.session_id, credentials["player"], limit=100)["items"]}
+        clear = archived[events[0]["alert_id"]]
+        assert clear["type"] == "hunterProximityClear" and clear["message"].endswith(
+            "] No Tschugger within 150 m any more."), clear
+        assert [item[0] for item in self.published] == ["enter", "clear"], self.published
+        assert len({item[1] for item in self.published}) == 2, "an alert ID is never reused"
+        assert self.log[-1] == "Hunter proximity joker alert for Mia: no Tschugger within 150 m any more", self.log
+        assert not self.warnings, self.warnings
+
+        # Back inside within 30 s of the entry alert: it waits (no second push); leaving again sends nothing.
+        place(self.hunter, north(100))
+        events = self.drive()
+        if time.monotonic() - entered_at < 28:
+            assert events == [] and self.joker_state(joker_id)["waiting"] is True, events
+            place(self.hunter, north(300))
+            events = self.drive()
+            if time.monotonic() - entered_at < 28:
+                assert events == [] and self.joker_state(joker_id)["waiting"] is False, events
+        if len(self.published) == 2:
+            assert outbox() == baseline + 1
+        place(self.hunter, north(300))
+        self.drive()
+
+    def during(self, joker_id):
+        """A short joker started by an operator is watched like any other."""
+        place(self.holder, north(0))
+        place(self.hunter, north(300))
+        assert self.drive() == [], "a hunter 300 m away must not alert"
+        assert str(joker_id) in self.service.hunter_proximity.snapshot()["jokers"]
+
+    def after_deadline(self, outbox):
+        """Once the joker ended at its deadline the Tool forgets it: a hunter coming close alerts nobody."""
+        before, published = outbox(), len(self.published)
+        place(self.hunter, north(100))
+        assert self.drive() == [] and len(self.published) == published
+        assert self.service.hunter_proximity.snapshot() == {"jokers": {}}
+        assert outbox() == before, "no push after the joker ended"
+        place(self.hunter, north(300))
+
+
 def main(tool_source=None):
     wait_for_server()
     admin_id = create_admin()
@@ -826,16 +1391,23 @@ def main(tool_source=None):
         GAME_SESSION_IDS.remove(session_id)
         assert sql(f"SELECT COUNT(*) FROM tc_game_notifications WHERE gamesessionid={session_id}") == "0"
         page(session_id, credentials["player"], expected=403)
+        audit_hunter_proximity(fixtures, tool_source)
         print("MySQL/HTTP notification audit passed: member and session authorization, fencing, private targeted "
               "invalidations, hunter-group visibility, real geofence events without native links, alerts in "
               "effects deliveries, timestamps, case-sensitive IDs, hunter/spectator speedhunt names, live "
               "recipients, tracker replacement, unbinding and a new member under another role, retired recipients, "
               "pagination, server restart, idempotency, history after account deletion, reset races and session "
-              "deletion.")
+              "deletion, and the hunter proximity joker (alert radius and durations, grant, request and approval, "
+              "status countdown for the holder and spectators but never hunters, alert contract, operator stop and "
+              "start beyond the allocation, a catch, a lost controller and the end at the deadline).")
         if tool_source:
             print("Tool monitoring audit passed: healthy position websocket, enter/exit polling for player, "
                   "supporter and two hunters, admin-only web subscriptions keyed by game session, no member "
                   "native events, original event IDs, and report/websocket deduplication.")
+            print("Tool hunter proximity audit passed: real positions of moved trackers through the Tool's "
+                  "monitoring and watcher, one entry alert with a push, no repeat, hysteresis at the edge, one "
+                  "clear alert without a push, no second entry alert within the cooldown, alerts published "
+                  "through the Tool's alert delivery, and nothing after the deadline.")
     finally:
         fixtures.remove()
         delete_game_sessions()

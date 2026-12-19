@@ -181,8 +181,8 @@ public abstract class GameExecutionTest extends GameTestBase {
         GameMember ben = bound(session, "supporter");
         GameMember hunter = bound(session, "hunter");
         jokers.change(session, new GameJokerService.Change(anna.id(), GameJokerRepository.HUNTER_POSITIONS, 1,
-                null), "Operator");
-        jokers.change(session, new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 2, null),
+                null, null), "Operator");
+        jokers.change(session, new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 2, null, null),
                 "Operator");
         long epoch = acquire(alice, A);
         start(session, epoch);
@@ -290,7 +290,7 @@ public abstract class GameExecutionTest extends GameTestBase {
         start(session, epoch);
         long upload = state.apply(session, List.of(manualLive(anna))).results().getFirst().id();
         jokers.change(session, new GameJokerService.Change(anna.id(), GameJokerRepository.HUNTER_POSITIONS, 1,
-                null), "Operator");
+                null, null), "Operator");
         GameRequest joker = requests.submit(anna, new GameRequestService.Submission(GameRequest.HUNTER_POSITIONS,
                 null, null, null));
         // Leftovers: the state says stopped, but an upload and a request survived (a write after an earlier stop).
@@ -367,7 +367,7 @@ public abstract class GameExecutionTest extends GameTestBase {
         long session = session();
         GameMember anna = bound(session, "player");
         jokers.change(session, new GameJokerService.Change(anna.id(), GameJokerRepository.HUNTER_POSITIONS, 5,
-                null), "Operator");
+                null, null), "Operator");
         long first = acquire(alice, A);
         start(session, first);
 

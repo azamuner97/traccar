@@ -30,6 +30,17 @@ public final class GameSettings {
     public static final String TIMETABLE_WAIT = "timetable_fresh_fix_wait_seconds";
     public static final int DEFAULT_TIMETABLE_WAIT = 30;
     public static final int MAX_TIMETABLE_WAIT = 60;
+    /** The default break duration in minutes: it fills a break joker grant that names no duration. */
+    public static final String BREAK_DURATION = "break_duration_minutes";
+    /** The default hunter proximity joker duration in minutes: it fills a grant that names no duration. */
+    public static final String HUNTER_PROXIMITY_DURATION = "hunter_proximity_duration_minutes";
+    /** The hunter proximity joker's alert radius in metres. */
+    public static final String HUNTER_PROXIMITY_RADIUS = "hunter_proximity_radius_m";
+    /** Default joker durations: blank, or more than 0 and at most this many minutes (24 h). */
+    public static final int MAX_JOKER_MINUTES = 1440;
+    /** The alert radius: blank, or a whole number of metres in this range. */
+    public static final int MIN_HUNTER_PROXIMITY_RADIUS = 5;
+    public static final int MAX_HUNTER_PROXIMITY_RADIUS = 5000;
 
     private static final ObjectMapper READER = new ObjectMapper();
 
@@ -40,8 +51,15 @@ public final class GameSettings {
     }
 
     /**
-     * Checks the settings the server reads with a range ({@link #TIMETABLE_FRESHNESS}, {@link #TIMETABLE_WAIT}):
-     * absent or null, or a whole number of seconds in range. Other keys are the Tool's.
+     * Checks the settings the server reads with a range; absent, null and blank ({@code ""}) are always accepted.
+     * Other keys are the Tool's.
+     * <ul>
+     * <li>{@link #TIMETABLE_FRESHNESS}, {@link #TIMETABLE_WAIT}: a whole number of seconds in range;</li>
+     * <li>{@link #BREAK_DURATION}, {@link #HUNTER_PROXIMITY_DURATION}: a number of minutes above 0 and at most
+     * {@value #MAX_JOKER_MINUTES}, fractions allowed;</li>
+     * <li>{@link #HUNTER_PROXIMITY_RADIUS}: a whole number of metres from {@value #MIN_HUNTER_PROXIMITY_RADIUS} to
+     * {@value #MAX_HUNTER_PROXIMITY_RADIUS}.</li>
+     * </ul>
      */
     public static void validate(JsonNode settings) {
         JsonNode game = settings == null ? null : settings.path("game_settings");
@@ -50,6 +68,46 @@ public final class GameSettings {
         }
         seconds(game.path(TIMETABLE_FRESHNESS), 0, MAX_TIMETABLE_FRESHNESS, "timetable freshness window");
         seconds(game.path(TIMETABLE_WAIT), 0, MAX_TIMETABLE_WAIT, "timetable fresh-fix wait");
+        minutes(game.path(BREAK_DURATION), "default break duration");
+        minutes(game.path(HUNTER_PROXIMITY_DURATION), "default hunter proximity joker duration");
+        JsonNode radius = game.path(HUNTER_PROXIMITY_RADIUS);
+        if (!blank(radius) && radius(radius) == null) {
+            throw GameErrors.invalid("The alert radius must be a whole number of metres from "
+                    + MIN_HUNTER_PROXIMITY_RADIUS + " to " + MAX_HUNTER_PROXIMITY_RADIUS);
+        }
+    }
+
+    private static boolean blank(JsonNode value) {
+        return value.isMissingNode() || value.isNull() || value.isTextual() && value.asText().isBlank();
+    }
+
+    private static void minutes(JsonNode value, String label) {
+        if (!blank(value) && minutes(value) == null) {
+            throw GameErrors.invalid("The " + label + " must be a number of minutes above 0 and at most "
+                    + MAX_JOKER_MINUTES);
+        }
+    }
+
+    /** A joker duration in minutes when the value is one: a number above 0, at most {@value #MAX_JOKER_MINUTES}. */
+    private static Double minutes(JsonNode value) {
+        if (!value.isNumber() || !Double.isFinite(value.asDouble()) || value.asDouble() <= 0
+                || value.asDouble() > MAX_JOKER_MINUTES) {
+            return null;
+        }
+        return value.asDouble();
+    }
+
+    /** An alert radius in metres when the value is one: a whole number in range. */
+    private static Integer radius(JsonNode value) {
+        if (!value.isNumber()) {
+            return null;
+        }
+        double metres = value.asDouble();
+        if (metres != Math.rint(metres) || metres < MIN_HUNTER_PROXIMITY_RADIUS
+                || metres > MAX_HUNTER_PROXIMITY_RADIUS) {
+            return null;
+        }
+        return (int) metres;
     }
 
     private static void seconds(JsonNode value, int min, int max, String label) {
@@ -82,26 +140,51 @@ public final class GameSettings {
     public static GameSettings read(GameTransaction transaction, long sessionId) throws SQLException {
         String settings = transaction.first("SELECT settings FROM tc_game_session_settings WHERE gamesessionid = ?",
                 rows -> rows.getString(1), sessionId).orElse(null);
-        JsonNode game;
+        JsonNode document;
         try {
-            game = settings == null ? null : READER.readTree(settings).path("game_settings");
+            document = settings == null ? null : READER.readTree(settings);
         } catch (Exception error) {
-            game = null;
+            document = null;
         }
+        return of(document);
+    }
+
+    /** The settings of a settings document; a missing or malformed one behaves like an empty document. */
+    public static GameSettings of(JsonNode settings) {
+        JsonNode game = settings == null ? null : settings.path("game_settings");
         return new GameSettings(game == null || !game.isObject() ? JsonNodeFactory.instance.objectNode() : game);
     }
 
-    /** The break duration in minutes ({@code break_duration_minutes}), or null when breaks are not set up. */
+    /**
+     * The default break duration in minutes ({@code break_duration_minutes}), or null when unset. It fills a break
+     * joker grant that names no duration; a break lasts its joker's own duration.
+     */
     public Double breakMinutes() {
-        JsonNode minutes = game.path("break_duration_minutes");
-        if (!minutes.isNumber() || !Double.isFinite(minutes.asDouble()) || minutes.asDouble() <= 0) {
-            return null;
-        }
-        return minutes.asDouble();
+        return minutes(game.path(BREAK_DURATION));
     }
 
-    /** A break lasts whole seconds, at least one (the Tool's {@code break_length}). */
-    public static long breakSeconds(double minutes) {
+    /** The default hunter proximity joker duration in minutes ({@code hunter_proximity_duration_minutes}). */
+    public Double hunterProximityMinutes() {
+        return minutes(game.path(HUNTER_PROXIMITY_DURATION));
+    }
+
+    /** The hunter proximity joker's alert radius in metres ({@code hunter_proximity_radius_m}), or null. */
+    public Integer hunterProximityRadiusMeters() {
+        return radius(game.path(HUNTER_PROXIMITY_RADIUS));
+    }
+
+    /**
+     * The default duration in seconds of a timed joker type ({@link GameJokerRepository#TIMED_TYPES}), or null
+     * when its setting is unset (and for other types).
+     */
+    public Integer defaultJokerSeconds(String type) {
+        Double minutes = GameJokerRepository.BREAK.equals(type) ? breakMinutes()
+                : GameJokerRepository.HUNTER_PROXIMITY.equals(type) ? hunterProximityMinutes() : null;
+        return minutes == null ? null : (int) jokerSeconds(minutes);
+    }
+
+    /** A joker duration in whole seconds, at least one, rounded up (the Tool's {@code break_length}). */
+    public static long jokerSeconds(double minutes) {
         return Math.max(1, (long) Math.ceil(Math.round(minutes * 60 * 1e6) / 1e6));
     }
 

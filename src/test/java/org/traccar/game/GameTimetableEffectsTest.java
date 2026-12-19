@@ -105,9 +105,14 @@ public class GameTimetableEffectsTest {
 
     // Break windows -----------------------------------------------------------------------------------------
 
-    private static GameState.Break pause(String state, Instant plannedStart, Instant startedAt, Instant deadline) {
+    private static GameState.Break pause(String state, Instant plannedStart, Instant startedAt, Instant deadline,
+                                         int seconds) {
         return new GameState.Break(7, 3, state, plannedStart, startedAt, deadline, null, GameState.BY_OPERATOR, null,
-                11L);
+                11L, seconds);
+    }
+
+    private static GameState.Break pause(String state, Instant plannedStart, Instant startedAt, Instant deadline) {
+        return pause(state, plannedStart, startedAt, deadline, 600);
     }
 
     @Test
@@ -115,32 +120,31 @@ public class GameTimetableEffectsTest {
         // Active: from its start to its deadline; none once the deadline passed.
         assertEquals(new GameBreakRunner.Window(NOW.minusSeconds(60), NOW.plusSeconds(540), false),
                 GameBreakRunner.window(pause(GameState.ACTIVE, null, NOW.minusSeconds(60), NOW.plusSeconds(540)),
-                        10.0, NOW, false));
+                        NOW, false));
         assertNull(GameBreakRunner.window(pause(GameState.ACTIVE, null, NOW.minusSeconds(900),
-                NOW.minusSeconds(300)), 10.0, NOW, false));
-        // Planned: from its planned start for the break length.
-        var planned = pause(GameState.PLANNED, NOW.plusSeconds(600), null, null);
-        var window = GameBreakRunner.window(planned, 20.0, NOW, false);
+                NOW.minusSeconds(300)), NOW, false));
+        // Planned: from its planned start for its own length.
+        var planned = pause(GameState.PLANNED, NOW.plusSeconds(600), null, null, 1200);
+        var window = GameBreakRunner.window(planned, NOW, false);
         assertEquals(new GameBreakRunner.Window(NOW.plusSeconds(600), NOW.plusSeconds(1800), false), window);
         assertTrue(window.contains(NOW.plusSeconds(600)));
         assertTrue(window.contains(NOW.plusSeconds(1799)));
         assertFalse(window.contains(NOW.plusSeconds(1800)));
         assertFalse(window.contains(NOW.plusSeconds(599)));
-        // A break with no length can't start: no window.
-        assertNull(GameBreakRunner.window(planned, null, NOW, false));
-        assertNull(GameBreakRunner.window(pause(GameState.WAITING, NOW.minusSeconds(60), null, null), null, NOW,
-                true));
+        // Two planned breaks of different lengths each keep their own (no session-wide length).
+        assertEquals(new GameBreakRunner.Window(NOW.plusSeconds(600), NOW.plusSeconds(900), false),
+                GameBreakRunner.window(pause(GameState.PLANNED, NOW.plusSeconds(600), null, null, 300), NOW, false));
         // Waiting (start passed on time): starts as soon as it can, for its full length, estimated.
         assertEquals(new GameBreakRunner.Window(NOW, NOW.plusSeconds(600), true), GameBreakRunner.window(
-                pause(GameState.WAITING, NOW.minusSeconds(300), null, null), 10.0, NOW, true));
+                pause(GameState.WAITING, NOW.minusSeconds(300), null, null), NOW, true));
         // Start passed while the game was stopped: from now to its planned end; missed once that passed.
         assertEquals(new GameBreakRunner.Window(NOW, NOW.plusSeconds(300), false), GameBreakRunner.window(
-                pause(GameState.PLANNED, NOW.minusSeconds(300), null, null), 10.0, NOW, false));
-        assertNull(GameBreakRunner.window(pause(GameState.PLANNED, NOW.minusSeconds(600), null, null), 10.0, NOW,
+                pause(GameState.PLANNED, NOW.minusSeconds(300), null, null), NOW, false));
+        assertNull(GameBreakRunner.window(pause(GameState.PLANNED, NOW.minusSeconds(600), null, null), NOW,
                 false));
         // Finished breaks protect nobody.
         assertNull(GameBreakRunner.window(pause(GameState.ENDED, null, NOW.minusSeconds(60), NOW.plusSeconds(60)),
-                10.0, NOW, false));
+                NOW, false));
     }
 
     // The same rules as the engine --------------------------------------------------------------------------

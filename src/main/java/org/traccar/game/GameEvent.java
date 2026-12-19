@@ -24,8 +24,9 @@ public record GameEvent(long id, long gameSessionId, String category, String occ
     public static final String LIVE = "live";
     public static final String RELAY = "relay";
     public static final String BREAK = "break";
+    public static final String HUNTER_PROXIMITY = "hunterProximity";
 
-    public static final Set<String> CATEGORIES = Set.of(GAME, TIMETABLE, LIVE, RELAY, BREAK);
+    public static final Set<String> CATEGORIES = Set.of(GAME, TIMETABLE, LIVE, RELAY, BREAK, HUNTER_PROXIMITY);
 
     /** The largest serialized {@code data}, in UTF-8 bytes. */
     public static final int MAX_DATA = 4096;

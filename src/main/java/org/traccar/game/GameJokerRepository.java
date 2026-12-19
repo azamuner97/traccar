@@ -9,8 +9,10 @@ package org.traccar.game;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.TreeSet;
 
 /**
  * Joker accounting of data model 2: member inventories (tc_game_jokers), the hunters' pool (tc_game_joker_pools),
@@ -27,17 +29,28 @@ import java.util.Optional;
  * <p>Ledger kinds: {@code grant} and {@code revoke} change the granted quantity, {@code use} and {@code overuse}
  * the used quantity, and {@code reserve}, {@code arm} and {@code release} follow reservations. The balance of every
  * inventory equals the sum of its ledger entries.
+ *
+ * <p>Timed jokers ({@link #TIMED_TYPES}) have a duration, fixed when they are granted: their inventories, reservations
+ * and ledger entries are kept per type and duration (whole seconds, 1 to {@value #MAX_DURATION_SECONDS}). Other
+ * types and the pool store duration 0 ({@link #UNTIMED}).
  */
 public final class GameJokerRepository {
 
     public static final String HUNTER_POSITIONS = "hunterPositions";
     public static final String FAKE_PING = "fakePing";
     public static final String BREAK = "break";
+    public static final String HUNTER_PROXIMITY = "hunterProximity";
     /** A speedhunt joker of the hunters' shared pool. */
     public static final String SPEEDHUNT = "speedhunt";
     /** Types members hold, and types the hunters' pool holds. */
-    public static final List<String> MEMBER_TYPES = List.of(HUNTER_POSITIONS, FAKE_PING, BREAK);
+    public static final List<String> MEMBER_TYPES = List.of(HUNTER_POSITIONS, FAKE_PING, BREAK, HUNTER_PROXIMITY);
     public static final List<String> POOL_TYPES = List.of(SPEEDHUNT);
+    /** Types whose jokers have a duration. */
+    public static final List<String> TIMED_TYPES = List.of(BREAK, HUNTER_PROXIMITY);
+    /** The stored duration of untimed jokers. */
+    public static final int UNTIMED = 0;
+    /** The longest joker duration in seconds (24 h). */
+    public static final int MAX_DURATION_SECONDS = 86400;
 
     public static final String RESERVED = "reserved";
     public static final String CONSUMED = "consumed";
@@ -51,10 +64,10 @@ public final class GameJokerRepository {
     public static final String OVERUSE = "overuse";
     public static final String RELEASE = "release";
 
-    /** One reservation; {@code memberId} is null for pool jokers. */
-    public record Reservation(long id, long gameSessionId, Long memberId, String type, Long requestId,
-                              String requestStatus, String status, boolean overAllocated, Instant createdAt,
-                              Instant updatedAt) {
+    /** One reservation; {@code memberId} is null for pool jokers, {@code durationSeconds} 0 for untimed types. */
+    public record Reservation(long id, long gameSessionId, Long memberId, String type, int durationSeconds,
+                              Long requestId, String requestStatus, String status, boolean overAllocated,
+                              Instant createdAt, Instant updatedAt) {
 
         public boolean reserved() {
             return RESERVED.equals(status);
@@ -84,7 +97,8 @@ public final class GameJokerRepository {
         }
     }
 
-    private static final String RESERVATIONS = "SELECT r.id, r.gamesessionid, r.memberid, r.type, r.requestid,"
+    private static final String RESERVATIONS = "SELECT r.id, r.gamesessionid, r.memberid, r.type,"
+            + " r.durationseconds, r.requestid,"
             + " q.status AS requeststatus, r.status, r.overallocated, r.createdat, r.updatedat"
             + " FROM tc_game_joker_reservations r"
             + " LEFT JOIN tc_game_requests q ON q.gamesessionid = r.gamesessionid AND q.id = r.requestid";
@@ -99,9 +113,13 @@ public final class GameJokerRepository {
         return POOL_TYPES.contains(type);
     }
 
+    public static boolean timed(String type) {
+        return TIMED_TYPES.contains(type);
+    }
+
     private static Reservation reservation(ResultSet rows) throws SQLException {
         return new Reservation(rows.getLong("id"), rows.getLong("gamesessionid"),
-                GameTransaction.longOrNull(rows, "memberid"), rows.getString("type"),
+                GameTransaction.longOrNull(rows, "memberid"), rows.getString("type"), rows.getInt("durationseconds"),
                 GameTransaction.longOrNull(rows, "requestid"), rows.getString("requeststatus"),
                 rows.getString("status"), rows.getBoolean("overallocated"), GameTime.get(rows, "createdat"),
                 GameTime.get(rows, "updatedat"));
@@ -117,40 +135,72 @@ public final class GameJokerRepository {
                 GameTransaction.longOrNull(rows, "unboundmemberid"));
     }
 
-    // Balances ----------------------------------------------------------------------------------------------
+    // Balances ---------------------------------------------------------------------------------------------
 
-    /** Granted and used quantities of one holder and type ({@code memberId} null for the pool). */
-    public static int[] balance(GameTransaction transaction, long sessionId, Long memberId, String type)
-            throws SQLException {
+    /**
+     * Granted and used quantities of one holder, type and duration ({@code memberId} null for the pool, whose
+     * duration is always {@link #UNTIMED}).
+     */
+    public static int[] balance(GameTransaction transaction, long sessionId, Long memberId, String type,
+                                int durationSeconds) throws SQLException {
         Optional<int[]> row = memberId == null
                 ? transaction.first("SELECT granted, used FROM tc_game_joker_pools WHERE gamesessionid = ?"
                         + " AND type = ?", rows -> new int[] {rows.getInt(1), rows.getInt(2)}, sessionId, type)
                 : transaction.first("SELECT granted, used FROM tc_game_jokers WHERE gamesessionid = ?"
-                        + " AND memberid = ? AND type = ?", rows -> new int[] {rows.getInt(1), rows.getInt(2)},
-                        sessionId, memberId, type);
+                        + " AND memberid = ? AND type = ? AND durationseconds = ?",
+                        rows -> new int[] {rows.getInt(1), rows.getInt(2)}, sessionId, memberId, type,
+                        durationSeconds);
         return row.orElse(new int[] {0, 0});
     }
 
-    public static int reservedCount(GameTransaction transaction, long sessionId, Long memberId, String type)
-            throws SQLException {
+    public static int reservedCount(GameTransaction transaction, long sessionId, Long memberId, String type,
+                                    int durationSeconds) throws SQLException {
         return memberId == null
                 ? transaction.first("SELECT COUNT(*) FROM tc_game_joker_reservations WHERE gamesessionid = ?"
                         + " AND memberid IS NULL AND type = ? AND status = ?", rows -> rows.getInt(1),
                         sessionId, type, RESERVED).orElse(0)
                 : transaction.first("SELECT COUNT(*) FROM tc_game_joker_reservations WHERE gamesessionid = ?"
-                        + " AND memberid = ? AND type = ? AND status = ?", rows -> rows.getInt(1),
-                        sessionId, memberId, type, RESERVED).orElse(0);
+                        + " AND memberid = ? AND type = ? AND durationseconds = ? AND status = ?",
+                        rows -> rows.getInt(1), sessionId, memberId, type, durationSeconds, RESERVED).orElse(0);
     }
 
     /** Granted minus used and reserved, never below zero. */
-    public static int available(GameTransaction transaction, long sessionId, Long memberId, String type)
-            throws SQLException {
-        int[] balance = balance(transaction, sessionId, memberId, type);
-        return Math.max(0, balance[0] - balance[1] - reservedCount(transaction, sessionId, memberId, type));
+    public static int available(GameTransaction transaction, long sessionId, Long memberId, String type,
+                                int durationSeconds) throws SQLException {
+        int[] balance = balance(transaction, sessionId, memberId, type, durationSeconds);
+        return Math.max(0, balance[0] - balance[1]
+                - reservedCount(transaction, sessionId, memberId, type, durationSeconds));
     }
 
-    public static void store(GameTransaction transaction, long sessionId, Long memberId, String type, int granted,
-                             int used) throws SQLException {
+    /**
+     * The durations a member's inventory of a timed type has, ascending: those with a grant or a use, and those of
+     * reserved jokers (a reservation beyond the allocation may have no inventory row yet).
+     */
+    public static List<Integer> durations(GameTransaction transaction, long sessionId, long memberId, String type)
+            throws SQLException {
+        TreeSet<Integer> result = new TreeSet<>(transaction.list("SELECT durationseconds"
+                + " FROM tc_game_jokers WHERE gamesessionid = ? AND memberid = ? AND type = ?"
+                + " AND (granted > 0 OR used > 0)", rows -> rows.getInt(1), sessionId, memberId, type));
+        result.addAll(transaction.list("SELECT durationseconds FROM tc_game_joker_reservations"
+                + " WHERE gamesessionid = ? AND memberid = ? AND type = ? AND status = ?", rows -> rows.getInt(1),
+                sessionId, memberId, type, RESERVED));
+        return List.copyOf(result);
+    }
+
+    /** The durations of a member's timed type with at least one available joker, ascending. */
+    public static List<Integer> availableDurations(GameTransaction transaction, long sessionId, long memberId,
+                                                   String type) throws SQLException {
+        List<Integer> result = new ArrayList<>();
+        for (int duration : durations(transaction, sessionId, memberId, type)) {
+            if (available(transaction, sessionId, memberId, type, duration) > 0) {
+                result.add(duration);
+            }
+        }
+        return result;
+    }
+
+    public static void store(GameTransaction transaction, long sessionId, Long memberId, String type,
+                             int durationSeconds, int granted, int used) throws SQLException {
         Instant now = transaction.now();
         if (memberId == null) {
             if (transaction.update("UPDATE tc_game_joker_pools SET granted = ?, used = ?, updatedat = ?"
@@ -159,20 +209,21 @@ public final class GameJokerRepository {
                         + " VALUES (?, ?, ?, ?, ?)", sessionId, type, granted, used, now);
             }
         } else if (transaction.update("UPDATE tc_game_jokers SET granted = ?, used = ?, updatedat = ?"
-                + " WHERE gamesessionid = ? AND memberid = ? AND type = ?",
-                granted, used, now, sessionId, memberId, type) == 0) {
-            transaction.update("INSERT INTO tc_game_jokers (gamesessionid, memberid, type, granted, used, updatedat)"
-                    + " VALUES (?, ?, ?, ?, ?, ?)", sessionId, memberId, type, granted, used, now);
+                + " WHERE gamesessionid = ? AND memberid = ? AND type = ? AND durationseconds = ?",
+                granted, used, now, sessionId, memberId, type, durationSeconds) == 0) {
+            transaction.update("INSERT INTO tc_game_jokers (gamesessionid, memberid, type, durationseconds, granted,"
+                    + " used, updatedat) VALUES (?, ?, ?, ?, ?, ?, ?)", sessionId, memberId, type, durationSeconds,
+                    granted, used, now);
         }
     }
 
-    public static void ledger(GameTransaction transaction, long sessionId, Long memberId, String type, String kind,
-                              int quantity, Long requestId, Long reservationId, String actor, String detail)
-            throws SQLException {
-        transaction.update("INSERT INTO tc_game_joker_ledger (gamesessionid, memberid, type, kind, quantity,"
-                + " requestid, reservationid, actor, detail, occurredat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                sessionId, memberId, type, kind, quantity, requestId, reservationId, clip(actor, 128),
-                clip(detail, 512), transaction.now());
+    public static void ledger(GameTransaction transaction, long sessionId, Long memberId, String type,
+                              int durationSeconds, String kind, int quantity, Long requestId, Long reservationId,
+                              String actor, String detail) throws SQLException {
+        transaction.update("INSERT INTO tc_game_joker_ledger (gamesessionid, memberid, type, durationseconds, kind,"
+                + " quantity, requestid, reservationid, actor, detail, occurredat)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sessionId, memberId, type, durationSeconds, kind,
+                quantity, requestId, reservationId, clip(actor, 128), clip(detail, 512), transaction.now());
     }
 
     static String clip(String value, int length) {
@@ -213,34 +264,37 @@ public final class GameJokerRepository {
     }
 
     private static long insertReservation(GameTransaction transaction, long sessionId, Long memberId, String type,
-                                          Long requestId, String status, boolean overAllocated) throws SQLException {
-        return transaction.insert("INSERT INTO tc_game_joker_reservations (gamesessionid, memberid, type, requestid,"
-                + " status, overallocated, createdat, updatedat) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                sessionId, memberId, type, requestId, status, overAllocated, transaction.now(), transaction.now());
+                                          int durationSeconds, Long requestId, String status, boolean overAllocated)
+            throws SQLException {
+        return transaction.insert("INSERT INTO tc_game_joker_reservations (gamesessionid, memberid, type,"
+                + " durationseconds, requestid, status, overallocated, createdat, updatedat)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", sessionId, memberId, type, durationSeconds, requestId, status,
+                overAllocated, transaction.now(), transaction.now());
     }
 
     /**
-     * Reserves one use, for a request or an armed plan without request. Without an available joker it needs
-     * {@code overAllocate}; the use then counts beyond the allocation once it is consumed.
+     * Reserves one use of a type and duration, for a request or an armed plan without request. Without an available
+     * joker it needs {@code overAllocate}; the use then counts beyond the allocation once it is consumed.
      */
     public static long reserve(GameTransaction transaction, long sessionId, Long memberId, String type,
-                               Long requestId, boolean overAllocate, String actor, String detail)
+                               int durationSeconds, Long requestId, boolean overAllocate, String actor, String detail)
             throws SQLException {
-        boolean over = available(transaction, sessionId, memberId, type) <= 0;
+        boolean over = available(transaction, sessionId, memberId, type, durationSeconds) <= 0;
         if (over && !overAllocate) {
             throw GameErrors.conflict(SPEEDHUNT.equals(type)
                     ? "No speedhunt joker is left; ask the operator for more"
                     : "No joker of this type is available");
         }
-        long id = insertReservation(transaction, sessionId, memberId, type, requestId, RESERVED, over);
-        ledger(transaction, sessionId, memberId, type, RESERVE, 1, requestId, id, actor, detail);
+        long id = insertReservation(transaction, sessionId, memberId, type, durationSeconds, requestId, RESERVED,
+                over);
+        ledger(transaction, sessionId, memberId, type, durationSeconds, RESERVE, 1, requestId, id, actor, detail);
         return id;
     }
 
     /** Records that a reservation stays reserved after its request succeeded: an armed fake or plan. */
     public static void arm(GameTransaction transaction, Reservation reservation, String actor) throws SQLException {
-        ledger(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type(), ARM, 1,
-                reservation.requestId(), reservation.id(), actor, null);
+        ledger(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type(),
+                reservation.durationSeconds(), ARM, 1, reservation.requestId(), reservation.id(), actor, null);
     }
 
     private static void finish(GameTransaction transaction, Reservation reservation, String status)
@@ -257,31 +311,33 @@ public final class GameJokerRepository {
     public static void consume(GameTransaction transaction, Reservation reservation, String actor, String detail)
             throws SQLException {
         finish(transaction, reservation, CONSUMED);
-        int[] balance = balance(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type());
-        store(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type(), balance[0],
-                balance[1] + 1);
+        int[] balance = balance(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type(),
+                reservation.durationSeconds());
+        store(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type(),
+                reservation.durationSeconds(), balance[0], balance[1] + 1);
         ledger(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type(),
-                reservation.overAllocated() ? OVERUSE : USE, 1, reservation.requestId(), reservation.id(), actor,
-                detail);
+                reservation.durationSeconds(), reservation.overAllocated() ? OVERUSE : USE, 1,
+                reservation.requestId(), reservation.id(), actor, detail);
     }
 
     /** Returns a reserved joker. */
     public static void release(GameTransaction transaction, Reservation reservation, String actor, String detail)
             throws SQLException {
         finish(transaction, reservation, RELEASED);
-        ledger(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type(), RELEASE, 1,
-                reservation.requestId(), reservation.id(), actor, detail);
+        ledger(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type(),
+                reservation.durationSeconds(), RELEASE, 1, reservation.requestId(), reservation.id(), actor, detail);
     }
 
     /**
-     * Uses one joker directly, for an operator action. Reserved uses are never taken; without an available joker
-     * the use needs {@code overAllocate} and is recorded beyond the allocation.
+     * Uses one joker of a type and duration directly, for an operator action. Reserved uses are never taken; without
+     * an available joker the use needs {@code overAllocate} and is recorded beyond the allocation.
      *
      * @return the consumed reservation that records the use
      */
     public static Reservation useDirect(GameTransaction transaction, long sessionId, Long memberId, String type,
-                                        boolean overAllocate, String actor, String detail) throws SQLException {
-        boolean over = available(transaction, sessionId, memberId, type) <= 0;
+                                        int durationSeconds, boolean overAllocate, String actor, String detail)
+            throws SQLException {
+        boolean over = available(transaction, sessionId, memberId, type, durationSeconds) <= 0;
         if (over && !overAllocate) {
             throw GameErrors.conflict(SPEEDHUNT.equals(type)
                     ? "No speedhunt joker is left in the pool of the "
@@ -289,10 +345,11 @@ public final class GameJokerRepository {
                             + "; confirm a use beyond the allocation"
                     : "No joker of this type is available; confirm a use beyond the allocation");
         }
-        long id = insertReservation(transaction, sessionId, memberId, type, null, CONSUMED, over);
-        int[] balance = balance(transaction, sessionId, memberId, type);
-        store(transaction, sessionId, memberId, type, balance[0], balance[1] + 1);
-        ledger(transaction, sessionId, memberId, type, over ? OVERUSE : USE, 1, null, id, actor, detail);
+        long id = insertReservation(transaction, sessionId, memberId, type, durationSeconds, null, CONSUMED, over);
+        int[] balance = balance(transaction, sessionId, memberId, type, durationSeconds);
+        store(transaction, sessionId, memberId, type, durationSeconds, balance[0], balance[1] + 1);
+        ledger(transaction, sessionId, memberId, type, durationSeconds, over ? OVERUSE : USE, 1, null, id, actor,
+                detail);
         return reservation(transaction, sessionId, id).orElseThrow();
     }
 

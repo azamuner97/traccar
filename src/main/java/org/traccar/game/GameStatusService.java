@@ -241,6 +241,9 @@ public class GameStatusService {
         private final Map<Long, GameState.Break> breaks = new HashMap<>();
         private final GameState.Run lastRun;
         private final ProximityRows proximity;
+        /** Hunter proximity jokers that are on now, by member. */
+        private final Map<Long, GameState.HunterProximity> hunterProximity = new HashMap<>();
+        private final boolean controlled;
 
         View(GameTransaction transaction, long session) throws SQLException {
             this.transaction = transaction;
@@ -278,6 +281,43 @@ public class GameStatusService {
             }
             this.lastRun = GameStateRepository.lastRun(transaction, session).orElse(null);
             this.proximity = ProximityRows.read(transaction, session, now);
+            for (GameState.HunterProximity row : GameHunterProximityRepository.active(transaction, session)) {
+                if (row.on(now)) {
+                    hunterProximity.put(row.memberId(), row);
+                }
+            }
+            this.controlled = !hunterProximity.isEmpty() && GameControllerService.controlled(transaction);
+        }
+
+        /**
+         * Why the Tool does not watch the distances of a member's hunter proximity joker now, or null while it does:
+         * {@code gameStopped}, {@code noController} (no unexpired lease) or {@code ownGps} (the member's monitoring
+         * row reports stale or missing GPS), checked in that order.
+         */
+        private String hunterProximityPaused(long memberId) {
+            if (!active) {
+                return "gameStopped";
+            }
+            if (!controlled) {
+                return "noController";
+            }
+            GameProximityRepository.Member member = proximity.members().get(memberId);
+            if (member != null && member.location() != null
+                    && GameProximityService.LOCATIONS.contains(member.location())) {
+                return "ownGps";
+            }
+            return null;
+        }
+
+        /** The member's own hunter proximity joker; {@code {"active": false}} when none is on. */
+        private GameStatus.HunterProximity hunterProximity(long memberId) {
+            GameState.HunterProximity row = hunterProximity.get(memberId);
+            if (row == null) {
+                return GameStatus.HunterProximity.NONE;
+            }
+            String paused = hunterProximityPaused(memberId);
+            return new GameStatus.HunterProximity(true, GameTime.text(row.startedAt()), GameTime.text(row.deadline()),
+                    settings.hunterProximityRadiusMeters(), paused == null, paused);
         }
 
         private List<GameStatus.PingTime> pingTimes(GameState.Run run) {
@@ -423,8 +463,18 @@ public class GameStatusService {
             List<GameStatus.ProximityPair> episodes = new ArrayList<>(pairs.values());
             episodes.sort(Comparator.comparing((GameStatus.ProximityPair pair) -> pair.memberIds().get(0))
                     .thenComparing(pair -> pair.memberIds().get(1)));
+            List<GameStatus.MemberHunterProximity> jokers = new ArrayList<>();
+            for (GameMember member : participants) {
+                GameState.HunterProximity row = hunterProximity.get(member.id());
+                if (row != null) {
+                    jokers.add(new GameStatus.MemberHunterProximity(member.id(), GameTime.text(row.startedAt()),
+                            GameTime.text(row.deadline()), settings.hunterProximityRadiusMeters(),
+                            hunterProximityPaused(member.id()) == null));
+                }
+            }
+            jokers.sort(Comparator.comparingLong(GameStatus.MemberHunterProximity::memberId));
             return new GameStatus.SpectatorView(progress(true), participants(null, true), limits(), shares,
-                    monitoring, episodes);
+                    monitoring, episodes, jokers);
         }
 
         /** The member's own manual and geofence live pings that reach anyone now. */
@@ -497,7 +547,8 @@ public class GameStatusService {
             return new GameStatus.PlayerView(progress(true), pause(member.id()), running, roster,
                     fakes(member.id()), plannedBreaks(member.id()), live(member.id()), hunterPositions(member.id()),
                     receiving(member, names), proximity.episodes(member.id(), names),
-                    proximity.exposed().contains(member.id()), proximity.monitoring(member.id()));
+                    proximity.exposed().contains(member.id()), proximity.monitoring(member.id()),
+                    hunterProximity(member.id()));
         }
 
         /** The owner's armed fakes; a fake on a running speedhunt names the run token the owner chose. */
@@ -528,7 +579,8 @@ public class GameStatusService {
             for (GameState.Break pause : GameStateRepository.currentBreaks(transaction, session, memberId)) {
                 if (pause.pending()) {
                     result.add(new GameStatus.PlannedBreak(pause.id(), pause.reservationId(),
-                            GameTime.text(pause.plannedStart()), pause.state(), pause.plannedBy()));
+                            GameTime.text(pause.plannedStart()), pause.durationSeconds(), pause.state(),
+                            pause.plannedBy()));
                 }
             }
             return result;

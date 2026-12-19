@@ -37,7 +37,7 @@ public abstract class GameStateTest extends GameTestBase {
 
     /** An operator plans a member's break ({@code POST .../jokers/breaks}); answers the break's ID. */
     private long planBreak(long session, GameMember member, Instant start, boolean overAllocate) throws Exception {
-        return jokers.planBreak(session, member.id(), start == null ? null : start.toString(), overAllocate,
+        return jokers.planBreak(session, member.id(), start == null ? null : start.toString(), null, overAllocate,
                 "Operator").plannedBreak().breakId();
     }
 
@@ -127,7 +127,8 @@ public abstract class GameStateTest extends GameTestBase {
         startGame(session);
         GameMember anna = bound(session, "player");
         GameMember ben = bound(session, "supporter");
-        jokers.change(session, new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null), "Operator");
+        jokers.change(session, new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
+                "Operator");
 
         assertStatus(409, () -> apply(session, ping(anna, 2)));
         var failed = apply(session, new GameOperation.PingFailed(anna.id(), "No position"));
@@ -245,7 +246,7 @@ public abstract class GameStateTest extends GameTestBase {
         startGame(session);
         GameMember anna = bound(session, "player");
         GameMember ben = bound(session, "player");
-        jokers.change(session, new GameJokerService.Change(anna.id(), GameJokerRepository.BREAK, 2, null),
+        jokers.change(session, new GameJokerService.Change(anna.id(), GameJokerRepository.BREAK, 2, null, null),
                 "Operator");
         long revision = memberRevision(anna.id());
         Instant later = clock.instant().plusSeconds(3600);
@@ -301,7 +302,7 @@ public abstract class GameStateTest extends GameTestBase {
         assertEquals(1, inventory.used());
         assertEquals(1, inventory.available());
         assertEquals(List.of(), reconcile(session));
-        assertStatus(400, () -> apply(session, new GameOperation.BreakStarted(null, null)));
+        assertStatus(400, () -> apply(session, new GameOperation.BreakStarted(null)));
         // Plans go through the joker endpoint; planned starts, waits, deadline ends and misses are the server's own:
         // the effects API knows none of them.
         for (String type : List.of("breakPlanned", "breakWaiting", "breakEnded", "breakMissed")) {

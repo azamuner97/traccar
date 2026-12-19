@@ -29,7 +29,7 @@ public class GameSessionService {
     public static final int MAX_SETTINGS_LENGTH = 8 * 1024 * 1024;
 
     /** The game-session API version; a Tool that expects another version stops at connection to this server. */
-    public static final int API_VERSION = 14;
+    public static final int API_VERSION = 15;
     /** The operators' WebSocket invalidation of the session list. */
     public static final String SESSIONS_INVALIDATION = "game-sessions";
 
@@ -147,7 +147,8 @@ public class GameSessionService {
 
     /**
      * Replaces the settings based on the revision they were loaded with. A retry of the update that already
-     * succeeded answers the current state.
+     * succeeded answers the current state. Clearing the alert radius answers 409 while a member holds, has reserved
+     * or has on a hunter proximity joker.
      */
     public Session updateSettings(long id, long expectedRevision, int schemaVersion, JsonNode settings)
             throws Exception {
@@ -163,6 +164,10 @@ public class GameSessionService {
                     return current;
                 }
                 throw GameErrors.conflict("Settings revision conflict: current revision is " + revision);
+            }
+            if (GameSettings.of(settings).hunterProximityRadiusMeters() == null
+                    && GameJokerService.hunterProximityInUse(transaction, id)) {
+                throw GameErrors.conflict(GameJokerService.RADIUS_IN_USE);
             }
             GameSessionRepository.updateSettings(transaction, id, revision + 1, schemaVersion, serialized);
             transaction.bumpSession();

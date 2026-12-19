@@ -9,4 +9,9 @@ public class GameSchemaH2Test extends GameSchemaTest {
         return GameSchemaFixture.model2();
     }
 
+    @Override
+    protected DataSource emptyDatabase() {
+        return GameSchemaFixture.h2();
+    }
+
 }

@@ -29,16 +29,23 @@ import java.util.UUID;
  * tokens; archiving the same alert again creates nothing, and a different alert under a used ID answers 409.
  *
  * <p>Audiences: {@code session} alerts reach every member, {@code hunters}/{@code nonHunters} a role
- * group (spectators count as hunters), {@code user} alerts one player, supporter or hunter about their own tracker,
- * and live-recipient alerts one recipient about another participant whose positions they receive.
+ * group (spectators count as hunters), {@code user} alerts one player, supporter or hunter about their own tracker
+ * (hunter proximity alerts only a player or supporter), and live-recipient alerts one recipient about another
+ * participant whose positions they receive.
  */
 @Singleton
 public class GameNotificationService {
 
+    /** Hunter proximity joker alerts: to its holder, a player or supporter (hunter-proximity-joker-plan.md §5.6). */
+    public static final String HUNTER_PROXIMITY_ENTER = "hunterProximityEnter";
+    public static final String HUNTER_PROXIMITY_CLEAR = "hunterProximityClear";
+    private static final Set<String> HUNTER_PROXIMITY_TYPES = Set.of(HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR);
+
     private static final Set<String> SESSION_TYPES = Set.of("speedhunt", "playerCaught", "notificationTest");
     private static final Set<String> TARGETED_TYPES = Set.of(
             "geofenceExit", "liveTrackingStarted", "liveTrackingStopped", "liveTrackingTargetsChanged",
-            "participantProximityEnter", "participantProximityExit", "participantProximityConsequence");
+            "participantProximityEnter", "participantProximityExit", "participantProximityConsequence",
+            HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR);
     private static final Set<String> LIVE_RECIPIENT_TYPES = Set.of(
             "livePingReceived", "livePingEnded", "livePingTargetsChanged");
     private static final Map<String, String> LIVE_AUDIENCES = Map.of(
@@ -250,6 +257,9 @@ public class GameNotificationService {
             if ("user".equals(alert.audience())) {
                 if (GameMember.SPECTATOR.equals(recipient.role())) {
                     throw GameErrors.invalid("Targeted notifications reach players, supporters and hunters");
+                }
+                if (HUNTER_PROXIMITY_TYPES.contains(alert.type()) && !GameMember.hasState(recipient.role())) {
+                    throw GameErrors.invalid("Hunter proximity alerts reach players and supporters");
                 }
             } else if (!liveRecipientAudience(recipient.role()).equals(alert.audience())
                     || !GameMember.hasState(source.role())) {

@@ -39,12 +39,15 @@ public abstract class GameSchemaTest {
             "tc_game_notification_state",
             "tc_game_notifications", "tc_game_proximity_state", "tc_game_proximity_grants",
             "tc_game_proximity_circles", "tc_game_proximity_circle_members", "tc_game_deliveries",
-            "tc_game_push_outbox", "tc_game_controller", "tc_game_monitoring_members");
+            "tc_game_push_outbox", "tc_game_controller", "tc_game_monitoring_members", "tc_game_hunter_proximity");
 
     private DataSource source;
 
     /** A new, empty database with the master changelog applied. */
     protected abstract DataSource database() throws Exception;
+
+    /** A new database without any changelog. */
+    protected abstract DataSource emptyDatabase() throws Exception;
 
     @BeforeAll
     void createDatabase() throws Exception {
@@ -138,8 +141,8 @@ public abstract class GameSchemaTest {
     private static final String PING = "INSERT INTO tc_game_speedhunt_pings"
             + " (gamesessionid, runid, number, mode, source, sentat, fakeplanid) VALUES (?, ?, ?, ?, ?, ?, ?)";
     private static final String RESERVATION = "INSERT INTO tc_game_joker_reservations"
-            + " (gamesessionid, memberid, type, status, overallocated, createdat, updatedat)"
-            + " VALUES (?, ?, ?, 'reserved', FALSE, ?, ?)";
+            + " (gamesessionid, memberid, type, durationseconds, status, overallocated, createdat, updatedat)"
+            + " VALUES (?, ?, ?, ?, 'reserved', FALSE, ?, ?)";
     private static final String SLOT = "INSERT INTO tc_game_timetable_slots"
             + " (gamesessionid, scheduledat, state, activeat) VALUES (?, ?, ?, ?)";
     private static final String ENTRY = "INSERT INTO tc_game_timetable_entries"
@@ -150,7 +153,16 @@ public abstract class GameSchemaTest {
             + " memberid, latitude, longitude, timetableentryid, pingnumber, boundrunid, openentryid, unboundmemberid)"
             + " VALUES (?, ?, ?, 47.0, 8.0, ?, ?, ?, ?, ?)";
     private static final String BREAK = "INSERT INTO tc_game_breaks (gamesessionid, memberid, state, plannedstart,"
-            + " startedat, deadline, endedat, plannedby, activememberid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            + " startedat, deadline, endedat, plannedby, activememberid, durationseconds)"
+            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 600)";
+    private static final String JOKER = "INSERT INTO tc_game_jokers"
+            + " (gamesessionid, memberid, type, durationseconds, granted, used, updatedat) VALUES (?, ?, ?, ?, 1, 0, ?)";
+    private static final String LEDGER = "INSERT INTO tc_game_joker_ledger"
+            + " (gamesessionid, memberid, type, durationseconds, kind, quantity, occurredat)"
+            + " VALUES (?, ?, ?, ?, 'grant', 1, ?)";
+    private static final String HUNTER_PROXIMITY = "INSERT INTO tc_game_hunter_proximity (gamesessionid, memberid,"
+            + " state, startedat, deadline, durationseconds, endedat, endreason, activememberid)"
+            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
     private static final String MIRROR = "INSERT INTO tc_game_mirrors"
             + " (gamesessionid, deviceid, sourcememberid, destinationrole, destinationmemberid, state)"
             + " VALUES (?, ?, ?, ?, ?, 'active')";
@@ -158,8 +170,13 @@ public abstract class GameSchemaTest {
             + " recipientmemberid, pingid, tohunters, toplayers, tosupporters, intervalseconds, startedat, state)"
             + " VALUES (?, ?, ?, ?, ?, TRUE, FALSE, FALSE, 10, ?, 'active')";
 
+    /** A reserved joker; timed types (break, hunter proximity) last 600 s. */
     private long reservation(Connection connection, long session, Long member, String type) throws SQLException {
-        return insert(connection, RESERVATION, session, member, type, T0, T0);
+        return insert(connection, RESERVATION, session, member, type, timed(type) ? 600 : 0, T0, T0);
+    }
+
+    private static boolean timed(String type) {
+        return type.equals("break") || type.equals("hunterProximity");
     }
 
     // Structure ---------------------------------------------------------------------------------------------
@@ -427,12 +444,13 @@ public abstract class GameSchemaTest {
             long member = player(connection, session, 1);
             reservation(connection, session, null, "speedhunt");
             reservation(connection, session, member, "break");
-            rejected(connection, RESERVATION, session, member, "speedhunt", T0, T0);
-            rejected(connection, RESERVATION, session, null, "break", T0, T0);
-            rejected(connection, "INSERT INTO tc_game_jokers (gamesessionid, memberid, type, granted, used, updatedat)"
-                    + " VALUES (?, ?, 'speedhunt', 1, 0, ?)", session, member, T0);
-            rejected(connection, "INSERT INTO tc_game_jokers (gamesessionid, memberid, type, granted, used, updatedat)"
-                    + " VALUES (?, ?, 'break', -1, 0, ?)", session, member, T0);
+            reservation(connection, session, member, "hunterProximity");
+            rejected(connection, RESERVATION, session, member, "speedhunt", 0, T0, T0);
+            rejected(connection, RESERVATION, session, null, "break", 600, T0, T0);
+            rejected(connection, RESERVATION, session, null, "hunterProximity", 600, T0, T0);
+            rejected(connection, JOKER, session, member, "speedhunt", 0, T0);
+            rejected(connection, "INSERT INTO tc_game_jokers (gamesessionid, memberid, type, durationseconds, granted,"
+                    + " used, updatedat) VALUES (?, ?, 'break', 600, -1, 0, ?)", session, member, T0);
             insert(connection, "INSERT INTO tc_game_joker_pools (gamesessionid, type, granted, used, updatedat)"
                     + " VALUES (?, 'speedhunt', 3, 0, ?)", session, T0);
             rejected(connection, "INSERT INTO tc_game_joker_pools (gamesessionid, type, granted, used, updatedat)"
@@ -442,6 +460,168 @@ public abstract class GameSchemaTest {
             rejected(connection, "INSERT INTO tc_game_joker_ledger"
                     + " (gamesessionid, memberid, type, kind, quantity, occurredat)"
                     + " VALUES (?, ?, 'speedhunt', 'grant', 1, ?)", session, member, T0);
+        }
+    }
+
+    @Test
+    void timedJokersHaveADurationPerInventoryAndUntimedOnesNone() throws Exception {
+        try (Connection connection = source.getConnection()) {
+            long session = session(connection);
+            long member = player(connection, session, 1);
+            // One inventory per type and duration.
+            insert(connection, JOKER, session, member, "break", 600, T0);
+            insert(connection, JOKER, session, member, "break", 1200, T0);
+            rejected(connection, JOKER, session, member, "break", 600, T0);
+            insert(connection, JOKER, session, member, "hunterProximity", 900, T0);
+            insert(connection, JOKER, session, member, "hunterPositions", 0, T0);
+            insert(connection, JOKER, session, member, "fakePing", 0, T0);
+            // Timed types last 1 s to 24 h, untimed ones store 0.
+            for (String table : List.of("jokers", "reservations", "ledger")) {
+                String sql = switch (table) {
+                    case "jokers" -> JOKER;
+                    case "reservations" -> RESERVATION;
+                    default -> LEDGER;
+                };
+                Object[][] invalid = {
+                    {"break", 0}, {"break", 86401}, {"hunterProximity", 0}, {"hunterPositions", 600},
+                    {"fakePing", 1}, {"unknown", 0}};
+                for (Object[] value : invalid) {
+                    if (table.equals("reservations")) {
+                        rejected(connection, sql, session, member, value[0], value[1], T0, T0);
+                    } else {
+                        rejected(connection, sql, session, member, value[0], value[1], T0);
+                    }
+                }
+            }
+            insert(connection, LEDGER, session, member, "hunterProximity", 86400, T0);
+            insert(connection, LEDGER, session, member, "fakePing", 0, T0);
+            rejected(connection, LEDGER, session, null, "hunterProximity", 900, T0);
+            // A break keeps its joker's duration: 1 s to 24 h.
+            for (int seconds : new int[] {0, 86401}) {
+                rejected(connection, "INSERT INTO tc_game_breaks (gamesessionid, memberid, state, plannedstart,"
+                        + " durationseconds, plannedby) VALUES (?, ?, 'planned', ?, ?, 'operator')", session, member,
+                        T0, seconds);
+            }
+            insert(connection, "INSERT INTO tc_game_breaks (gamesessionid, memberid, state, plannedstart,"
+                    + " durationseconds, plannedby) VALUES (?, ?, 'planned', ?, 1, 'operator')", session, member, T0);
+        }
+    }
+
+    @Test
+    void aMemberHasOneActiveHunterProximityJokerWithAConsistentLifecycle() throws Exception {
+        try (Connection connection = source.getConnection()) {
+            long session = session(connection);
+            long other = session(connection);
+            long member = player(connection, session, 1);
+            Instant end = T0.plusSeconds(900);
+            insert(connection, HUNTER_PROXIMITY, session, member, "active", T0, end, 900, null, null, member);
+            rejected(connection, HUNTER_PROXIMITY, session, member, "active", T0, end, 900, null, null, member);
+            rejected(connection, HUNTER_PROXIMITY, other, member, "active", T0, end, 900, null, null, null);
+            for (String reason : List.of("deadline", "stopped", "caught", "retired")) {
+                insert(connection, HUNTER_PROXIMITY, session, member, "ended", T0, end, 900, end, reason, null);
+            }
+            // Ended rows say when and why and hold no marker; active ones neither.
+            rejected(connection, HUNTER_PROXIMITY, session, member, "ended", T0, end, 900, end, "refunded", null);
+            rejected(connection, HUNTER_PROXIMITY, session, member, "ended", T0, end, 900, end, null, null);
+            rejected(connection, HUNTER_PROXIMITY, session, member, "ended", T0, end, 900, null, "stopped", null);
+            rejected(connection, HUNTER_PROXIMITY, session, member, "ended", T0, end, 900, end, "stopped", member);
+            rejected(connection, HUNTER_PROXIMITY, session, member, "paused", T0, end, 900, null, null, null);
+            // Its duration is 1 s to 24 h, and the deadline lies after the start.
+            rejected(connection, HUNTER_PROXIMITY, session, member, "ended", T0, end, 0, end, "deadline", null);
+            rejected(connection, HUNTER_PROXIMITY, session, member, "ended", T0, end, 86401, end, "deadline", null);
+            rejected(connection, HUNTER_PROXIMITY, session, member, "ended", T0, T0, 900, end, "deadline", null);
+        }
+    }
+
+    @Test
+    void theDurationChangesetsResetBreakJokersAndKeepTheOtherJokers() throws Exception {
+        // hunter-proximity-joker-plan.md, 9: break jokers had no duration, so they are reset; open break requests
+        // are cancelled, every break row goes, references to break reservations are cleared.
+        DataSource database = emptyDatabase();
+        GameSchemaFixture.gameBefore(database, "tc_game_jokers-durationseconds");
+        long session;
+        long anna;
+        long carl;
+        long open;
+        long done;
+        long positions;
+        long relay;
+        long fake;
+        String request = "INSERT INTO tc_game_requests (gamesessionid, type, requestermemberid, requesterrole,"
+                + " targetmemberid, parameters, status, createdat, updatedat) VALUES (?, ?, ?, 'player', ?, ?, ?, ?, ?)";
+        String reservation = "INSERT INTO tc_game_joker_reservations (gamesessionid, memberid, type, requestid,"
+                + " status, overallocated, createdat, updatedat) VALUES (?, ?, ?, ?, ?, FALSE, ?, ?)";
+        String ledger = "INSERT INTO tc_game_joker_ledger (gamesessionid, memberid, type, kind, quantity, requestid,"
+                + " reservationid, occurredat) VALUES (?, ?, ?, ?, 1, ?, ?, ?)";
+        try (Connection connection = database.getConnection()) {
+            session = session(connection);
+            anna = player(connection, session, 1);
+            long ben = player(connection, session, 2);
+            carl = player(connection, session, 3);
+            for (long member : List.of(anna, ben, carl)) {
+                execute(connection, "INSERT INTO tc_game_jokers (gamesessionid, memberid, type, granted, used,"
+                        + " updatedat) VALUES (?, ?, 'break', 3, 1, ?)", session, member, T0);
+            }
+            execute(connection, "INSERT INTO tc_game_jokers (gamesessionid, memberid, type, granted, used,"
+                    + " updatedat) VALUES (?, ?, 'hunterPositions', 2, 0, ?)", session, anna, T0);
+            // Anna: a planned break (an operator's, no request).
+            long planned = insert(connection, reservation, session, anna, "break", null, "reserved", T0, T0);
+            execute(connection, ledger, session, anna, "break", "reserve", null, planned, T0);
+            execute(connection, "INSERT INTO tc_game_breaks (gamesessionid, memberid, state, plannedstart, plannedby,"
+                    + " reservationid) VALUES (?, ?, 'planned', ?, 'operator', ?)", session, anna, T0, planned);
+            // Ben: an active break of a succeeded request, and an ended one.
+            done = insert(connection, request, session, "jokerBreak", ben, ben, "{}", "succeeded", T0, T0);
+            long used = insert(connection, reservation, session, ben, "break", done, "consumed", T0, T0);
+            execute(connection, ledger, session, ben, "break", "use", done, used, T0);
+            execute(connection, "INSERT INTO tc_game_breaks (gamesessionid, memberid, state, startedat, deadline,"
+                    + " plannedby, requestid, reservationid, activememberid)"
+                    + " VALUES (?, ?, 'active', ?, ?, 'participant', ?, ?, ?)", session, ben, T0,
+                    T0.plusSeconds(600), done, used, ben);
+            execute(connection, "INSERT INTO tc_game_breaks (gamesessionid, memberid, state, startedat, deadline,"
+                    + " endedat, plannedby) VALUES (?, ?, 'ended', ?, ?, ?, 'operator')", session, ben,
+                    T0.minusSeconds(3600), T0.minusSeconds(3000), T0.minusSeconds(3000));
+            // Carl: an open break request holding a joker; a reference to it from a relay.
+            open = insert(connection, request, session, "jokerBreak", carl, carl, "{}", "pending", T0, T0);
+            long held = insert(connection, reservation, session, carl, "break", open, "reserved", T0, T0);
+            execute(connection, ledger, session, carl, "break", "reserve", open, held, T0);
+            relay = insert(connection, "INSERT INTO tc_game_relays (gamesessionid, recipientmemberid, deliveredat,"
+                    + " hunters, reservationid) VALUES (?, ?, ?, 1, ?)", session, carl, T0, held);
+            // Other jokers stay: an open hunter positions request and a fake reservation.
+            positions = insert(connection, request, session, "jokerHunterPositions", anna, anna, "{}", "pending", T0,
+                    T0);
+            fake = insert(connection, reservation, session, anna, "hunterPositions", positions, "reserved", T0, T0);
+            execute(connection, ledger, session, anna, "hunterPositions", "grant", null, null, T0);
+            execute(connection, ledger, session, anna, "hunterPositions", "reserve", positions, fake, T0);
+        }
+        GameSchemaFixture.apply(database, GameSchemaFixture.MASTER);
+        try (Connection connection = database.getConnection()) {
+            for (String table : List.of("tc_game_jokers", "tc_game_joker_reservations", "tc_game_joker_ledger")) {
+                assertEquals(0, number(connection, "SELECT COUNT(*) FROM " + table + " WHERE type = 'break'"),
+                        table);
+            }
+            assertEquals(0, number(connection, "SELECT COUNT(*) FROM tc_game_breaks"));
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_requests WHERE id = ?"
+                    + " AND status = 'cancelled' AND message = 'Break jokers now have durations; grant them again'"
+                    + " AND completedat IS NOT NULL", open));
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_requests WHERE id = ?"
+                    + " AND status = 'succeeded'", done));
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_requests WHERE id = ?"
+                    + " AND status = 'pending'", positions));
+            assertEquals(-1, number(connection, "SELECT reservationid FROM tc_game_relays WHERE id = ?", relay));
+            // Other jokers stay, untimed.
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_jokers WHERE memberid = ?"
+                    + " AND type = 'hunterPositions' AND granted = 2 AND durationseconds = 0", anna));
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_joker_reservations WHERE id = ?"
+                    + " AND status = 'reserved' AND durationseconds = 0", fake));
+            assertEquals(2, number(connection, "SELECT COUNT(*) FROM tc_game_joker_ledger WHERE memberid = ?"
+                    + " AND durationseconds = 0", anna));
+            assertEquals(3, number(connection, "SELECT COUNT(*) FROM tc_game_session_members WHERE gamesessionid = ?",
+                    session));
+            // The duration rules hold from now on.
+            rejected(connection, JOKER, session, carl, "break", 0, T0);
+            insert(connection, JOKER, session, carl, "break", 1200, T0);
+            insert(connection, HUNTER_PROXIMITY, session, anna, "active", T0, T0.plusSeconds(900), 900, null, null,
+                    anna);
         }
     }
 

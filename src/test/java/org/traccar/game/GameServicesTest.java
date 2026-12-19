@@ -333,15 +333,16 @@ public abstract class GameServicesTest {
                 + " targetmemberid, parameters, status, createdat, updatedat)"
                 + " VALUES (?, 'speedhunt', ?, 'hunter', ?, '{}', 'succeeded', ?, ?)",
                 session, hunter, player, T0, T0);
-        execute("INSERT INTO tc_game_jokers (gamesessionid, memberid, type, granted, used, updatedat)"
-                + " VALUES (?, ?, 'break', 1, 1, ?)", session, supporter, T0);
+        execute("INSERT INTO tc_game_jokers (gamesessionid, memberid, type, durationseconds, granted, used,"
+                + " updatedat) VALUES (?, ?, 'break', 600, 1, 1, ?)", session, supporter, T0);
         execute("INSERT INTO tc_game_joker_pools (gamesessionid, type, granted, used, updatedat)"
                 + " VALUES (?, 'speedhunt', 3, 1, ?)", session, T0);
-        String reservation = "INSERT INTO tc_game_joker_reservations (gamesessionid, memberid, type, requestid,"
-                + " status, overallocated, createdat, updatedat) VALUES (?, ?, ?, ?, 'reserved', FALSE, ?, ?)";
-        long fake = insert(reservation, session, player, "fakePing", request, T0, T0);
-        long pool = insert(reservation, session, null, "speedhunt", request, T0, T0);
-        long pause = insert(reservation, session, supporter, "break", null, T0, T0);
+        String reservation = "INSERT INTO tc_game_joker_reservations (gamesessionid, memberid, type, durationseconds,"
+                + " requestid, status, overallocated, createdat, updatedat)"
+                + " VALUES (?, ?, ?, ?, ?, 'reserved', FALSE, ?, ?)";
+        long fake = insert(reservation, session, player, "fakePing", 0, request, T0, T0);
+        long pool = insert(reservation, session, null, "speedhunt", 0, request, T0, T0);
+        long pause = insert(reservation, session, supporter, "break", 600, null, T0, T0);
         execute("INSERT INTO tc_game_joker_ledger (gamesessionid, memberid, type, kind, quantity, requestid,"
                 + " reservationid, occurredat) VALUES (?, NULL, 'speedhunt', 'use', 1, ?, ?, ?)",
                 session, request, pool, T0);
@@ -361,8 +362,12 @@ public abstract class GameServicesTest {
                 session, player, ping, T0, request, pool);
         execute("INSERT INTO tc_game_relays (gamesessionid, recipientmemberid, deliveredat, hunters, requestid,"
                 + " reservationid) VALUES (?, ?, ?, 2, ?, ?)", session, supporter, T0, request, pause);
-        execute("INSERT INTO tc_game_breaks (gamesessionid, memberid, state, plannedstart, plannedby, reservationid)"
-                + " VALUES (?, ?, 'planned', ?, 'participant', ?)", session, supporter, T0, pause);
+        execute("INSERT INTO tc_game_breaks (gamesessionid, memberid, state, plannedstart, durationseconds, plannedby,"
+                + " reservationid) VALUES (?, ?, 'planned', ?, 600, 'participant', ?)", session, supporter, T0, pause);
+        long proximity = insert(reservation, session, player, "hunterProximity", 900, null, T0, T0);
+        execute("INSERT INTO tc_game_hunter_proximity (gamesessionid, memberid, state, startedat, deadline,"
+                + " durationseconds, reservationid, activememberid) VALUES (?, ?, 'active', ?, ?, 900, ?, ?)",
+                session, player, T0, T0.plusSeconds(900), proximity, player);
         execute("INSERT INTO tc_game_notification_state (gamesessionid, generation, revision) VALUES (?, 'g1', 1)",
                 session);
         execute("INSERT INTO tc_game_notifications (gamesessionid, generation, alertid, type, audience,"

@@ -454,8 +454,8 @@ public abstract class GameTimetableTest extends GameTestBase {
                 result.slots().get("after"), game.ben().id()).id(), 46.5, 7.5);
         // A planned break of 10 minutes starts now: the 5-minute ping falls inside it, the 1-hour one does not.
         jokers.change(game.session(), new GameJokerService.Change(game.anna().id(), GameJokerRepository.BREAK, 1,
-                null), "Operator");
-        jokers.planBreak(game.session(), game.anna().id(), null, false, "Operator");
+                null, null), "Operator");
+        jokers.planBreak(game.session(), game.anna().id(), null, null, false, "Operator");
         breakTick(game.session());
         assertEquals(GameJokerRepository.RELEASED, reservationStatus(inside));
         assertEquals(GameJokerRepository.RESERVED, reservationStatus(after));
@@ -494,11 +494,11 @@ public abstract class GameTimetableTest extends GameTestBase {
         long joker = armFake(game.session(), game.anna(), anna.apply("joker").id(), 46.5, 7.5);
         long doomed = armFake(game.session(), game.anna(), anna.apply("both").id(), 46.5, 7.5);
         jokers.change(game.session(), new GameJokerService.Change(game.anna().id(), GameJokerRepository.BREAK, 1,
-                null), "Operator");
+                null, null), "Operator");
         jokers.change(game.session(), new GameJokerService.Change(game.ben().id(), GameJokerRepository.BREAK, 1,
-                null), "Operator");
-        jokers.planBreak(game.session(), game.anna().id(), now.plusSeconds(3600).toString(), false, "Operator");
-        jokers.planBreak(game.session(), game.ben().id(), now.plusSeconds(1800).toString(), false, "Operator");
+                null, null), "Operator");
+        jokers.planBreak(game.session(), game.anna().id(), now.plusSeconds(3600).toString(), null, false, "Operator");
+        jokers.planBreak(game.session(), game.ben().id(), now.plusSeconds(1800).toString(), null, false, "Operator");
         long annaBreak = number("SELECT id FROM tc_game_breaks WHERE gamesessionid = ? AND memberid = ?",
                 game.session(), game.anna().id());
         long benBreak = number("SELECT id FROM tc_game_breaks WHERE gamesessionid = ? AND memberid = ?",
@@ -564,7 +564,7 @@ public abstract class GameTimetableTest extends GameTestBase {
         var result = apply(game.session(), add("near", now.plusSeconds(20), cells(game.anna(), "p")),
                 add("far", now.plusSeconds(40), cells(game.anna(), "p")));
         jokers.change(game.session(), new GameJokerService.Change(game.anna().id(), GameJokerRepository.FAKE_PING, 2,
-                null), "Operator");
+                null, null), "Operator");
         assertEquals(15, GameTimetableService.FAKE_CUTOFF_SECONDS);
         String near = "{\"entryId\": " + entry(timetables, game.session(), result.slots().get("near"),
                 game.anna().id()).id() + ", \"latitude\": 47.1, \"longitude\": 8.5}";

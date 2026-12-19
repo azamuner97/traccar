@@ -253,6 +253,12 @@ public class GameEffectsService {
                 throw GameErrors.invalid("Break request " + request + " starts its break with its outcome");
             }
         }
+        for (long request : applied.succeededHunterProximity()) {
+            if (!applied.startedHunterProximity().contains(request)) {
+                throw GameErrors.invalid("Hunter proximity request " + request
+                        + " starts its hunter proximity joker with its outcome");
+            }
+        }
         List<GameJokerService.UseOutcome> uses = new ArrayList<>();
         for (GameJokerService.Use use : list(delivery.jokers())) {
             GameJokerService.UseOutcome used = GameJokerService.use(transaction, sessionId, use, "Tool");

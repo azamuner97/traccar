@@ -68,7 +68,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     private static final long EPOCH = 31;
     private static final String SETTINGS = "{\"pings_per_speedhunt\": 3, \"break_duration_minutes\": 10,"
-            + " \"fixed_speedhunt_live_duration_minutes\": 2}";
+            + " \"fixed_speedhunt_live_duration_minutes\": 2, \"hunter_proximity_duration_minutes\": 15,"
+            + " \"hunter_proximity_radius_m\": 150}";
     private static final String HEADER = Long.toString(EPOCH);
     /** Fields players and supporters must never receive from any member endpoint. */
     private static final Set<String> PRIVATE_FIELDS = Set.of("revision", "stateRevision", "source", "boundRunId",
@@ -258,15 +259,15 @@ public abstract class GameApiTest extends GameTestBase {
 
     private JsonNode grant(long session, GameMember member, String type, int quantity) throws Exception {
         return sessionsApi.changeJokers(session, new GameJokerService.Change(member == null ? null : member.id(),
-                type, quantity, "test"));
+                type, quantity, null, "test"));
     }
 
     // Operators ---------------------------------------------------------------------------------------------
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(14), sessionsApi.capabilities());
-        assertEquals(14, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(15), sessionsApi.capabilities());
+        assertEquals(15, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -391,7 +392,8 @@ public abstract class GameApiTest extends GameTestBase {
         // The operator read adds the effect of a break (or a fake joker) on a cell; the revision stays.
         Instant breakStart = clock.instant();
         long pause = insert("INSERT INTO tc_game_breaks (gamesessionid, memberid, state, startedat, deadline,"
-                + " plannedby, activememberid) VALUES (?, ?, 'active', ?, ?, 'operator', ?)", session, annaId,
+                + " durationseconds, plannedby, activememberid) VALUES (?, ?, 'active', ?, ?, 7200, 'operator', ?)",
+                session, annaId,
                 breakStart, T0.plus(Duration.ofHours(2)), annaId);
         JsonNode effect = sessionsApi.timetable(session).get("slots").get(0).get("entries").get(0).get("effect");
         assertEquals(json("{\"fakeJoker\": null, \"break\": {\"breakId\": " + pause + ", \"state\": \"active\","
@@ -469,9 +471,14 @@ public abstract class GameApiTest extends GameTestBase {
         assertEquals(2, pool.get("available").asInt());
         grant(session, game.anna(), GameJokerRepository.BREAK, 1);
         JsonNode planned = sessionsApi.planBreak(session, new GameSessionResource.BreakPlan(game.anna().id(),
-                T0.plus(Duration.ofHours(1)).toString(), false));
+                T0.plus(Duration.ofHours(1)).toString(), null, false));
         assertEquals("plannedBreak", planned.get("use").asText());
         assertEquals(T0.plus(Duration.ofHours(1)).toString(), planned.path("plannedBreak").path("startsAt").asText());
+        assertEquals(600, planned.get("durationSeconds").asInt());
+        // The ledger names durations: break entries in seconds, untimed ones as null.
+        JsonNode ledger = sessionsApi.jokerLedger(session, 0);
+        assertEquals(600, ledger.get(0).get("durationSeconds").asInt());
+        assertTrue(ledger.findValues("durationSeconds").stream().anyMatch(JsonNode::isNull));
 
         // A delivery needs the epoch the fence admitted; without one it is refused before anything happens.
         assertCode(423, () -> sessionsApi.applyEffects(session, null, new GameEffectsService.Delivery(
@@ -591,6 +598,106 @@ public abstract class GameApiTest extends GameTestBase {
     }
 
     @Test
+    void hunterProximityJokersHaveTheApi15Shapes() throws Exception {
+        Game game = game();
+        long session = game.session();
+        grant(session, game.anna(), GameJokerRepository.HUNTER_PROXIMITY, 1);
+
+        // Nobody's joker is on: the player's status says so, the spectator's list is empty, the own view is null.
+        as(game.anna());
+        assertEquals(json("{\"active\": false}"), statusApi.status().path("status").get("hunterProximity"));
+        JsonNode own = jokersApi.own();
+        assertTrue(own.has("hunterProximity"));
+        assertTrue(own.get("hunterProximity").isNull());
+        JsonNode inventory = own.get("inventories").get(3);
+        assertEquals(GameJokerRepository.HUNTER_PROXIMITY, inventory.get("type").asText());
+        assertEquals(900, inventory.get("durationSeconds").asInt());
+
+        // A request carried out with hunterProximityStarted. Reservations name the duration of timed types and
+        // null for untimed ones: the property is always present.
+        JsonNode request = requestsApi.submit(new GameRequestService.Submission(GameRequest.HUNTER_PROXIMITY, null,
+                null, null));
+        assertEquals(900, request.path("parameters").path("durationSeconds").asInt());
+        asOperator();
+        grant(session, game.anna(), GameJokerRepository.HUNTER_POSITIONS, 1);
+        as(game.anna());
+        requestsApi.submit(new GameRequestService.Submission(GameRequest.HUNTER_POSITIONS, null, null, null));
+        asOperator();
+        Map<String, JsonNode> reservations = new java.util.HashMap<>();
+        sessionsApi.jokerOverview(session).get("reservations").forEach(item -> reservations.put(
+                item.get("type").asText(), item));
+        assertEquals(900, reservations.get(GameJokerRepository.HUNTER_PROXIMITY).get("durationSeconds").asInt());
+        JsonNode untimed = reservations.get(GameJokerRepository.HUNTER_POSITIONS);
+        assertTrue(untimed.has("durationSeconds"));
+        assertTrue(untimed.get("durationSeconds").isNull());
+        long requestId = request.get("id").asLong();
+        sessionsApi.claimRequest(session, requestId, HEADER);
+        JsonNode outcome = deliver(session, List.of(new GameRequestService.Completion(requestId,
+                GameRequest.SUCCEEDED, null, null)), new GameOperation.HunterProximityStarted(requestId));
+        JsonNode result = outcome.get("operations").get(0);
+        assertEquals(Set.of("index", "operation", "id", "status"), fieldNames(result));
+        assertEquals("hunterProximityStarted", result.get("operation").asText());
+        assertEquals("active", result.get("status").asText());
+        long id = result.get("id").asLong();
+
+        JsonNode joker = sessionsApi.jokerOverview(session).get("hunterProximity").get(0);
+        assertEquals(Set.of("id", "memberId", "state", "startedAt", "deadline", "durationSeconds", "endedAt",
+                "endReason", "requestId", "reservationId", "overAllocated"), fieldNames(joker));
+        assertEquals(id, joker.get("id").asLong());
+        assertEquals(game.anna().id(), joker.get("memberId").asLong());
+        assertEquals("active", joker.get("state").asText());
+        assertEquals(T0.toString(), joker.get("startedAt").asText());
+        assertEquals(T0.plusSeconds(900).toString(), joker.get("deadline").asText());
+        assertEquals(900, joker.get("durationSeconds").asInt());
+        assertTrue(joker.get("endedAt").isNull());
+        assertTrue(joker.get("endReason").isNull());
+        assertEquals(requestId, joker.get("requestId").asLong());
+        assertTrue(joker.get("reservationId").isIntegralNumber());
+        assertFalse(joker.get("overAllocated").asBoolean());
+
+        as(game.anna());
+        JsonNode mine = jokersApi.own().get("hunterProximity");
+        assertEquals(id, mine.get("id").asLong());
+        assertFalse(mine.has("requestId"));
+        assertFalse(mine.has("reservationId"));
+        JsonNode status = statusApi.status().path("status").get("hunterProximity");
+        assertEquals(json("{\"active\": true, \"startedAt\": \"" + T0 + "\", \"endsAt\": \""
+                + T0.plusSeconds(900) + "\", \"radiusMeters\": 150, \"watching\": true}"), status);
+        as(game.spectator());
+        assertEquals(json("[{\"memberId\": " + game.anna().id() + ", \"startedAt\": \"" + T0
+                + "\", \"endsAt\": \"" + T0.plusSeconds(900) + "\", \"radiusMeters\": 150,"
+                + " \"watching\": true}]").toString(), statusApi.status().path("status").get("hunterProximity")
+                .toString());
+        as(game.hunter());
+        assertFalse(statusApi.status().toString().contains("hunterProximity"));
+        assertFalse(jokersApi.own().has("hunterProximity"));
+        assertEquals(0, requestsApi.list(0).size());
+        as(game.ben());
+        assertEquals(json("{\"active\": false}"), statusApi.status().path("status").get("hunterProximity"));
+
+        // The operator's start and stop.
+        asOperator();
+        assertCode(409, () -> sessionsApi.startHunterProximity(session,
+                new GameSessionResource.HunterProximityStart(game.anna().id(), null, true)));
+        assertCode(400, () -> sessionsApi.startHunterProximity(session,
+                new GameSessionResource.HunterProximityStart(null, null, true)));
+        JsonNode started = sessionsApi.startHunterProximity(session,
+                new GameSessionResource.HunterProximityStart(game.ben().id(), 600, true));
+        assertEquals("active", started.get("state").asText());
+        assertEquals(600, started.get("durationSeconds").asInt());
+        assertTrue(started.get("requestId").isNull());
+        assertTrue(started.get("overAllocated").asBoolean());
+        clock.advance(Duration.ofSeconds(30));
+        JsonNode stopped = sessionsApi.stopHunterProximity(session, started.get("id").asLong());
+        assertEquals("ended", stopped.get("state").asText());
+        assertEquals("stopped", stopped.get("endReason").asText());
+        assertEquals(T0.plusSeconds(30).toString(), stopped.get("endedAt").asText());
+        assertCode(409, () -> sessionsApi.stopHunterProximity(session, started.get("id").asLong()));
+        assertEquals(2, sessionsApi.jokerOverview(session).get("hunterProximity").size());
+        assertEquals(List.of(), reconcile(session));
+    }
+
+    @Test
     void membersUseAndSeeOnlyTheirOwnJokersRequestsAndPings() throws Exception {
         Game game = game();
         long session = game.session();
@@ -602,7 +709,9 @@ public abstract class GameApiTest extends GameTestBase {
 
         as(game.anna());
         JsonNode own = jokersApi.own();
-        assertEquals(3, own.get("inventories").size());
+        // Untimed types one item each, timed types (break, hunter proximity) one empty item without a duration.
+        assertEquals(4, own.get("inventories").size());
+        assertTrue(own.get("inventories").get(2).get("durationSeconds").isNull());
         assertEquals(1, own.get("timetableEntries").size());
         assertEquals(3, own.get("pingsPerSpeedhunt").asInt());
         JsonNode fake = requestsApi.submit(new GameRequestService.Submission(GameRequest.FAKE_PING, null, null,

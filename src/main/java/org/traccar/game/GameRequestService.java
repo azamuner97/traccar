@@ -62,6 +62,7 @@ public class GameRequestService {
     public static final String LIVE_DURATION_REQUIRED = "Set a positive live ping duration in the game settings";
     public static final String NOT_RUNNING = "The game is not running right now; try again later";
     public static final String STALE = "The speedhunt changed meanwhile; refresh and try again";
+    public static final String HUNTER_PROXIMITY_ON = "Your hunter proximity joker is already on";
 
     public record Submission(String type, Long targetMemberId, Long baseRevision, JsonNode parameters) {
     }
@@ -203,17 +204,24 @@ public class GameRequestService {
             result.put("longitude", coordinate(input, "longitude", 180));
             return result;
         }
-        if (GameRequest.BREAK.equals(submission.type()) && input != null && input.hasNonNull("startsAt")) {
-            // A planned start; one that has already passed is a break that starts now.
-            Instant start;
-            try {
-                start = Instant.parse(input.get("startsAt").asText());
-            } catch (java.time.format.DateTimeParseException error) {
-                throw GameErrors.invalid("The start of a break must be a time such as 2026-11-09T14:00:00Z");
+        if (GameRequest.BREAK.equals(submission.type())) {
+            if (input != null && input.hasNonNull("startsAt")) {
+                // A planned start; one that has already passed is a break that starts now.
+                Instant start;
+                try {
+                    start = Instant.parse(input.get("startsAt").asText());
+                } catch (java.time.format.DateTimeParseException error) {
+                    throw GameErrors.invalid("The start of a break must be a time such as 2026-11-09T14:00:00Z");
+                }
+                if (start.isAfter(now)) {
+                    result.put("startsAt", start.truncatedTo(ChronoUnit.SECONDS).toString());
+                }
             }
-            if (start.isAfter(now)) {
-                result.put("startsAt", start.truncatedTo(ChronoUnit.SECONDS).toString());
-            }
+            durationSeconds(input, result);
+            return result;
+        }
+        if (GameRequest.HUNTER_PROXIMITY.equals(submission.type())) {
+            durationSeconds(input, result);
             return result;
         }
         if (GameRequest.SPEEDHUNT_PINGS.contains(submission.type()) && input != null
@@ -224,6 +232,28 @@ public class GameRequestService {
             result.put("confirmConsecutive", input.get("confirmConsecutive").asBoolean());
         }
         return result;
+    }
+
+    /**
+     * Copies an optional {@code durationSeconds} of a timed joker request: whole seconds from 1 to 24 h. The server
+     * replaces it with the resolved duration ({@link GameJokerService#resolveDuration}).
+     */
+    private static void durationSeconds(JsonNode input, ObjectNode result) {
+        JsonNode duration = input == null ? null : input.get("durationSeconds");
+        if (duration == null || duration.isNull()) {
+            return;
+        }
+        if (!duration.isIntegralNumber() || !duration.canConvertToInt()) {
+            throw GameErrors.invalid("A joker duration is a whole number of seconds from 1 to "
+                    + GameJokerRepository.MAX_DURATION_SECONDS);
+        }
+        result.put("durationSeconds", GameJokerService.durationParameter(duration.asInt()));
+    }
+
+    /** The duration a timed joker request reserves: the resolved {@code durationSeconds} of its parameters. */
+    private static int reservedDuration(String type, JsonNode parameters) {
+        return GameJokerRepository.timed(type) ? parameters.get("durationSeconds").asInt()
+                : GameJokerRepository.UNTIMED;
     }
 
     private static boolean onBreak(GameTransaction transaction, long sessionId, long memberId) throws SQLException {
@@ -281,10 +311,13 @@ public class GameRequestService {
                         parameters, startsRun);
             }
             if (GameRequest.BREAK.equals(submission.type())) {
-                checkBreak(transaction, sessionId, target, settings, parameters);
+                checkBreak(transaction, sessionId, target, parameters);
             }
             if (GameRequest.FAKE_PING.equals(submission.type())) {
                 checkFake(transaction, sessionId, target, settings, parameters);
+            }
+            if (GameRequest.HUNTER_PROXIMITY.equals(submission.type())) {
+                checkHunterProximity(transaction, sessionId, target, settings, parameters);
             }
             checkOpen(transaction, sessionId, submission.type(), joker, target);
 
@@ -296,8 +329,8 @@ public class GameRequestService {
             boolean pool = false;
             if (joker) {
                 String type = GameRequest.JOKER_TYPES.get(submission.type());
-                long reservation = GameJokerRepository.reserve(transaction, sessionId, target.id(), type, id, false,
-                        requester.displayName(), null);
+                long reservation = GameJokerRepository.reserve(transaction, sessionId, target.id(), type,
+                        reservedDuration(type, parameters), id, false, requester.displayName(), null);
                 if (GameRequest.FAKE_PING.equals(submission.type())) {
                     Long runId = parameters.has("runToken") ? runningWindows(transaction, sessionId).stream()
                             .filter(window -> window.runToken().equals(parameters.get("runToken").asText()))
@@ -310,8 +343,8 @@ public class GameRequestService {
                 settled.members().add(target.id());
             } else if (startsRun) {
                 // The pool joker is used by the run's first ping, whichever delivery sends it.
-                GameJokerRepository.reserve(transaction, sessionId, null, GameJokerRepository.SPEEDHUNT, id, false,
-                        requester.displayName(), null);
+                GameJokerRepository.reserve(transaction, sessionId, null, GameJokerRepository.SPEEDHUNT,
+                        GameJokerRepository.UNTIMED, id, false, requester.displayName(), null);
                 pool = true;
             }
             transaction.bumpSession();
@@ -346,18 +379,18 @@ public class GameRequestService {
         }
         // A ping that would start a speedhunt needs a joker of the hunters' pool, reserved with the request.
         if (startsRun && GameJokerRepository.available(transaction, sessionId, null,
-                GameJokerRepository.SPEEDHUNT) <= 0) {
+                GameJokerRepository.SPEEDHUNT, GameJokerRepository.UNTIMED) <= 0) {
             throw GameErrors.conflict(NO_SPEEDHUNT_JOKER);
         }
         return consecutive;
     }
 
+    /**
+     * Checks a break request and resolves its duration ({@link GameJokerService#resolveDuration}, never beyond the
+     * allocation), which it writes into the parameters.
+     */
     private static void checkBreak(GameTransaction transaction, long sessionId, GameMember target,
-                                   GameSettings settings, ObjectNode parameters) throws SQLException {
-        Double minutes = settings.breakMinutes();
-        if (minutes == null) {
-            throw GameErrors.conflict("Breaks are not set up for this game");
-        }
+                                   ObjectNode parameters) throws SQLException {
         boolean planned = parameters.has("startsAt");
         // A planned break waits at its start while any speedhunt runs; only a break that starts now is refused.
         if (!planned && onBreak(transaction, sessionId, target.id())) {
@@ -366,11 +399,34 @@ public class GameRequestService {
         if (!planned && GameStateRepository.speedhuntRunning(transaction, sessionId)) {
             throw GameErrors.conflict(BREAK_UNAVAILABLE);
         }
+        int duration = GameJokerService.resolveDuration(transaction, sessionId, target.id(),
+                GameJokerRepository.BREAK, parameters.hasNonNull("durationSeconds")
+                        ? parameters.get("durationSeconds").asInt() : null, false);
+        parameters.put("durationSeconds", duration);
         Instant start = planned ? Instant.parse(parameters.get("startsAt").asText()) : transaction.now();
-        if (GameJokerService.breakOverlaps(transaction, sessionId, target.id(), start,
-                GameSettings.breakSeconds(minutes))) {
+        if (GameJokerService.breakOverlaps(transaction, sessionId, target.id(), start, duration)) {
             throw GameErrors.conflict(BREAK_OVERLAP);
         }
+    }
+
+    /**
+     * Checks a hunter proximity joker request: none of the member's is on (one past its deadline no longer counts),
+     * an alert radius is set, and the duration resolves ({@link GameJokerService#resolveDuration}, never beyond the
+     * allocation); the resolved duration goes into the parameters.
+     */
+    private static void checkHunterProximity(GameTransaction transaction, long sessionId, GameMember target,
+                                             GameSettings settings, ObjectNode parameters) throws SQLException {
+        if (GameHunterProximityRepository.active(transaction, sessionId, target.id())
+                .filter(item -> item.on(transaction.now())).isPresent()) {
+            throw GameErrors.conflict(HUNTER_PROXIMITY_ON);
+        }
+        if (settings.hunterProximityRadiusMeters() == null) {
+            throw GameErrors.conflict(GameJokerService.RADIUS_REQUIRED);
+        }
+        int duration = GameJokerService.resolveDuration(transaction, sessionId, target.id(),
+                GameJokerRepository.HUNTER_PROXIMITY, parameters.hasNonNull("durationSeconds")
+                        ? parameters.get("durationSeconds").asInt() : null, false);
+        parameters.put("durationSeconds", duration);
     }
 
     private static void checkFake(GameTransaction transaction, long sessionId, GameMember target,
@@ -655,6 +711,10 @@ public class GameRequestService {
             if (GameRequest.SUCCEEDED.equals(completion.status()) && GameRequest.BREAK.equals(request.type())
                     && !request.plannedBreak()) {
                 applied.succeededBreaks().add(request.id());
+            }
+            if (GameRequest.SUCCEEDED.equals(completion.status())
+                    && GameRequest.HUNTER_PROXIMITY.equals(request.type())) {
+                applied.succeededHunterProximity().add(request.id());
             }
             applied.jokerMembers().addAll(outcome.members());
             if (outcome.pool()) {

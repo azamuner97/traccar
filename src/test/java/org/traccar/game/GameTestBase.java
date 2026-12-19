@@ -560,9 +560,11 @@ public abstract class GameTestBase {
 
     /** Starts a member's break directly, until {@code deadline}. */
     protected long onBreak(long session, GameMember member, Instant deadline) throws SQLException {
-        return insert("INSERT INTO tc_game_breaks (gamesessionid, memberid, state, startedat, deadline, plannedby,"
-                + " activememberid) VALUES (?, ?, 'active', ?, ?, 'participant', ?)", session, member.id(),
-                clock.instant(), deadline, member.id());
+        long seconds = Math.min(GameJokerRepository.MAX_DURATION_SECONDS,
+                Math.max(1, Duration.between(clock.instant(), deadline).toSeconds()));
+        return insert("INSERT INTO tc_game_breaks (gamesessionid, memberid, state, startedat, deadline,"
+                + " durationseconds, plannedby, activememberid) VALUES (?, ?, 'active', ?, ?, ?, 'participant', ?)",
+                session, member.id(), clock.instant(), deadline, seconds, member.id());
     }
 
     /** Grants and arms a fake-ping joker of a member on a timetable entry, with its ledger; returns the reservation. */
@@ -571,13 +573,13 @@ public abstract class GameTestBase {
         return transactions.write(transaction -> {
             transaction.lockSession(session);
             int[] balance = GameJokerRepository.balance(transaction, session, member.id(),
-                    GameJokerRepository.FAKE_PING);
+                    GameJokerRepository.FAKE_PING, GameJokerRepository.UNTIMED);
             GameJokerRepository.store(transaction, session, member.id(), GameJokerRepository.FAKE_PING,
-                    balance[0] + 1, balance[1]);
+                    GameJokerRepository.UNTIMED, balance[0] + 1, balance[1]);
             GameJokerRepository.ledger(transaction, session, member.id(), GameJokerRepository.FAKE_PING,
-                    GameJokerRepository.GRANT, 1, null, null, "Test", null);
+                    GameJokerRepository.UNTIMED, GameJokerRepository.GRANT, 1, null, null, "Test", null);
             long reservation = GameJokerRepository.reserve(transaction, session, member.id(),
-                    GameJokerRepository.FAKE_PING, null, false, "Test", null);
+                    GameJokerRepository.FAKE_PING, GameJokerRepository.UNTIMED, null, false, "Test", null);
             GameJokerRepository.insertPlan(transaction, session, reservation, member.id(), latitude, longitude,
                     entryId, null, null);
             return reservation;
@@ -597,18 +599,21 @@ public abstract class GameTestBase {
      */
     protected List<Discrepancy> reconcile(long session) throws Exception {
         return transactions.read(transaction -> {
-            record Key(Long memberId, String type) {
+            record Key(Long memberId, String type, int durationSeconds) {
             }
             Map<Key, long[]> stored = new HashMap<>();
-            transaction.list("SELECT memberid, type, granted, used FROM tc_game_jokers WHERE gamesessionid = ?"
-                    + " UNION ALL SELECT NULL, type, granted, used FROM tc_game_joker_pools WHERE gamesessionid = ?",
-                    rows -> stored.put(new Key(GameTransaction.longOrNull(rows, "memberid"), rows.getString("type")),
+            transaction.list("SELECT memberid, type, durationseconds, granted, used FROM tc_game_jokers"
+                    + " WHERE gamesessionid = ? UNION ALL SELECT NULL, type, 0, granted, used FROM tc_game_joker_pools"
+                    + " WHERE gamesessionid = ?",
+                    rows -> stored.put(new Key(GameTransaction.longOrNull(rows, "memberid"), rows.getString("type"),
+                            rows.getInt("durationseconds")),
                             new long[] {rows.getLong("granted"), rows.getLong("used")}), session, session);
             Map<Key, long[]> ledger = new HashMap<>();
-            transaction.list("SELECT memberid, type, kind, SUM(quantity) AS total FROM tc_game_joker_ledger"
-                    + " WHERE gamesessionid = ? GROUP BY memberid, type, kind", rows -> {
+            transaction.list("SELECT memberid, type, durationseconds, kind, SUM(quantity) AS total"
+                    + " FROM tc_game_joker_ledger WHERE gamesessionid = ? GROUP BY memberid, type, durationseconds,"
+                    + " kind", rows -> {
                         long[] sums = ledger.computeIfAbsent(new Key(GameTransaction.longOrNull(rows, "memberid"),
-                                rows.getString("type")), key -> new long[2]);
+                                rows.getString("type"), rows.getInt("durationseconds")), key -> new long[2]);
                         long total = rows.getLong("total");
                         switch (rows.getString("kind")) {
                             case GameJokerRepository.GRANT -> sums[0] += total;
@@ -620,10 +625,12 @@ public abstract class GameTestBase {
                         return null;
                     }, session);
             Map<Key, Long> consumed = new HashMap<>();
-            transaction.list("SELECT memberid, type, COUNT(*) AS total FROM tc_game_joker_reservations"
-                    + " WHERE gamesessionid = ? AND status = ? GROUP BY memberid, type",
-                    rows -> consumed.put(new Key(GameTransaction.longOrNull(rows, "memberid"), rows.getString("type")),
-                            rows.getLong("total")), session, GameJokerRepository.CONSUMED);
+            transaction.list("SELECT memberid, type, durationseconds, COUNT(*) AS total"
+                    + " FROM tc_game_joker_reservations WHERE gamesessionid = ? AND status = ?"
+                    + " GROUP BY memberid, type, durationseconds",
+                    rows -> consumed.put(new Key(GameTransaction.longOrNull(rows, "memberid"), rows.getString("type"),
+                            rows.getInt("durationseconds")), rows.getLong("total")), session,
+                    GameJokerRepository.CONSUMED);
             Set<Key> keys = new LinkedHashSet<>(stored.keySet());
             keys.addAll(ledger.keySet());
             keys.addAll(consumed.keySet());

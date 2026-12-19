@@ -44,6 +44,8 @@ public record GameRequest(long id, long gameSessionId, String type, Long request
     public static final String BREAK = "jokerBreak";
     /** A fake ping on an own timetable ping ({@code entryId}) or a speedhunt ping ({@code pingNumber}). */
     public static final String FAKE_PING = "jokerFakePing";
+    /** A hunter proximity joker that starts now, with an optional {@code durationSeconds}. */
+    public static final String HUNTER_PROXIMITY = "jokerHunterProximity";
 
     /** The hunters' shared speedhunt control. */
     public static final Set<String> HUNTER_TYPES = Set.of(STATIC_PING, LIVE_PING, STOP_LIVE_PING, TERMINATE);
@@ -52,7 +54,8 @@ public record GameRequest(long id, long gameSessionId, String type, Long request
     public static final Map<String, String> JOKER_TYPES = Map.of(
             HUNTER_POSITIONS, GameJokerRepository.HUNTER_POSITIONS,
             BREAK, GameJokerRepository.BREAK,
-            FAKE_PING, GameJokerRepository.FAKE_PING);
+            FAKE_PING, GameJokerRepository.FAKE_PING,
+            HUNTER_PROXIMITY, GameJokerRepository.HUNTER_PROXIMITY);
     /** The session setting ({@code request_approvals}) of each request type. */
     public static final Map<String, String> APPROVAL_SETTINGS = Map.of(
             STATIC_PING, "speedhunt_static_ping",
@@ -61,7 +64,8 @@ public record GameRequest(long id, long gameSessionId, String type, Long request
             TERMINATE, "speedhunt_terminate",
             HUNTER_POSITIONS, "joker_hunter_positions",
             BREAK, "joker_break",
-            FAKE_PING, "joker_fake_ping");
+            FAKE_PING, "joker_fake_ping",
+            HUNTER_PROXIMITY, "joker_hunter_proximity");
 
     public boolean open() {
         return OPEN.contains(status);

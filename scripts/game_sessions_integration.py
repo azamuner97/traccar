@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP audit of game data model 2 (game-session API version 14) with isolated fixtures.
+"""Local MySQL/HTTP audit of game data model 2 (game-session API version 15) with isolated fixtures.
 
 Creates a temporary administrator and temporary members' accounts, exercises the game-session, controller, member,
 request, joker, timetable and status endpoints directly and, with ``--tool-source``, through Traccar Tool's model-2
@@ -139,8 +139,14 @@ class Game:
     def own_jokers(self, key):
         return api.request("GET", "/game-jokers", credentials=self.credentials[key])
 
-    def inventory(self, key, joker):
-        return next(item for item in self.own_jokers(key)["inventories"] if item["type"] == joker)
+    def inventory(self, key, joker, duration=None):
+        """The member's inventory of a joker type. A timed type has one item per held duration (API 15): name the
+        ``duration`` in seconds when the member may hold several."""
+        items = [item for item in self.own_jokers(key)["inventories"] if item["type"] == joker]
+        if duration is not None:
+            items = [item for item in items if item["durationSeconds"] == duration]
+        assert len(items) == 1, (key, joker, duration, items)
+        return items[0]
 
     def submit(self, key, body, expected=200):
         return api.request("POST", "/game-requests", body, credentials=self.credentials[key], expected=expected)
@@ -159,34 +165,37 @@ class Game:
         return self.effects(requests=[{"id": request_id, "status": "succeeded", "message": message}],
                             operations=list(operations), **parts)
 
-    def ledger(self, joker=None):
+    def ledger(self, joker=None, duration=None):
         entries = api.request("GET", f"/game-sessions/{self.id}/jokers/ledger")
-        return [entry["kind"] for entry in entries if joker is None or entry["type"] == joker]
+        return [entry["kind"] for entry in entries if (joker is None or entry["type"] == joker)
+                and (duration is None or entry["durationSeconds"] == duration)]
 
     def reconcile(self):
         """Every joker balance equals the sum of its ledger entries (granted = grants - revocations, used = uses +
-        uses beyond the allocation), and every use has its consumed reservation."""
+        uses beyond the allocation), and every use has its consumed reservation; timed jokers (API 15) are kept per
+        duration."""
         def rows(statement):
             return [line.split("\t") for line in api.sql(statement).splitlines() if line]
 
         session = int(self.id)
         stored, ledger, consumed = {}, {}, {}
-        for member, joker, granted, used in rows(
-                f"SELECT memberid, type, granted, used FROM tc_game_jokers WHERE gamesessionid = {session}"
-                " UNION ALL SELECT NULL, type, granted, used FROM tc_game_joker_pools"
+        for member, joker, duration, granted, used in rows(
+                "SELECT memberid, type, durationseconds, granted, used FROM tc_game_jokers"
+                f" WHERE gamesessionid = {session}"
+                " UNION ALL SELECT NULL, type, 0, granted, used FROM tc_game_joker_pools"
                 f" WHERE gamesessionid = {session}"):
-            stored[(member, joker)] = (int(granted), int(used))
+            stored[(member, joker, duration)] = (int(granted), int(used))
         signs = {"grant": (1, 0), "revoke": (-1, 0), "use": (0, 1), "overuse": (0, 1)}
-        for member, joker, kind, total in rows(
-                f"SELECT memberid, type, kind, SUM(quantity) FROM tc_game_joker_ledger WHERE gamesessionid = {session}"
-                " GROUP BY memberid, type, kind"):
-            granted, used = ledger.get((member, joker), (0, 0))
+        for member, joker, duration, kind, total in rows(
+                "SELECT memberid, type, durationseconds, kind, SUM(quantity) FROM tc_game_joker_ledger"
+                f" WHERE gamesessionid = {session} GROUP BY memberid, type, durationseconds, kind"):
+            granted, used = ledger.get((member, joker, duration), (0, 0))
             grant_sign, use_sign = signs.get(kind, (0, 0))
-            ledger[(member, joker)] = (granted + grant_sign * int(total), used + use_sign * int(total))
-        for member, joker, total in rows(
-                f"SELECT memberid, type, COUNT(*) FROM tc_game_joker_reservations WHERE gamesessionid = {session}"
-                " AND status = 'consumed' GROUP BY memberid, type"):
-            consumed[(member, joker)] = int(total)
+            ledger[(member, joker, duration)] = (granted + grant_sign * int(total), used + use_sign * int(total))
+        for member, joker, duration, total in rows(
+                "SELECT memberid, type, durationseconds, COUNT(*) FROM tc_game_joker_reservations"
+                f" WHERE gamesessionid = {session} AND status = 'consumed' GROUP BY memberid, type, durationseconds"):
+            consumed[(member, joker, duration)] = int(total)
         differences = []
         for key in {**stored, **ledger, **consumed}:
             balance = stored.get(key, (0, 0))
@@ -272,7 +281,7 @@ def audit_http(fixtures, user_credentials):
     """Admin-only access, revisions, encryption at rest, timetable identity by member, logs, cascading deletion."""
     api.request("GET", "/game-sessions", credentials=user_credentials, expected=403)
     api.request("GET", "/game-sessions/capabilities", credentials=user_credentials, expected=403)
-    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 14}
+    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 15}
     session_id = api.create_game_session("http", {"pings_per_speedhunt": 4})
     api.request("POST", "/game-sessions", {"name": api.PREFIX + "-http", "schemaVersion": 5, "config": {}},
                 expected=409)
@@ -683,15 +692,36 @@ def last_event_id(game):
     return api.request("GET", f"/game-sessions/{game.id}/timetable")["execution"]["lastEventId"] or 0
 
 
+def _moment(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
 def audit_breaks(game, tool_source=None):
-    """Break jokers: a configured duration, one refusal for everyone during speedhunts, the computed break, which
-    the server ends at its deadline."""
+    """Break jokers of their own durations (API 15): none without a duration, two durations held side by side, a
+    request that must choose one, one refusal for everyone during speedhunts, the computed break lasting its own
+    joker's length, which the server ends at its deadline."""
+    short, long = 6, 15
     grant = {"memberId": game.member_id("anna"), "type": "break", "quantity": 1, "reason": "audit"}
     change = f"/game-sessions/{game.id}/jokers/change"
-    assert "break duration" in refusal(change, grant)
-    # A 15-second break, so the audit sees the server end it.
-    api.config(game.id, {"pings_per_speedhunt": 4, "break_duration_minutes": 0.25})
-    game.change("anna", "break", 2)
+    # Without a default duration in the settings or a duration in the grant, no break joker is granted.
+    assert "Set a default break duration" in api.refusal("POST", change, grant), "a grant needs a duration"
+    for invalid in (0, 86401):
+        api.request("POST", change, {**grant, "durationSeconds": invalid}, expected=400)
+    api.request("POST", change, {**grant, "type": "hunterPositions", "durationSeconds": 10}, expected=400)
+    # One joker each of two durations: inventories, receipts and the ledger keep them apart.
+    game.change("anna", "break", 1, durationSeconds=short)
+    game.change("anna", "break", 1, durationSeconds=long)
+    held = [item for item in game.own_jokers("anna")["inventories"] if item["type"] == "break"]
+    assert [item["durationSeconds"] for item in held] == [short, long], held
+    assert all(item["granted"] == 1 and item["available"] == 1 for item in held), held
+    overview = [item for item in api.request("GET", f"/game-sessions/{game.id}/jokers")["inventories"]
+                if item["type"] == "break" and item["memberId"] == game.member_id("anna")]
+    assert [item["durationSeconds"] for item in overview] == [short, long], overview
+    grants = [entry["durationSeconds"] for entry in api.request("GET", f"/game-sessions/{game.id}/jokers/ledger")
+              if entry["type"] == "break" and entry["kind"] == "grant"]
+    assert sorted(grants) == [short, long], grants
+    assert all(item["durationSeconds"] is None for item in game.own_jokers("anna")["inventories"]
+               if item["type"] == "hunterPositions"), "an untimed joker has no duration"
     last = last_event_id(game)
 
     pause = {"type": "jokerBreak"}
@@ -703,28 +733,44 @@ def audit_breaks(game, tool_source=None):
     on_other = refusal("/game-requests", pause, game.credentials["anna"])
     game.end_run("ben")
     assert on_self == on_other == BREAK_UNAVAILABLE, (on_self, on_other)
-    assert game.inventory("anna", "break")["reserved"] == 0, "a refused break reserves nothing"
+    assert game.inventory("anna", "break", short)["reserved"] == 0, "a refused break reserves nothing"
 
-    request = game.submit("anna", pause)
+    # With two durations held the request must choose one that has an available joker.
+    creds = game.credentials["anna"]
+    assert api.refusal("POST", "/game-requests", pause, credentials=creds) == f"Choose a duration: {short} s, {long} s"
+    wrong = {**pause, "parameters": {"durationSeconds": 7}}
+    assert api.refusal("POST", "/game-requests", wrong, credentials=creds) \
+        == f"No break joker of this duration is available; choose {short} s, {long} s"
+    api.request("POST", "/game-requests", {**pause, "parameters": {"durationSeconds": 0}}, credentials=creds,
+                expected=400)
+    assert all(item["reserved"] == 0 for item in game.own_jokers("anna")["inventories"] if item["type"] == "break")
+
+    request = game.submit("anna", {**pause, "parameters": {"durationSeconds": long}})
     assert request["targetMemberId"] == game.member_id("anna") and request["type"] == "jokerBreak", request
-    assert game.inventory("anna", "break")["reserved"] == 1
+    assert request["parameters"]["durationSeconds"] == long, request
+    assert game.inventory("anna", "break", long)["reserved"] == 1
+    assert game.inventory("anna", "break", short)["reserved"] == 0
     if tool_source:
-        run_break_through_tool(tool_source, game, 0.25)
+        run_break_through_tool(tool_source, game, long)
         active = [item for item in api.request("GET", f"/game-sessions/{game.id}/jokers")["reservations"]
                   if item["type"] == "break" and item["status"] == "reserved"]
         assert not active, active
     else:
         game.claim(request["id"])
-        game.succeed(request["id"], "Your break runs for 15 s.",
+        game.succeed(request["id"], f"Your break runs for {long} s.",
                      operations=[{"type": "breakStarted", "requestId": request["id"]}])
+    began = time.time()
     done = next(item for item in game.requests("anna") if item["id"] == request["id"])
     assert done["status"] == "succeeded", done
-    inventory = game.inventory("anna", "break")
-    assert inventory["used"] == 1 and inventory["reserved"] == 0 and inventory["available"] == 1, inventory
+    inventory = game.inventory("anna", "break", long)
+    assert inventory["used"] == 1 and inventory["reserved"] == 0 and inventory["available"] == 0, inventory
+    assert game.inventory("anna", "break", short)["available"] == 1, "the other duration stays untouched"
 
     # The participant sees their own break and its deadline; hunters see who is on a break.
     own = game.status("anna")["status"]
     assert own["break"]["active"] and own["break"]["endsAt"], own
+    # The break lasts its joker's duration, not any session setting (the Tool starts it with whole seconds).
+    assert abs((_moment(own["break"]["endsAt"]) - _moment(own["break"]["startedAt"])).total_seconds() - long) <= 1, own
     assert "participants" not in own
     assert not game.status("ben")["status"]["break"]["active"], "a break is private to its owner"
     hunter_view = game.participant("hunter", "anna")
@@ -741,23 +787,56 @@ def audit_breaks(game, tool_source=None):
     active = [item for item in snapshot["state"]["breaks"] if item["state"] == "active"]
     assert len(active) == 1, snapshot["state"]["breaks"]
     break_id = active[0]["id"]
+    assert active[0]["durationSeconds"] == long, active[0]
+    # A breakStarted names no deadline any more.
+    game.effects(operations=[{"type": "breakStarted", "requestId": request["id"], "deadline": _iso(
+        datetime.now(timezone.utc) + timedelta(minutes=1))}], expected=400)
     for operation in ({"type": "breakEnded", "breakId": break_id}, {"type": "breakWaiting", "breakId": break_id},
                       {"type": "breakMissed", "breakId": break_id}, {"type": "breakStarted", "breakId": break_id}):
         game.effects(operations=[operation], expected=400)
-    deadline = time.time() + 30
+    deadline = time.time() + 40
     while time.time() < deadline and game.status("anna")["status"]["break"]["active"]:
         time.sleep(1)
     assert not game.status("anna")["status"]["break"]["active"]
+    assert time.time() - began >= long - 3, "the break ended before its own length"
     ended = [item for item in break_events(game, last) if item["data"]["breakId"] == break_id]
     assert [item["data"]["type"] for item in ended] == ["ended"], ended
     assert ended[0]["data"]["endReason"] == "deadline" and ended[0]["data"]["memberId"] == game.member_id("anna")
     assert ended[0]["message"] == "The break of Anna ended (time is up).", ended[0]
-    api.config(game.id, {"pings_per_speedhunt": 4, "break_duration_minutes": 15})
     resumed = game.submit("hunter", {**ping, "baseRevision": game.revision("anna")})
     api.request("POST", f"/game-requests/{resumed['id']}/cancel", {}, credentials=game.credentials["hunter"])
-    kinds = game.ledger("break")
-    assert kinds[:3] == ["use", "reserve", "grant"], kinds
-    game.change("anna", "break", -1)
+
+    # The remaining joker is of the other duration: a request without a duration takes it (the only one held with
+    # an available joker), and that break ends after its own, shorter length.
+    last = last_event_id(game)
+    request = game.submit("anna", pause)
+    assert request["parameters"]["durationSeconds"] == short, request
+    game.claim(request["id"])
+    game.succeed(request["id"], f"Your break runs for {short} s.",
+                 operations=[{"type": "breakStarted", "requestId": request["id"]}])
+    began = time.time()
+    own = game.status("anna")["status"]["break"]
+    assert own["active"] and abs((_moment(own["endsAt"]) - _moment(own["startedAt"])).total_seconds() - short) <= 1, own
+    deadline = time.time() + 30
+    while time.time() < deadline and game.status("anna")["status"]["break"]["active"]:
+        time.sleep(0.5)
+    assert not game.status("anna")["status"]["break"]["active"]
+    assert short - 3 <= time.time() - began < long, "the short break must end after its own length"
+    assert [item["data"]["type"] for item in break_events(game, last)] == ["ended"]
+    for duration in (short, long):
+        assert game.ledger("break", duration)[:3] == ["use", "reserve", "grant"], game.ledger("break", duration)
+        assert game.inventory("anna", "break", duration)["used"] == 1
+
+    # A revocation names the duration once several are held with unused jokers.
+    game.change("anna", "break", 1, durationSeconds=short)
+    game.change("anna", "break", 1, durationSeconds=long)
+    assert api.refusal("POST", change, {**grant, "quantity": -1}) \
+        == f"Choose the duration to revoke: {short} s, {long} s"
+    game.change("anna", "break", -1, durationSeconds=short)
+    game.change("anna", "break", -1, durationSeconds=long)
+    assert all(item["available"] == 0 for item in game.own_jokers("anna")["inventories"] if item["type"] == "break")
+    # The default duration of the settings only fills a grant that names none.
+    api.config(game.id, {"pings_per_speedhunt": 4, "break_duration_minutes": 15})
     audit_planned_breaks(game, tool_source)
 
 
@@ -781,19 +860,28 @@ def audit_planned_breaks(game, tool_source=None):
     planned_breaks = plans()
     assert len(planned_breaks) == 1 and planned_breaks[0]["startsAt"] == _iso(later), planned_breaks
     assert planned_breaks[0]["state"] == "planned" and planned_breaks[0]["plannedBy"] == "participant"
-    inventory = game.inventory("anna", "break")
+    # The plan carries its joker's own duration (the default of the settings filled the grant).
+    assert planned_breaks[0]["durationSeconds"] == 900, planned_breaks
+    inventory = game.inventory("anna", "break", 900)
     assert inventory["reserved"] == 1 and inventory["available"] == 0, inventory
     # Private: hunters and other players see neither the plan nor the request.
     for key in ("hunter", "ben", "spectator"):
         assert _iso(later) not in json.dumps(game.status(key)), key
         assert all(item["type"] != "jokerBreak" for item in game.requests(key))
-    # Breaks of one participant never overlap.
+    # Breaks of one participant never overlap, each by its own duration. The server resolves the duration first, so a
+    # second joker is held while the overlap is probed (and taken back).
+    game.change("anna", "break", 1, durationSeconds=900)
     overlapping = {"type": "jokerBreak", "parameters": {"startsAt": _iso(later + timedelta(minutes=5))}}
     assert refusal("/game-requests", overlapping, game.credentials["anna"]).startswith("This break would overlap")
+    after = {"type": "jokerBreak", "parameters": {"startsAt": _iso(later + timedelta(minutes=16))}}
+    probe = game.submit("anna", after)
+    assert probe["parameters"]["durationSeconds"] == 900, "a break 16 min later does not overlap one of 15 min"
+    api.request("POST", f"/game-requests/{probe['id']}/cancel", {}, credentials=game.credentials["anna"])
+    game.change("anna", "break", -1, durationSeconds=900)
     reservation = planned_breaks[0]["reservationId"]
     assert api.request("POST", f"/game-jokers/reservations/{reservation}/cancel", {},
                        credentials=game.credentials["anna"])["status"] == "released"
-    assert plans() == [] and game.inventory("anna", "break")["available"] == 1
+    assert plans() == [] and game.inventory("anna", "break", 900)["available"] == 1
 
     # An operator plans breaks: with the available joker, then beyond the allocation only when confirmed.
     first = api.request("POST", plan_endpoint, {"memberId": game.member_id("anna"), "startsAt": _iso(later)})
@@ -803,14 +891,18 @@ def audit_planned_breaks(game, tool_source=None):
     second_start = later + timedelta(hours=1)
     api.request("POST", plan_endpoint, {"memberId": game.member_id("anna"), "startsAt": _iso(second_start)},
                 expected=409)
+    # Beyond the allocation the operator picks any duration (here 20 min, not the default 15).
     second = api.request("POST", plan_endpoint, {"memberId": game.member_id("anna"),
-                                                 "startsAt": _iso(second_start), "overAllocate": True})
+                                                 "startsAt": _iso(second_start), "overAllocate": True,
+                                                 "durationSeconds": 1200})
     # A member's fenced write answers 403: a failed lease check tells only administrators about the lease.
     api.request("POST", plan_endpoint, {"memberId": game.member_id("anna"), "startsAt": _iso(later)},
                 credentials=game.credentials["anna"], expected=403)
     by_start = {item["startsAt"]: item for item in plans()}
     assert set(by_start) == {_iso(later), _iso(second_start)}, by_start
     assert all(item["plannedBy"] == "operator" for item in by_start.values())
+    assert (by_start[_iso(later)]["durationSeconds"], by_start[_iso(second_start)]["durationSeconds"]) == (900, 1200), \
+        by_start
     first_break, second_break = by_start[_iso(later)]["breakId"], by_start[_iso(second_start)]["breakId"]
     assert first and second
     # Operator plans cannot be cancelled by the participant (no reservation of their own request).
@@ -821,7 +913,7 @@ def audit_planned_breaks(game, tool_source=None):
                                   "detail": "Cancelled by the operator"}])
     game.effects(operations=[{"type": "breakCancelled", "breakId": first_break}], expected=409)
     assert plans() == []
-    inventory = game.inventory("anna", "break")
+    inventory = game.inventory("anna", "break", 900)
     assert inventory["reserved"] == 0 and inventory["overAllocated"] == 0, inventory
     if tool_source:
         sys.path.insert(0, tool_source)
@@ -837,7 +929,8 @@ def audit_break_timers(game):
     api.config(game.id, {"pings_per_speedhunt": 4, "break_duration_minutes": 0.2})
     ben, sue = game.member_id("ben"), game.member_id("sue")
     game.change("ben", "break", 1)
-    game.change("sue", "break", 1)
+    # Ben's joker takes the default duration (12 s); Sue's is granted a 9 s one, whatever the default is.
+    game.change("sue", "break", 1, durationSeconds=9)
     # Dora's tracker never sends a position: her Live Ping reaches nobody and ends at its deadline.
     dora = game.add("dora", "player", "Dora")["id"]
     last = last_event_id(game)
@@ -848,6 +941,7 @@ def audit_break_timers(game):
     ben_break = started["operations"][0]["id"]
     sue_start = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=6)
     api.request("POST", f"/game-sessions/{game.id}/jokers/breaks", {"memberId": sue, "startsAt": _iso(sue_start)})
+    assert game.status("sue")["status"]["plannedBreaks"][0]["durationSeconds"] == 9
     sue_break = next(item["breakId"] for item in game.status("sue")["status"]["plannedBreaks"])
     live = game.effects(operations=[{
         "type": "liveUploadStarted", "purpose": "speedhuntPing", "sourceMemberId": dora, "toHunters": True,
@@ -880,9 +974,9 @@ def audit_break_timers(game):
         assert start["startedAt"] >= live_end["occurredAt"][:19], (start, live_end)
         length = (datetime.fromisoformat(start["deadline"].replace("Z", "+00:00"))
                   - datetime.fromisoformat(start["startedAt"].replace("Z", "+00:00"))).total_seconds()
-        assert length == 12, start
+        assert length == 9, start
         assert end["endReason"] == "deadline", end
-        assert game.inventory("sue", "break")["used"] == 1 and game.inventory("ben", "break")["used"] == 1
+        assert game.inventory("sue", "break", 9)["used"] == 1 and game.inventory("ben", "break", 12)["used"] == 1
     finally:
         api.acquire_controller(resume=epoch)
     assert api.CONTROLLER["epoch"] == epoch + 1
@@ -1660,8 +1754,9 @@ def audit_tool_requests(tool_source, game):
     game.end_run("ben")
 
 
-def run_break_through_tool(tool_source, game, minutes):
-    """The Tool's request processor and break service approve the break and start it with the outcome."""
+def run_break_through_tool(tool_source, game, seconds):
+    """The Tool's request processor and break service approve the break and start it with the outcome; the break
+    lasts the duration the request names (its joker's, API 15), not a session setting."""
     from traccar_game_manager.application.game_actions.breaks import BreakService
     from traccar_game_manager.application.game_requests.processor import (
         GameRequestProcessor, RequestCheck, RequestResult)
@@ -1672,7 +1767,7 @@ def run_break_through_tool(tool_source, game, minutes):
             return datetime.now(timezone.utc)
 
     client, gateway = tool_gateway(tool_source, game)
-    settings = normalize_game_settings({"break_duration_minutes": minutes})
+    settings = normalize_game_settings({})
     breaks = BreakService({}, clock=Clock())
     tracker = game.trackers["anna"]["id"]
     logs = []
@@ -1683,19 +1778,19 @@ def run_break_through_tool(tool_source, game, minutes):
                 if member_id == game.member_id("anna") else None
 
         def check(self, kind, item, parameters):
-            return RequestCheck(error=breaks.activation_error(item["id"], settings=settings,
-                                                              speedhunt_running=False))
+            return RequestCheck(error=breaks.activation_error(
+                item["id"], duration_seconds=parameters.get("durationSeconds"), speedhunt_running=False))
 
         def execute(self, kind, item, parameters):
-            record = breaks.start(item["id"], settings=settings)
-            operation = {"type": "breakStarted", "requestId": int(parameters["requestId"]),
-                         "deadline": _iso(record.ends_at)}
+            record = breaks.start(item["id"], duration_seconds=parameters.get("durationSeconds"))
+            # The server sets the deadline (now + the joker's duration); a breakStarted with one is refused.
+            operation = {"type": "breakStarted", "requestId": int(parameters["requestId"])}
 
             def recorded(outcome):
                 result = next(entry for entry in outcome["operations"] if entry["operation"] == "breakStarted")
                 breaks.identify(item["id"], result["id"])
 
-            return RequestResult(True, f"Your break runs for {minutes} min.", operations=(operation,),
+            return RequestResult(True, f"Your break runs for {seconds} s.", operations=(operation,),
                                  on_outcome=recorded)
 
     def revisions():
@@ -1709,9 +1804,10 @@ def run_break_through_tool(tool_source, game, minutes):
     processor.approve(awaiting[0]["id"])
     record = breaks.get(tracker)
     assert record is not None and record.break_id, (record, logs)
-    # The server keeps the Tool's deadline.
+    assert (record.ends_at - record.started_at).total_seconds() == seconds, record
+    # The server set the deadline itself: its start is a moment after the Tool's estimate, its length the same.
     own = game.status("anna")["status"]["break"]
-    assert own["active"] and own["endsAt"].startswith(_iso(record.ends_at)[:19]), (own, record)
+    assert own["active"] and abs((_moment(own["endsAt"]) - record.ends_at).total_seconds()) <= 5, (own, record)
     return record
 
 
@@ -1803,7 +1899,7 @@ def main(tool_source=None):
         if tool_source:
             audit_one_off_pings(tool_source, game)
             audit_tool(tool_source)
-        print("MySQL/HTTP game-session audit passed: admin-only access, API version 14, the device list (stored "
+        print("MySQL/HTTP game-session audit passed: admin-only access, API version 15, the device list (stored "
               "trimmed, retry, 409, 422 with every failing row, fenced while running, deleted with its session), "
               "one-off pings as "
               "intents through the Tool (manual, speedhunt static and operator fake, relay with its joker and "

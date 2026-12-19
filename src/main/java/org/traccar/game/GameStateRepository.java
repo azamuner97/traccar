@@ -31,7 +31,7 @@ public final class GameStateRepository {
     private static final String PINGS = "SELECT id, runid, number, mode, source, sentat, requestid, fakeplanid"
             + " FROM tc_game_speedhunt_pings";
     private static final String BREAKS = "SELECT id, memberid, state, plannedstart, startedat, deadline, endedat,"
-            + " plannedby, requestid, reservationid FROM tc_game_breaks";
+            + " plannedby, requestid, reservationid, durationseconds FROM tc_game_breaks";
     private static final String UPLOADS = "SELECT id, purpose, sourcememberid, recipientmemberid, pingid, tohunters,"
             + " toplayers, tosupporters, intervalseconds, startedat, deadline, lastsampleat, endedat, state,"
             + " endreason, reason, requestid, reservationid, usejoker, overallocate, pingnumber, startedby, laststatus,"
@@ -63,7 +63,8 @@ public final class GameStateRepository {
         return new GameState.Break(rows.getLong("id"), rows.getLong("memberid"), rows.getString("state"),
                 GameTime.get(rows, "plannedstart"), GameTime.get(rows, "startedat"), GameTime.get(rows, "deadline"),
                 GameTime.get(rows, "endedat"), rows.getString("plannedby"),
-                GameTransaction.longOrNull(rows, "requestid"), GameTransaction.longOrNull(rows, "reservationid"));
+                GameTransaction.longOrNull(rows, "requestid"), GameTransaction.longOrNull(rows, "reservationid"),
+                rows.getInt("durationseconds"));
     }
 
     private static GameState.LiveUpload upload(ResultSet rows) throws SQLException {
@@ -242,21 +243,23 @@ public final class GameStateRepository {
                 sessionId);
     }
 
+    /** Inserts a planned break lasting {@code durationSeconds}, its reservation's duration. */
     public static long insertPlannedBreak(GameTransaction transaction, long sessionId, long memberId,
-                                          Instant plannedStart, String plannedBy, Long requestId, long reservationId)
-            throws SQLException {
+                                          Instant plannedStart, int durationSeconds, String plannedBy, Long requestId,
+                                          long reservationId) throws SQLException {
         return transaction.insert("INSERT INTO tc_game_breaks (gamesessionid, memberid, state, plannedstart,"
-                + " plannedby, requestid, reservationid) VALUES (?, ?, ?, ?, ?, ?, ?)", sessionId, memberId,
-                GameState.PLANNED, plannedStart, plannedBy, requestId, reservationId);
+                + " durationseconds, plannedby, requestid, reservationid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", sessionId,
+                memberId, GameState.PLANNED, plannedStart, durationSeconds, plannedBy, requestId, reservationId);
     }
 
+    /** Inserts an active break of {@code durationSeconds}, its reservation's duration, ending at {@code deadline}. */
     public static long insertActiveBreak(GameTransaction transaction, long sessionId, long memberId,
-                                         Instant deadline, String plannedBy, Long requestId, Long reservationId)
-            throws SQLException {
+                                         Instant deadline, int durationSeconds, String plannedBy, Long requestId,
+                                         Long reservationId) throws SQLException {
         return transaction.insert("INSERT INTO tc_game_breaks (gamesessionid, memberid, state, startedat, deadline,"
-                + " plannedby, requestid, reservationid, activememberid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                sessionId, memberId, GameState.ACTIVE, transaction.now(), deadline, plannedBy, requestId,
-                reservationId, memberId);
+                + " durationseconds, plannedby, requestid, reservationid, activememberid)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sessionId, memberId, GameState.ACTIVE, transaction.now(),
+                deadline, durationSeconds, plannedBy, requestId, reservationId, memberId);
     }
 
     public static void waitBreak(GameTransaction transaction, long sessionId, long breakId) throws SQLException {

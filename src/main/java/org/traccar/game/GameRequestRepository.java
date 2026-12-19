@@ -153,7 +153,8 @@ public final class GameRequestRepository {
                     Instant now = transaction.now();
                     Instant from = (start.isAfter(now) ? start : now).truncatedTo(ChronoUnit.SECONDS);
                     GameStateRepository.insertPlannedBreak(transaction, request.gameSessionId(),
-                            request.targetMemberId(), from, GameState.BY_PARTICIPANT, request.id(), reservation.id());
+                            request.targetMemberId(), from, reservation.durationSeconds(), GameState.BY_PARTICIPANT,
+                            request.id(), reservation.id());
                 }
             } else {
                 GameJokerRepository.consume(transaction, reservation, null, null);

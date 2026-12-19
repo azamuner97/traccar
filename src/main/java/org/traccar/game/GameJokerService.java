@@ -21,11 +21,14 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Jokers of data model 2: players and supporters hold "Get hunter positions", fake ping and break jokers; the
- * hunters share a pool of speedhunt jokers.
+ * Jokers of data model 2: players and supporters hold "Get hunter positions", fake ping, break and hunter proximity
+ * jokers; the hunters share a pool of speedhunt jokers.
  *
  * <ul>
  * <li>Operators grant and revoke unused quantities; every change is in the ledger in the same transaction.</li>
+ * <li>Break and hunter proximity jokers are timed ({@link GameJokerRepository#TIMED_TYPES}): each grant fixes their
+ * duration, inventories are kept per type and duration, and a use names its duration
+ * ({@link #resolveDuration}).</li>
  * <li>A request reserves a use; a succeeded request uses it, except that fake pings, planned breaks and pool
  * jokers are armed and used when they take effect. Any other end returns it.</li>
  * <li>A fake ping is planned on one of the owner's timetable pings, on a ping of the next speedhunt (it binds to
@@ -33,6 +36,10 @@ import java.util.Set;
  * <li>A planned break lives in its break row; its reservation holds the joker until it starts.</li>
  * <li>Fake plans, unused inventories and planned breaks are private to their owner and the operators; joker
  * invalidations reach only them (and the hunters for their pool).</li>
+ * <li>A hunter proximity joker starts now, with a {@code jokerHunterProximity} request or by an operator
+ * ({@link #startHunterProximity}), and ends at its deadline, with a catch or retirement, or when an operator stops
+ * it ({@link #stopHunterProximity}); a used joker is never returned. Its holder, the operators and the spectators
+ * see it; the hunters never do.</li>
  * </ul>
  */
 @Singleton
@@ -45,9 +52,18 @@ public class GameJokerService {
     /** Bound speedhunt fakes listed for an owner, and for the operators across the session. */
     static final int BOUND_FAKES_OWN = 5;
     static final int BOUND_FAKES_OVERVIEW = 50;
+    /** How long an ended hunter proximity joker stays in the operators' overview. */
+    static final long ENDED_HUNTER_PROXIMITY_SECONDS = 3600;
+    public static final String RADIUS_REQUIRED = "Set an alert radius in the game settings first";
+    public static final String RADIUS_IN_USE = "The alert radius cannot be cleared while members hold, have reserved"
+            + " or have on hunter proximity jokers";
 
-    public record Inventory(Long memberId, String type, int granted, int used, int reserved, int available,
-                            int overAllocated) {
+    /**
+     * One inventory: a member's type and duration, or the pool. {@code durationSeconds} is null for untimed types,
+     * and for the empty item a timed type shows while the member holds no duration of it.
+     */
+    public record Inventory(Long memberId, String type, Integer durationSeconds, int granted, int used, int reserved,
+                            int available, int overAllocated) {
     }
 
     /** A fake's plan; {@code boundRunId} is the opaque run reference, shown to operators only. */
@@ -60,9 +76,14 @@ public class GameJokerService {
     public record PlannedBreak(long breakId, Instant startsAt, String state, String plannedBy) {
     }
 
-    /** A reservation with its plan: {@code armed} plans have no open request any more. */
+    /**
+     * A reservation with its plan: {@code armed} plans have no open request any more. {@code durationSeconds} is
+     * the reserved joker's duration, null for untimed types.
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Reservation(long id, Long memberId, String type, Long requestId, String status, boolean armed,
+    public record Reservation(long id, Long memberId, String type,
+                              @JsonInclude(JsonInclude.Include.ALWAYS) Integer durationSeconds, Long requestId,
+                              String status, boolean armed,
                               boolean overAllocated, Instant createdAt, String use, FakePlan fake,
                               PlannedBreak plannedBreak) {
     }
@@ -70,21 +91,54 @@ public class GameJokerService {
     public record FakeEntry(long entryId, Instant scheduledAt, boolean taken) {
     }
 
+    /**
+     * A hunter proximity joker for the operators: {@code state} {@code active} or {@code ended} (one past its
+     * deadline is shown ended at its deadline, with {@code endReason} {@code deadline}); {@code requestId} is null for
+     * an operator's start; {@code overAllocated} when its use was beyond the allocation.
+     */
+    public record HunterProximity(long id, long memberId, String state, Instant startedAt, Instant deadline,
+                                  int durationSeconds, Instant endedAt, String endReason, Long requestId,
+                                  Long reservationId, boolean overAllocated) {
+    }
+
+    /** The holder's active hunter proximity joker: the operators' object without the request and reservation. */
+    public record OwnHunterProximity(long id, long memberId, String state, Instant startedAt, Instant deadline,
+                                     int durationSeconds, Instant endedAt, String endReason, boolean overAllocated) {
+    }
+
+    /**
+     * {@code hunterProximity}: the active hunter proximity jokers and those that ended in the last hour, newest
+     * first.
+     */
     public record Overview(List<Inventory> inventories, List<Reservation> reservations,
-                           List<Reservation> boundFakes) {
+                           List<Reservation> boundFakes, List<HunterProximity> hunterProximity) {
     }
 
-    /** {@code pingsPerSpeedhunt}: the ping limit a speedhunt fake must stay within (null: no limit). */
+    /**
+     * {@code pingsPerSpeedhunt}: the ping limit a speedhunt fake must stay within (null: no limit);
+     * {@code hunterProximity}: the owner's active hunter proximity joker, or null.
+     */
     public record Own(List<Inventory> inventories, List<Reservation> reservations, List<FakeEntry> timetableEntries,
-                      Integer pingsPerSpeedhunt) {
+                      Integer pingsPerSpeedhunt, OwnHunterProximity hunterProximity) {
     }
 
-    public record LedgerEntry(long id, Long memberId, String type, String kind, int quantity, Long requestId,
-                              Long reservationId, String actor, String detail, Instant occurredAt) {
+    /** The hunters' pool: {@link Own} without the hunter proximity joker, which hunters never see. */
+    public record Pool(List<Inventory> inventories, List<Reservation> reservations, List<FakeEntry> timetableEntries,
+                       Integer pingsPerSpeedhunt) {
     }
 
-    /** A grant (positive) or revocation (negative) for a member, or for the hunters' pool (no member). */
-    public record Change(Long memberId, String type, Integer quantity, String reason) {
+    /** A ledger entry; {@code durationSeconds} is null for untimed types. */
+    public record LedgerEntry(long id, Long memberId, String type, Integer durationSeconds, String kind, int quantity,
+                              Long requestId, Long reservationId, String actor, String detail, Instant occurredAt) {
+    }
+
+    /**
+     * A grant (positive) or revocation (negative) for a member, or for the hunters' pool (no member).
+     * {@code durationSeconds} names the duration of timed types: a grant without one takes the default from the
+     * settings; a revocation without one takes the member's only duration with unused jokers. Untimed types have
+     * none.
+     */
+    public record Change(Long memberId, String type, Integer quantity, Integer durationSeconds, String reason) {
     }
 
     /** An operator's direct use, such as a manual hunter relay. */
@@ -143,22 +197,119 @@ public class GameJokerService {
         }
     }
 
+    // Durations ---------------------------------------------------------------------------------------------
+
+    /** A duration as the API shows it: null for untimed types. */
+    static Integer apiDuration(String type, int durationSeconds) {
+        return GameJokerRepository.timed(type) ? durationSeconds : null;
+    }
+
+    private static String label(String type) {
+        return GameJokerRepository.HUNTER_PROXIMITY.equals(type) ? "hunter proximity" : type;
+    }
+
+    /** A duration a client gave: null, or whole seconds from 1 to 24 h (400 otherwise). */
+    static Integer durationParameter(Integer durationSeconds) {
+        if (durationSeconds != null && (durationSeconds < 1
+                || durationSeconds > GameJokerRepository.MAX_DURATION_SECONDS)) {
+            throw GameErrors.invalid("A joker duration is a whole number of seconds from 1 to "
+                    + GameJokerRepository.MAX_DURATION_SECONDS);
+        }
+        return durationSeconds;
+    }
+
+    /** The default duration in seconds of a timed type from the settings; 409 when it is unset. */
+    static int defaultDuration(GameTransaction transaction, long sessionId, String type) throws SQLException {
+        Integer seconds = GameSettings.read(transaction, sessionId).defaultJokerSeconds(type);
+        if (seconds == null) {
+            throw GameErrors.conflict("Set a default " + label(type) + " duration in the game settings or give a"
+                    + " duration");
+        }
+        return seconds;
+    }
+
+    /**
+     * Resolves the duration of one use of a member's timed joker (plan 4.3): a {@code jokerBreak} or
+     * {@code jokerHunterProximity} request, an operator's break plan, or an operator's hunter proximity start. The
+     * caller holds the session lock and then reserves or uses one joker of the result.
+     * <ul>
+     * <li><b>Given:</b> {@code requested} must be a duration the member holds with at least one available joker;
+     * otherwise 409, unless {@code overAllocate} is set: then any duration from 1 s to 24 h is allowed.</li>
+     * <li><b>Single:</b> without {@code requested}, the member's only duration with an available joker.</li>
+     * <li><b>Ambiguous:</b> several such durations answer 409 "Choose a duration".</li>
+     * <li><b>Beyond the allocation:</b> with none available, {@code overAllocate} takes the default duration from
+     * the settings (409 without one); without {@code overAllocate} the answer is 409.</li>
+     * </ul>
+     * An out-of-range {@code requested} answers 400.
+     *
+     * @param type a type of {@link GameJokerRepository#TIMED_TYPES}
+     * @return the duration in whole seconds
+     */
+    public static int resolveDuration(GameTransaction transaction, long sessionId, long memberId, String type,
+                                      Integer requested, boolean overAllocate) throws SQLException {
+        if (!GameJokerRepository.timed(type)) {
+            throw new IllegalArgumentException("Not a timed joker type: " + type);
+        }
+        durationParameter(requested);
+        List<Integer> available = GameJokerRepository.availableDurations(transaction, sessionId, memberId, type);
+        if (requested != null) {
+            if (available.contains(requested) || overAllocate) {
+                return requested;
+            }
+            throw GameErrors.conflict(available.isEmpty() ? "No " + label(type) + " joker is available"
+                    : "No " + label(type) + " joker of this duration is available; choose " + choices(available));
+        }
+        if (available.size() == 1) {
+            return available.get(0);
+        }
+        if (available.size() > 1) {
+            throw GameErrors.conflict("Choose a duration: " + choices(available));
+        }
+        if (!overAllocate) {
+            throw GameErrors.conflict("No " + label(type) + " joker is available");
+        }
+        return defaultDuration(transaction, sessionId, type);
+    }
+
+    /** Durations for a message, such as "10 min, 20 min" or "90 s". */
+    private static String choices(List<Integer> durations) {
+        List<String> result = new ArrayList<>();
+        for (int seconds : durations) {
+            result.add(seconds % 60 == 0 ? seconds / 60 + " min" : seconds + " s");
+        }
+        return String.join(", ", result);
+    }
+
     // Views -------------------------------------------------------------------------------------------------
 
-    private static Inventory inventory(GameTransaction transaction, long sessionId, Long memberId, String type)
-            throws SQLException {
-        int[] balance = GameJokerRepository.balance(transaction, sessionId, memberId, type);
-        int reserved = GameJokerRepository.reservedCount(transaction, sessionId, memberId, type);
-        return new Inventory(memberId, type, balance[0], balance[1], reserved,
+    private static Inventory inventory(GameTransaction transaction, long sessionId, Long memberId, String type,
+                                       int durationSeconds) throws SQLException {
+        int[] balance = GameJokerRepository.balance(transaction, sessionId, memberId, type, durationSeconds);
+        int reserved = GameJokerRepository.reservedCount(transaction, sessionId, memberId, type, durationSeconds);
+        return new Inventory(memberId, type, apiDuration(type, durationSeconds), balance[0], balance[1], reserved,
                 Math.max(0, balance[0] - balance[1] - reserved), Math.max(0, balance[1] - balance[0]));
     }
 
+    /**
+     * A member's inventories: one item per untimed type, and for a timed type one per duration ordered by
+     * duration, or one empty item without a duration when the member holds none.
+     */
     private static List<Inventory> inventories(GameTransaction transaction, long sessionId, List<Long> memberIds)
             throws SQLException {
         List<Inventory> result = new ArrayList<>();
         for (long memberId : memberIds) {
             for (String type : GameJokerRepository.MEMBER_TYPES) {
-                result.add(inventory(transaction, sessionId, memberId, type));
+                if (!GameJokerRepository.timed(type)) {
+                    result.add(inventory(transaction, sessionId, memberId, type, GameJokerRepository.UNTIMED));
+                    continue;
+                }
+                List<Integer> durations = GameJokerRepository.durations(transaction, sessionId, memberId, type);
+                if (durations.isEmpty()) {
+                    result.add(new Inventory(memberId, type, null, 0, 0, 0, 0, 0));
+                }
+                for (int duration : durations) {
+                    result.add(inventory(transaction, sessionId, memberId, type, duration));
+                }
             }
         }
         return result;
@@ -192,7 +343,8 @@ public class GameJokerService {
                     pause.get().plannedBy());
             use = USE_PLANNED_BREAK;
         }
-        return new Reservation(item.id(), item.memberId(), item.type(), item.held() ? item.requestId() : null,
+        return new Reservation(item.id(), item.memberId(), item.type(),
+                apiDuration(item.type(), item.durationSeconds()), item.held() ? item.requestId() : null,
                 item.status(), item.armed(), item.overAllocated(), item.createdAt(), use, fake, planned);
     }
 
@@ -246,11 +398,47 @@ public class GameJokerService {
                 + " ORDER BY memberid", rows -> rows.getLong(1), sessionId));
         List<Inventory> inventories = inventories(transaction, sessionId, List.copyOf(holders));
         for (String type : GameJokerRepository.POOL_TYPES) {
-            inventories.add(inventory(transaction, sessionId, null, type));
+            inventories.add(inventory(transaction, sessionId, null, type, GameJokerRepository.UNTIMED));
+        }
+        List<HunterProximity> proximity = new ArrayList<>();
+        Instant since = transaction.now().minusSeconds(ENDED_HUNTER_PROXIMITY_SECONDS);
+        for (GameState.HunterProximity row : GameHunterProximityRepository.since(transaction, sessionId, since)) {
+            HunterProximity item = hunterProximity(transaction, sessionId, row);
+            if (item.endedAt() == null || !item.endedAt().isBefore(since)) {
+                proximity.add(item);
+            }
         }
         return new Overview(inventories,
                 views(transaction, sessionId, GameJokerRepository.reserved(transaction, sessionId, null, false), true),
-                boundFakes(transaction, sessionId, null, BOUND_FAKES_OVERVIEW, true));
+                boundFakes(transaction, sessionId, null, BOUND_FAKES_OVERVIEW, true), proximity);
+    }
+
+    /**
+     * A hunter proximity joker as the API shows it. An active row past its deadline counts as ended: it shows
+     * {@code ended} at its deadline with {@code endReason} {@code deadline}, as the server will mark it.
+     */
+    static HunterProximity hunterProximity(GameTransaction transaction, long sessionId, GameState.HunterProximity row)
+            throws SQLException {
+        boolean expired = row.active() && !row.on(transaction.now());
+        boolean overAllocated = row.reservationId() != null && GameJokerRepository.reservation(transaction,
+                sessionId, row.reservationId()).map(GameJokerRepository.Reservation::overAllocated).orElse(false);
+        return new HunterProximity(row.id(), row.memberId(), expired ? GameState.ENDED : row.state(),
+                row.startedAt(), row.deadline(), row.durationSeconds(), expired ? row.deadline() : row.endedAt(),
+                expired ? GameHunterProximityRepository.DEADLINE : row.endReason(), row.requestId(),
+                row.reservationId(), overAllocated);
+    }
+
+    /** The member's hunter proximity joker that is on now, as its holder sees it; null when none is. */
+    private static OwnHunterProximity ownHunterProximity(GameTransaction transaction, long sessionId, long memberId)
+            throws SQLException {
+        Optional<GameState.HunterProximity> row = GameHunterProximityRepository.active(transaction, sessionId,
+                memberId).filter(item -> item.on(transaction.now()));
+        if (row.isEmpty()) {
+            return null;
+        }
+        HunterProximity item = hunterProximity(transaction, sessionId, row.get());
+        return new OwnHunterProximity(item.id(), item.memberId(), item.state(), item.startedAt(), item.deadline(),
+                item.durationSeconds(), item.endedAt(), item.endReason(), item.overAllocated());
     }
 
     /**
@@ -275,19 +463,20 @@ public class GameJokerService {
                 }
             }
             return new Own(inventories(transaction, sessionId, List.of(owner.id())), reservations, entries,
-                    GameSettings.read(transaction, sessionId).pingsPerSpeedhunt());
+                    GameSettings.read(transaction, sessionId).pingsPerSpeedhunt(),
+                    ownHunterProximity(transaction, sessionId, owner.id()));
         });
     }
 
     /** The hunters' pool: its inventory and the pool jokers held by requests or armed. Every hunter sees it. */
-    public Own pool(long sessionId) throws Exception {
+    public Pool pool(long sessionId) throws Exception {
         return transactions.read(transaction -> {
             GameDocumentService.sessionExists(transaction, sessionId);
             List<Inventory> inventories = new ArrayList<>();
             for (String type : GameJokerRepository.POOL_TYPES) {
-                inventories.add(inventory(transaction, sessionId, null, type));
+                inventories.add(inventory(transaction, sessionId, null, type, GameJokerRepository.UNTIMED));
             }
-            return new Own(inventories, views(transaction, sessionId,
+            return new Pool(inventories, views(transaction, sessionId,
                     GameJokerRepository.reserved(transaction, sessionId, null, true), false), List.of(),
                     GameSettings.read(transaction, sessionId).pingsPerSpeedhunt());
         });
@@ -297,10 +486,12 @@ public class GameJokerService {
         int limit = requestedLimit <= 0 ? 200 : Math.min(requestedLimit, 1000);
         return transactions.read(transaction -> {
             GameDocumentService.sessionExists(transaction, sessionId);
-            return transaction.list("SELECT id, memberid, type, kind, quantity, requestid, reservationid, actor,"
-                    + " detail, occurredat FROM tc_game_joker_ledger WHERE gamesessionid = ? ORDER BY id DESC", limit,
+            return transaction.list("SELECT id, memberid, type, durationseconds, kind, quantity, requestid,"
+                    + " reservationid, actor, detail, occurredat FROM tc_game_joker_ledger WHERE gamesessionid = ?"
+                    + " ORDER BY id DESC", limit,
                     rows -> new LedgerEntry(rows.getLong("id"), GameTransaction.longOrNull(rows, "memberid"),
-                            rows.getString("type"), rows.getString("kind"), rows.getInt("quantity"),
+                            rows.getString("type"), apiDuration(rows.getString("type"), rows.getInt("durationseconds")),
+                            rows.getString("kind"), rows.getInt("quantity"),
                             GameTransaction.longOrNull(rows, "requestid"),
                             GameTransaction.longOrNull(rows, "reservationid"), rows.getString("actor"),
                             rows.getString("detail"), GameTime.get(rows, "occurredat")), sessionId);
@@ -309,41 +500,73 @@ public class GameJokerService {
 
     // Operator changes --------------------------------------------------------------------------------------
 
-    /** Grants (positive quantity) or revokes (negative) unused jokers; revoking never takes used or reserved ones. */
+    /**
+     * Grants (positive quantity) or revokes (negative) unused jokers; revoking never takes used or reserved ones.
+     * Timed types change the inventory of one duration ({@link Change}): a grant needs a duration or a default in the
+     * settings, a hunter proximity joker grant also an alert radius, and a revocation needs a duration while the
+     * member holds unused jokers of several.
+     */
     public Inventory change(long sessionId, Change change, String actor) throws Exception {
         if (change == null || change.quantity() == null || change.quantity() == 0
                 || Math.abs(change.quantity()) > 1000) {
             throw GameErrors.invalid("A non-zero quantity is required");
         }
         String type = type(change.type(), change.memberId());
+        boolean timed = GameJokerRepository.timed(type);
+        if (!timed && change.durationSeconds() != null) {
+            throw GameErrors.invalid("Only break and hunter proximity jokers have a duration");
+        }
+        durationParameter(change.durationSeconds());
         return transactions.write(transaction -> {
             transaction.lockSession(sessionId);
             if (change.memberId() != null) {
                 holder(transaction, sessionId, change.memberId());
             }
-            if (GameJokerRepository.BREAK.equals(type) && change.quantity() > 0
-                    && GameSettings.read(transaction, sessionId).breakMinutes() == null) {
-                throw GameErrors.conflict("Set a positive break duration in the game settings before granting break"
-                        + " jokers");
+            int duration = GameJokerRepository.UNTIMED;
+            if (timed && change.quantity() > 0) {
+                if (GameJokerRepository.HUNTER_PROXIMITY.equals(type)
+                        && GameSettings.read(transaction, sessionId).hunterProximityRadiusMeters() == null) {
+                    throw GameErrors.conflict(RADIUS_REQUIRED);
+                }
+                duration = change.durationSeconds() != null ? change.durationSeconds()
+                        : defaultDuration(transaction, sessionId, type);
+            } else if (timed) {
+                duration = revokedDuration(transaction, sessionId, change.memberId(), type, change.durationSeconds());
             }
             if (change.quantity() > 0) {
                 GameAccessRule.checkGrant(transaction, sessionId, type);
             }
-            int available = GameJokerRepository.available(transaction, sessionId, change.memberId(), type);
+            int available = GameJokerRepository.available(transaction, sessionId, change.memberId(), type, duration);
             if (change.quantity() < 0 && -change.quantity() > available) {
                 throw GameErrors.conflict("Only " + available + " unused joker(s) can be revoked");
             }
-            int[] balance = GameJokerRepository.balance(transaction, sessionId, change.memberId(), type);
-            GameJokerRepository.store(transaction, sessionId, change.memberId(), type,
+            int[] balance = GameJokerRepository.balance(transaction, sessionId, change.memberId(), type, duration);
+            GameJokerRepository.store(transaction, sessionId, change.memberId(), type, duration,
                     balance[0] + change.quantity(), balance[1]);
-            GameJokerRepository.ledger(transaction, sessionId, change.memberId(), type,
+            GameJokerRepository.ledger(transaction, sessionId, change.memberId(), type, duration,
                     change.quantity() > 0 ? GameJokerRepository.GRANT : GameJokerRepository.REVOKE,
                     Math.abs(change.quantity()), null, null, actor, change.reason());
             transaction.bumpSession();
             notifyOwners(transaction, sessionId, change.memberId() == null ? Set.of() : Set.of(change.memberId()),
                     change.memberId() == null);
-            return inventory(transaction, sessionId, change.memberId(), type);
+            return inventory(transaction, sessionId, change.memberId(), type, duration);
         });
+    }
+
+    /**
+     * The duration a revocation of a timed type takes: the given one, or else the member's only duration with
+     * unused jokers (409 when there are several).
+     */
+    private static int revokedDuration(GameTransaction transaction, long sessionId, long memberId, String type,
+                                       Integer requested) throws SQLException {
+        if (requested != null) {
+            return requested;
+        }
+        List<Integer> durations = GameJokerRepository.availableDurations(transaction, sessionId, memberId, type);
+        if (durations.size() > 1) {
+            throw GameErrors.conflict("Choose the duration to revoke: " + choices(durations));
+        }
+        return durations.isEmpty() ? GameJokerRepository.UNTIMED : durations.get(0);
     }
 
     /**
@@ -360,16 +583,16 @@ public class GameJokerService {
         }
         holder(transaction, sessionId, use.memberId());
         var used = GameJokerRepository.useDirect(transaction, sessionId, use.memberId(), use.type(),
-                Boolean.TRUE.equals(use.overAllocate()), actor, use.detail());
+                GameJokerRepository.UNTIMED, Boolean.TRUE.equals(use.overAllocate()), actor, use.detail());
         return new UseOutcome(use.memberId(), use.type(), used.overAllocated(), used.id());
     }
 
     // Planned breaks ----------------------------------------------------------------------------------------
 
     /**
-     * Whether a break of a member from {@code start} would overlap their active break, another planned or waiting
-     * break, or a break they requested. A start that has passed counts from now, and each break takes the
-     * configured duration.
+     * Whether a break of a member from {@code start} lasting {@code seconds} would overlap their active break,
+     * another planned or waiting break, or a break they requested. A start that has passed counts from now; each
+     * break takes its own duration, and a requested break the duration of its reservation.
      */
     static boolean breakOverlaps(GameTransaction transaction, long sessionId, long memberId, Instant start,
                                  long seconds) throws SQLException {
@@ -384,7 +607,7 @@ public class GameJokerService {
                 }
             } else {
                 Instant other = pause.plannedStart().isBefore(now) ? now : pause.plannedStart();
-                intervals.add(new Instant[] {other, other.plusSeconds(seconds)});
+                intervals.add(new Instant[] {other, other.plusSeconds(pause.durationSeconds())});
             }
         }
         for (GameRequest request : GameRequestRepository.open(transaction, sessionId)) {
@@ -393,7 +616,10 @@ public class GameJokerService {
                 Instant other = request.plannedBreak()
                         ? GameTime.parse(request.parameters().get("startsAt").asText(), "break start") : now;
                 Instant otherFrom = other.isBefore(now) ? now : other;
-                intervals.add(new Instant[] {otherFrom, otherFrom.plusSeconds(seconds)});
+                int duration = GameJokerRepository.ofRequest(transaction, sessionId, request.id()).stream()
+                        .mapToInt(GameJokerRepository.Reservation::durationSeconds).findFirst()
+                        .orElse(request.parameters().path("durationSeconds").asInt(0));
+                intervals.add(new Instant[] {otherFrom, otherFrom.plusSeconds(duration)});
             }
         }
         for (Instant[] interval : intervals) {
@@ -406,54 +632,106 @@ public class GameJokerService {
 
     /**
      * An operator plans a member's break inside a transaction that holds the session lock: from {@code startsAt},
-     * or now when it is missing or has passed. The break joker is reserved for the break row (no request);
-     * without an available joker the plan needs {@code overAllocate}, and its use counts beyond the allocation
-     * once the break starts.
+     * or now when it is missing or has passed, lasting the duration {@link #resolveDuration} resolves from
+     * {@code durationSeconds}. A break joker of that duration is reserved for the break row (no request); without
+     * an available joker the plan needs {@code overAllocate}, and its use counts beyond the allocation once the break
+     * starts.
      *
      * @return the planned break's ID
      */
     private static long planBreak(GameTransaction transaction, long sessionId, long memberId, Instant startsAt,
-                          boolean overAllocate, String actor) throws SQLException {
+                                  Integer durationSeconds, boolean overAllocate, String actor) throws SQLException {
         GameMember member = holder(transaction, sessionId, memberId);
-        Double minutes = GameSettings.read(transaction, sessionId).breakMinutes();
-        if (minutes == null) {
-            throw GameErrors.conflict("Set a positive break duration in the game settings first");
-        }
         if (GameStateRepository.activeCatch(transaction, sessionId, member.id()).isPresent()) {
             throw GameErrors.conflict("This participant is out of the game");
         }
+        int duration = resolveDuration(transaction, sessionId, member.id(), GameJokerRepository.BREAK,
+                durationSeconds, overAllocate);
         Instant now = transaction.now();
         Instant start = (startsAt != null && startsAt.isAfter(now) ? startsAt : now).truncatedTo(ChronoUnit.SECONDS);
-        if (breakOverlaps(transaction, sessionId, member.id(), start, GameSettings.breakSeconds(minutes))) {
+        if (breakOverlaps(transaction, sessionId, member.id(), start, duration)) {
             throw GameErrors.conflict("This break would overlap another break of this participant");
         }
         // Planning a break beyond the allocation grants a break joker in effect: hunters must see only mirrors.
         GameAccessRule.checkGrant(transaction, sessionId, GameJokerRepository.BREAK);
         boolean over = GameJokerRepository.available(transaction, sessionId, member.id(),
-                GameJokerRepository.BREAK) <= 0;
+                GameJokerRepository.BREAK, duration) <= 0;
         long reservation = GameJokerRepository.reserve(transaction, sessionId, member.id(), GameJokerRepository.BREAK,
-                null, overAllocate, actor, over ? "Planned by an operator beyond the allocation"
+                duration, null, overAllocate, actor, over ? "Planned by an operator beyond the allocation"
                         : "Planned by an operator");
         GameJokerRepository.arm(transaction,
                 GameJokerRepository.reservation(transaction, sessionId, reservation).orElseThrow(), actor);
-        return GameStateRepository.insertPlannedBreak(transaction, sessionId, member.id(), start,
+        return GameStateRepository.insertPlannedBreak(transaction, sessionId, member.id(), start, duration,
                 GameState.BY_OPERATOR, null, reservation);
     }
 
-    /** An operator plans a member's break (see {@link #planBreak(GameTransaction, long, long, Instant, boolean,
-     * String)}). */
-    public Reservation planBreak(long sessionId, long memberId, String startsAt, boolean overAllocate, String actor)
-            throws Exception {
+    /**
+     * An operator plans a member's break (see {@link #planBreak(GameTransaction, long, long, Instant, Integer,
+     * boolean, String)}); {@code startsAt} and {@code durationSeconds} are optional.
+     */
+    public Reservation planBreak(long sessionId, long memberId, String startsAt, Integer durationSeconds,
+                                 boolean overAllocate, String actor) throws Exception {
         Instant start = GameTime.parseOptional(startsAt, "break start");
+        durationParameter(durationSeconds);
         return transactions.write(transaction -> {
             transaction.lockSession(sessionId);
-            long breakId = planBreak(transaction, sessionId, memberId, start, overAllocate, actor);
+            long breakId = planBreak(transaction, sessionId, memberId, start, durationSeconds, overAllocate, actor);
             transaction.bumpSession();
             notifyOwners(transaction, sessionId, Set.of(memberId), false);
             long reservation = GameStateRepository.pause(transaction, sessionId, breakId).orElseThrow()
                     .reservationId();
             return view(transaction, sessionId,
                     GameJokerRepository.reservation(transaction, sessionId, reservation).orElseThrow(), true);
+        });
+    }
+
+    // Hunter proximity jokers -------------------------------------------------------------------------------
+
+    /**
+     * Whether a member of the session holds an available hunter proximity joker, has one reserved or has one on: then
+     * the alert radius cannot be cleared ({@link #RADIUS_IN_USE}).
+     */
+    static boolean hunterProximityInUse(GameTransaction transaction, long sessionId) throws SQLException {
+        Instant now = transaction.now();
+        return transaction.exists("SELECT 1 FROM tc_game_jokers WHERE gamesessionid = ? AND type = ?"
+                + " AND granted > used", sessionId, GameJokerRepository.HUNTER_PROXIMITY)
+                || transaction.exists("SELECT 1 FROM tc_game_joker_reservations WHERE gamesessionid = ? AND type = ?"
+                + " AND status = ?", sessionId, GameJokerRepository.HUNTER_PROXIMITY, GameJokerRepository.RESERVED)
+                || GameHunterProximityRepository.active(transaction, sessionId).stream()
+                        .anyMatch(row -> row.on(now));
+    }
+
+    /**
+     * An operator starts a member's hunter proximity joker now (§5.2), with one joker of the duration
+     * {@link #resolveDuration} resolves from {@code durationSeconds}, or one beyond the allocation with
+     * {@code overAllocate}. 409 while one is on, the member is caught or retired, has no tracker, or the game is
+     * stopped.
+     */
+    public HunterProximity startHunterProximity(long sessionId, long memberId, Integer durationSeconds,
+                                                boolean overAllocate, String actor) throws Exception {
+        durationParameter(durationSeconds);
+        return transactions.write(transaction -> {
+            transaction.lockSession(sessionId);
+            GameOperations operations = new GameOperations(transaction, sessionId, actor, null, publisher);
+            GameState.HunterProximity row = operations.startHunterProximity(memberId, durationSeconds, overAllocate);
+            transaction.bumpSession();
+            GameOperations.publish(transaction, publisher, sessionId, operations);
+            return hunterProximity(transaction, sessionId, row);
+        });
+    }
+
+    /**
+     * An operator stops an active hunter proximity joker ({@code endReason} {@code stopped}); its joker is not
+     * returned. 409 when it has already ended, 404 when the session has no such joker.
+     */
+    public HunterProximity stopHunterProximity(long sessionId, long id, String actor) throws Exception {
+        return transactions.write(transaction -> {
+            transaction.lockSession(sessionId);
+            GameOperations operations = new GameOperations(transaction, sessionId, actor, null, publisher);
+            GameState.HunterProximity row = operations.stopHunterProximity(id);
+            transaction.bumpSession();
+            GameOperations.publish(transaction, publisher, sessionId, operations);
+            return hunterProximity(transaction, sessionId, row);
         });
     }
 

@@ -170,7 +170,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
 
     private void grantPool(Game game, int quantity) throws Exception {
         jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, quantity,
-                null), "Operator");
+                null, null), "Operator");
     }
 
     private GameJokerService.Inventory pool(Game game) throws Exception {
@@ -398,7 +398,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
     private long armSpeedhuntFake(Game game, GameMember owner, int number, double latitude, double longitude)
             throws Exception {
         jokers.change(game.session(), new GameJokerService.Change(owner.id(), GameJokerRepository.FAKE_PING, 1,
-                null), "Operator");
+                null, null), "Operator");
         var request = requests.submit(owner, new GameRequestService.Submission(GameRequest.FAKE_PING, null, null,
                 json("{\"pingNumber\": " + number + ", \"latitude\": " + latitude + ", \"longitude\": " + longitude
                         + "}")));
@@ -545,7 +545,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         Game game = game();
         GameMember anna = game.anna();
         jokers.change(game.session(), new GameJokerService.Change(anna.id(), GameJokerRepository.HUNTER_POSITIONS,
-                1, null), "Operator");
+                1, null, null), "Operator");
         // One hunter has a position, the other none: the relay delivers what it finds.
         trackerPosition(game.hunter().trackerId(), 47.0, 8.0, T0.minusSeconds(40));
         long revision = memberRevision(anna.id());
@@ -617,7 +617,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         Game game = game();
         GameMember anna = game.anna();
         jokers.change(game.session(), new GameJokerService.Change(anna.id(), GameJokerRepository.HUNTER_POSITIONS,
-                1, null), "Operator");
+                1, null, null), "Operator");
         var joker = new GamePingEngine.Effects(null, null, List.of(relayJoker(anna, false)));
         var outcome = deliver(game, relay(anna, joker, null)).pings().getFirst();
         assertEquals(GamePingEngine.FAILED, outcome.status());
@@ -659,7 +659,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         GameMember sue = game.sue();
         for (GameMember member : List.of(ben, sue)) {
             jokers.change(game.session(), new GameJokerService.Change(member.id(),
-                    GameJokerRepository.HUNTER_POSITIONS, 1, null), "Operator");
+                    GameJokerRepository.HUNTER_POSITIONS, 1, null, null), "Operator");
         }
         // No hunter has a position yet: the request fails with the relay and its joker returns.
         var early = requests.submit(sue, new GameRequestService.Submission(GameRequest.HUNTER_POSITIONS, null, null,
@@ -710,7 +710,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         Game game = game();
         GameMember anna = game.anna();
         jokers.change(game.session(), new GameJokerService.Change(anna.id(), GameJokerRepository.HUNTER_POSITIONS,
-                1, null), "Operator");
+                1, null, null), "Operator");
         trackerPosition(anna.trackerId(), 46.95, 7.44, T0.minusSeconds(5));
         trackerPosition(game.hunter().trackerId(), 47.0, 8.0, T0.minusSeconds(40));
         String id = id();

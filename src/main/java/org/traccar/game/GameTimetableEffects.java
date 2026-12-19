@@ -153,7 +153,6 @@ public final class GameTimetableEffects {
                 used.put(plan.timetableEntryId(), new FakeJoker(plan.reservationId(), plan.latitude(),
                         plan.longitude()));
             }
-            Double minutes = GameSettings.read(transaction, sessionId).breakMinutes();
             for (var pause : GameStateRepository.breaks(transaction, sessionId)) {
                 if (pause.startedAt() != null) {
                     started.computeIfAbsent(pause.memberId(), key -> new ArrayList<>()).add(pause);
@@ -163,7 +162,7 @@ public final class GameTimetableEffects {
                 }
                 boolean onTime = pause.pending() && !pause.plannedStart().isAfter(now)
                         && GameBreakRunner.onTime(transaction, sessionId, pause, now);
-                var window = GameBreakRunner.window(pause, minutes, now, onTime);
+                var window = GameBreakRunner.window(pause, now, onTime);
                 if (window != null) {
                     current.computeIfAbsent(pause.memberId(), key -> new ArrayList<>())
                             .add(new Current(pause, window));

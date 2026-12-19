@@ -82,7 +82,7 @@ public abstract class GameStatusTest extends GameTestBase {
 
     private void grant(long session, GameMember member, String type, int quantity) throws Exception {
         jokers.change(session, new GameJokerService.Change(member == null ? null : member.id(), type, quantity,
-                null), "Operator");
+                null, null), "Operator");
     }
 
     private GameStateFixture.Applied apply(long session, GameOperation... operations) throws Exception {
@@ -149,7 +149,7 @@ public abstract class GameStatusTest extends GameTestBase {
     }
 
     private long breakFor(long session, GameMember member) throws Exception {
-        long planned = jokers.planBreak(session, member.id(), null, true, "Operator").plannedBreak().breakId();
+        long planned = jokers.planBreak(session, member.id(), null, null, true, "Operator").plannedBreak().breakId();
         // The server starts a planned break at its start.
         breakTick(session);
         return planned;
@@ -165,8 +165,8 @@ public abstract class GameStatusTest extends GameTestBase {
         grant(session, game.anna(), GameJokerRepository.FAKE_PING, 2);
         grant(session, game.ben(), GameJokerRepository.FAKE_PING, 1);
         fake(session, game.anna(), 2, 1.5, null);
-        long plannedBreak = jokers.planBreak(session, game.ben().id(), T0.plus(Duration.ofHours(2)).toString(), true,
-                "Operator").plannedBreak().breakId();
+        long plannedBreak = jokers.planBreak(session, game.ben().id(), T0.plus(Duration.ofHours(2)).toString(), 900,
+                true, "Operator").plannedBreak().breakId();
         apply(session, new GameOperation.Catch(game.dora().id(), "Operator"));
         GameMember planned = plan(session, "player");
 
@@ -200,7 +200,7 @@ public abstract class GameStatusTest extends GameTestBase {
         Long reservation = state.breaks(session).stream().filter(item -> item.id() == plannedBreak).findFirst()
                 .orElseThrow().reservationId();
         assertEquals(List.of(new GameStatus.PlannedBreak(plannedBreak, reservation,
-                T0.plus(Duration.ofHours(2)).toString(), GameState.PLANNED, GameState.BY_OPERATOR)),
+                T0.plus(Duration.ofHours(2)).toString(), 900, GameState.PLANNED, GameState.BY_OPERATOR)),
                 ben.plannedBreaks());
         // Hunters never see a planned break.
         assertFalse(((GameStatus.HunterView) statusOf(game.hunter()).status()).participants().get(1).pause()

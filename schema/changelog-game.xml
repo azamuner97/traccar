@@ -1709,4 +1709,210 @@
     </sql>
   </changeSet>
 
+  <!--
+    Hunter proximity joker and per-grant joker durations (hunter-proximity-joker-plan.md, 4.2, 4.4 and 9). Break and
+    hunterProximity jokers are timed: inventories, reservations and ledger entries are kept per type and duration
+    (whole seconds, 1 to 86400), other types store 0. A break stores the duration of its reservation.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_jokers-durationseconds">
+    <addColumn tableName="tc_game_jokers">
+      <column name="durationseconds" type="INT" defaultValueNumeric="0"><constraints nullable="false" /></column>
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_joker_reservations-durationseconds">
+    <addColumn tableName="tc_game_joker_reservations">
+      <column name="durationseconds" type="INT" defaultValueNumeric="0"><constraints nullable="false" /></column>
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_joker_ledger-durationseconds">
+    <addColumn tableName="tc_game_joker_ledger">
+      <column name="durationseconds" type="INT" defaultValueNumeric="0"><constraints nullable="false" /></column>
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_breaks-durationseconds">
+    <addColumn tableName="tc_game_breaks">
+      <column name="durationseconds" type="INT" defaultValueNumeric="0"><constraints nullable="false" /></column>
+    </addColumn>
+  </changeSet>
+
+  <!--
+    The primary key of tc_game_jokers gains the duration. The member index first takes over the foreign keys that
+    used the old key's index (MySQL refuses to drop an index a foreign key needs).
+  -->
+  <changeSet author="traccar-tool" id="idx_gm_jokers_member">
+    <createIndex tableName="tc_game_jokers" indexName="idx_gm_jokers_member">
+      <column name="gamesessionid" /><column name="memberid" />
+    </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_jokers-drop">
+    <dropPrimaryKey tableName="tc_game_jokers" constraintName="pk_gm_jokers" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_jokers-duration">
+    <addPrimaryKey tableName="tc_game_jokers" columnNames="gamesessionid,memberid,type,durationseconds"
+      constraintName="pk_gm_jokers" />
+  </changeSet>
+
+  <!-- Members hold hunterProximity jokers too. -->
+  <changeSet author="traccar-tool" id="ck_gm_jokers_type-drop">
+    <sql>ALTER TABLE tc_game_jokers DROP CONSTRAINT ck_gm_jokers_type</sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_jokers_type-hunter-proximity">
+    <sql>
+      ALTER TABLE tc_game_jokers ADD CONSTRAINT ck_gm_jokers_type
+        CHECK (type IN ('hunterPositions', 'fakePing', 'break', 'hunterProximity'))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_reservations_owner-drop">
+    <sql>ALTER TABLE tc_game_joker_reservations DROP CONSTRAINT ck_gm_reservations_owner</sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_reservations_owner-hunter-proximity">
+    <sql>
+      ALTER TABLE tc_game_joker_reservations ADD CONSTRAINT ck_gm_reservations_owner
+        CHECK ((type = 'speedhunt' AND memberid IS NULL)
+          OR (type IN ('hunterPositions', 'fakePing', 'break', 'hunterProximity') AND memberid IS NOT NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_ledger_owner-drop">
+    <sql>ALTER TABLE tc_game_joker_ledger DROP CONSTRAINT ck_gm_ledger_owner</sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_ledger_owner-hunter-proximity">
+    <sql>
+      ALTER TABLE tc_game_joker_ledger ADD CONSTRAINT ck_gm_ledger_owner
+        CHECK ((type = 'speedhunt' AND memberid IS NULL)
+          OR (type IN ('hunterPositions', 'fakePing', 'break', 'hunterProximity') AND memberid IS NOT NULL))
+    </sql>
+  </changeSet>
+
+  <!--
+    Break jokers now have durations, which the stored ones never had, so every break joker is reset (plan D9),
+    modelled on game-execution-6-timetable-grammar:
+
+    1. open jokerBreak requests are cancelled; the requests stay, without their reservations;
+    2. every break row goes: planned and waiting breaks are cancelled and active ones end with them;
+    3. references to break reservations from other tables are cleared (in practice there are none: speedhunts,
+       live uploads, relays and fake plans hold other types), then the break rows of the ledger, the reservations
+       and the inventories are deleted.
+
+    Other jokers, users, devices, positions and timetables stay. Plain DML, so a failure rolls it back as a whole.
+  -->
+  <changeSet author="traccar-tool" id="hunter-proximity-1-break-joker-reset">
+    <sql>
+      UPDATE tc_game_requests SET status = 'cancelled',
+          message = 'Break jokers now have durations; grant them again', completedat = updatedat
+        WHERE type = 'jokerBreak' AND status IN ('pending', 'approved', 'executing');
+      DELETE FROM tc_game_breaks;
+      UPDATE tc_game_speedhunts SET reservationid = NULL WHERE reservationid IN
+        (SELECT id FROM tc_game_joker_reservations WHERE type = 'break');
+      UPDATE tc_game_live_uploads SET reservationid = NULL WHERE reservationid IN
+        (SELECT id FROM tc_game_joker_reservations WHERE type = 'break');
+      UPDATE tc_game_relays SET reservationid = NULL WHERE reservationid IN
+        (SELECT id FROM tc_game_joker_reservations WHERE type = 'break');
+      DELETE FROM tc_game_fake_ping_plans WHERE reservationid IN
+        (SELECT id FROM tc_game_joker_reservations WHERE type = 'break');
+      DELETE FROM tc_game_joker_ledger WHERE type = 'break' OR reservationid IN
+        (SELECT id FROM tc_game_joker_reservations WHERE type = 'break');
+      DELETE FROM tc_game_joker_reservations WHERE type = 'break';
+      DELETE FROM tc_game_jokers WHERE type = 'break';
+    </sql>
+  </changeSet>
+
+  <!-- Timed types have a duration from 1 s to 24 h, other types 0; a break has its joker's duration. -->
+  <changeSet author="traccar-tool" id="ck_gm_jokers_duration">
+    <sql>
+      ALTER TABLE tc_game_jokers ADD CONSTRAINT ck_gm_jokers_duration
+        CHECK ((type IN ('break', 'hunterProximity') AND durationseconds BETWEEN 1 AND 86400)
+          OR (type NOT IN ('break', 'hunterProximity') AND durationseconds = 0))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_reservations_duration">
+    <sql>
+      ALTER TABLE tc_game_joker_reservations ADD CONSTRAINT ck_gm_reservations_duration
+        CHECK ((type IN ('break', 'hunterProximity') AND durationseconds BETWEEN 1 AND 86400)
+          OR (type NOT IN ('break', 'hunterProximity') AND durationseconds = 0))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_ledger_duration">
+    <sql>
+      ALTER TABLE tc_game_joker_ledger ADD CONSTRAINT ck_gm_ledger_duration
+        CHECK ((type IN ('break', 'hunterProximity') AND durationseconds BETWEEN 1 AND 86400)
+          OR (type NOT IN ('break', 'hunterProximity') AND durationseconds = 0))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_breaks_duration">
+    <sql>
+      ALTER TABLE tc_game_breaks ADD CONSTRAINT ck_gm_breaks_duration CHECK (durationseconds BETWEEN 1 AND 86400)
+    </sql>
+  </changeSet>
+
+  <!--
+    Hunter proximity jokers in use (plan 4.4): active until the deadline, or until the holder is caught or retired
+    or an operator stops it; activememberid allows one active joker per member.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_hunter_proximity">
+    <createTable tableName="tc_game_hunter_proximity">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_hunter_proximity" nullable="false" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="memberid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="state" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="startedat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="deadline" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="durationseconds" type="INT"><constraints nullable="false" /></column>
+      <column name="endedat" type="DATETIME(3)" />
+      <column name="endreason" type="VARCHAR(16)" />
+      <column name="requestid" type="BIGINT" />
+      <column name="reservationid" type="BIGINT" />
+      <column name="activememberid" type="BIGINT" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_hunter_proximity_session_id">
+    <addUniqueConstraint tableName="tc_game_hunter_proximity" columnNames="gamesessionid,id"
+      constraintName="uq_gm_hunter_proximity_session_id" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_hunter_proximity_active">
+    <addUniqueConstraint tableName="tc_game_hunter_proximity" columnNames="activememberid"
+      constraintName="uq_gm_hunter_proximity_active" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_hunter_proximity_session">
+    <addForeignKeyConstraint baseTableName="tc_game_hunter_proximity" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_hunter_proximity_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_hunter_proximity_member">
+    <addForeignKeyConstraint baseTableName="tc_game_hunter_proximity" baseColumnNames="gamesessionid,memberid"
+      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_hunter_proximity_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_hunter_proximity_request">
+    <addForeignKeyConstraint baseTableName="tc_game_hunter_proximity" baseColumnNames="gamesessionid,requestid"
+      referencedTableName="tc_game_requests" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_hunter_proximity_request" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_hunter_proximity_reservation">
+    <addForeignKeyConstraint baseTableName="tc_game_hunter_proximity" baseColumnNames="gamesessionid,reservationid"
+      referencedTableName="tc_game_joker_reservations" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_hunter_proximity_reservation" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_hunter_proximity_state">
+    <createIndex tableName="tc_game_hunter_proximity" indexName="idx_gm_hunter_proximity_state">
+      <column name="gamesessionid" /><column name="state" />
+    </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_hunter_proximity_state">
+    <sql>
+      ALTER TABLE tc_game_hunter_proximity ADD CONSTRAINT ck_gm_hunter_proximity_state
+        CHECK ((state = 'active' AND endedat IS NULL AND endreason IS NULL AND activememberid IS NOT NULL
+            AND activememberid = memberid)
+          OR (state = 'ended' AND endedat IS NOT NULL AND endreason IS NOT NULL
+            AND endreason IN ('deadline', 'stopped', 'caught', 'retired') AND activememberid IS NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_hunter_proximity_duration">
+    <sql>
+      ALTER TABLE tc_game_hunter_proximity ADD CONSTRAINT ck_gm_hunter_proximity_duration
+        CHECK (durationseconds BETWEEN 1 AND 86400 AND deadline &gt; startedat)
+    </sql>
+  </changeSet>
+
 </databaseChangeLog>

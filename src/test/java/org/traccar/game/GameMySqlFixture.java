@@ -43,14 +43,19 @@ public final class GameMySqlFixture {
 
     /** A new, empty database with the master changelog applied. */
     public DataSource create() throws Exception {
+        DataSource source = empty();
+        GameSchemaFixture.apply(source, GameSchemaFixture.MASTER);
+        return source;
+    }
+
+    /** A new database without any changelog. */
+    public DataSource empty() throws Exception {
         String name = "game_schema_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         try (Connection connection = source("").getConnection(); Statement statement = connection.createStatement()) {
             statement.execute("CREATE DATABASE " + name);
         }
         databases.add(name);
-        DataSource source = source(name);
-        GameSchemaFixture.apply(source, GameSchemaFixture.MASTER);
-        return source;
+        return source(name);
     }
 
     /** Drops every database this fixture created. */

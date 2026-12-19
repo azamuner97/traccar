@@ -31,7 +31,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <li><b>Planned start.</b> A {@code planned} or {@code waiting} break at its start waits while any speedhunt runs
  * (a run or a live speedhunt ping, so a wait reveals no target), while its member is still on another break, or
  * while the access rule refuses it ({@code waiting} event, once per wait and reason). Once it can start it lasts its
- * full duration ({@code started} event; its joker is used, armed timetable fakes inside it are released).</li>
+ * full duration, its break joker's own ({@code started} event; its joker is used, armed timetable fakes inside it are
+ * released).</li>
  * <li><b>Late start.</b> A start that passed while the game was not running (the game started more than
  * {@value #START_GRACE_SECONDS} s after it, or the runner first saw it later than that) starts when the game runs and
  * ends at its planned end; once that end has passed too, the break is missed and its joker returns ({@code missed}
@@ -163,23 +164,22 @@ public class GameBreakRunner implements GameExecutionRunner<GameBreakRunner.Work
      * The window of a current break at {@code now}, or null when it protects nobody from now on:
      * <ul>
      * <li>active: from its start to its {@code deadline} (none once the deadline passed);</li>
-     * <li>planned, start ahead: from {@code plannedStart} for {@code breakMinutes};</li>
+     * <li>planned, start ahead: from {@code plannedStart} for its own {@code durationSeconds};</li>
      * <li>planned or waiting, start passed and on time ({@code onTime}, see {@link #onTime}): it starts as soon as it
      * can and lasts its full length, from now, estimated;</li>
      * <li>planned or waiting, start passed late (the game was not running): from now to its planned end, none once
      * that end passed (the break is missed).</li>
      * </ul>
-     * A pending break has no window while {@code breakMinutes} is null, because it can't start.
      */
-    public static Window window(GameState.Break pause, Double breakMinutes, Instant now, boolean onTime) {
+    public static Window window(GameState.Break pause, Instant now, boolean onTime) {
         if (pause.active()) {
             return pause.deadline() != null && pause.deadline().isAfter(now)
                     ? new Window(pause.startedAt(), pause.deadline(), false) : null;
         }
-        if (!pause.pending() || breakMinutes == null) {
+        if (!pause.pending()) {
             return null;
         }
-        long seconds = GameSettings.breakSeconds(breakMinutes);
+        long seconds = pause.durationSeconds();
         if (pause.plannedStart().isAfter(now)) {
             return new Window(pause.plannedStart(), pause.plannedStart().plusSeconds(seconds), false);
         }
@@ -205,15 +205,14 @@ public class GameBreakRunner implements GameExecutionRunner<GameBreakRunner.Work
                 return null;
             }
             GameMember member = GameMemberRepository.find(transaction, sessionId, pause.memberId()).orElse(null);
-            Double minutes = GameSettings.read(transaction, sessionId).breakMinutes();
-            // Retirement and catches release planned breaks themselves; without a duration nothing can start yet.
-            if (member == null || !member.active() || minutes == null
+            // Retirement and catches release planned breaks themselves.
+            if (member == null || !member.active()
                     || GameStateRepository.activeCatch(transaction, sessionId, member.id()).isPresent()) {
                 return null;
             }
             transaction.lockMemberStates(Set.of(member.id()));
             GameOperations operations = new GameOperations(transaction, sessionId, "Server", null, publisher);
-            long seconds = GameSettings.breakSeconds(minutes);
+            long seconds = pause.durationSeconds();
             boolean late = !onTime(transaction, sessionId, pause, now);
             Instant plannedEnd = pause.plannedStart().plusSeconds(seconds);
             if (late && !plannedEnd.isAfter(now)) {

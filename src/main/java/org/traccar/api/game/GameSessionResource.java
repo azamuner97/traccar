@@ -117,8 +117,18 @@ public class GameSessionResource extends GameApiResource {
     public record RequestDecision(String decision, String message, String detail) {
     }
 
-    /** An operator's plan of a member's break, from {@code startsAt} (now when missing or past). */
-    public record BreakPlan(Long memberId, String startsAt, Boolean overAllocate) {
+    /**
+     * An operator's plan of a member's break, from {@code startsAt} (now when missing or past), with a break joker of
+     * {@code durationSeconds} (optional when the member holds one duration, or beyond the allocation).
+     */
+    public record BreakPlan(Long memberId, String startsAt, Integer durationSeconds, Boolean overAllocate) {
+    }
+
+    /**
+     * An operator's start of a member's hunter proximity joker, with a joker of {@code durationSeconds} (optional
+     * when the member holds one duration, or beyond the allocation).
+     */
+    public record HunterProximityStart(Long memberId, Integer durationSeconds, Boolean overAllocate) {
     }
 
     @Inject
@@ -616,7 +626,26 @@ public class GameSessionResource extends GameApiResource {
         checkOperator();
         required(plan, "Break plan required");
         return json(jokers.planBreak(id, required(plan.memberId(), "memberId is required"), plan.startsAt(),
-                Boolean.TRUE.equals(plan.overAllocate()), actor()));
+                plan.durationSeconds(), Boolean.TRUE.equals(plan.overAllocate()), actor()));
+    }
+
+    /** Starts a member's hunter proximity joker now; the answer is the joker. */
+    @POST
+    @Path("{id}/jokers/hunter-proximity")
+    public JsonNode startHunterProximity(@PathParam("id") long id, HunterProximityStart start) throws Exception {
+        checkOperator();
+        required(start, "Hunter proximity start required");
+        return json(jokers.startHunterProximity(id, required(start.memberId(), "memberId is required"),
+                start.durationSeconds(), Boolean.TRUE.equals(start.overAllocate()), actor()));
+    }
+
+    /** Stops an active hunter proximity joker ({@code stopped}); its joker is not returned. */
+    @POST
+    @Path("{id}/jokers/hunter-proximity/{hunterProximityId}/stop")
+    public JsonNode stopHunterProximity(@PathParam("id") long id,
+                                        @PathParam("hunterProximityId") long hunterProximityId) throws Exception {
+        checkOperator();
+        return json(jokers.stopHunterProximity(id, hunterProximityId, actor()));
     }
 
     // Effects -----------------------------------------------------------------------------------------------

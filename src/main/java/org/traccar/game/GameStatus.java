@@ -21,11 +21,12 @@ import java.util.List;
  * the running-speedhunt fake choice, and only their own break, armed fakes and planned breaks; for the game page's
  * "Now" panel (game-status-panel-plan.md §4.3) their own manual and geofence live pings, the hunter positions they
  * receive, the manual and geofence live pings that reach their role, their own proximity episodes, whether a
- * proximity circle shows them, and their own monitoring row.</li>
+ * proximity circle shows them, and their own monitoring row; their own hunter proximity joker.</li>
  * <li>Hunters: every participant's speedhunt state and active break under roster labels, the speedhunt limits, the
  * last target and the live shares that reach them.</li>
  * <li>Spectators: the hunters' view with display names and real trackers, and every participant's live shares
- * (speedhunt included, with their audiences), proximity episodes and monitoring rows.</li>
+ * (speedhunt included, with their audiences), proximity episodes, monitoring rows and hunter proximity jokers.
+ * Hunters never see a hunter proximity joker.</li>
  * </ul>
  * Players and supporters never get member state revisions, ping sources, fake plans of others, bound run references
  * or anything that names a speedhunt's target, so a target and a non-target get identical projections: a live
@@ -91,8 +92,12 @@ public final class GameStatus {
                           String scheduledAt, Integer pingNumber, String runToken) {
     }
 
-    /** A planned break of the owner, {@code planned} or {@code waiting}; hunters never see one. */
-    public record PlannedBreak(long breakId, Long reservationId, String startsAt, String state, String plannedBy) {
+    /**
+     * A planned break of the owner, {@code planned} or {@code waiting}, lasting {@code durationSeconds} once it
+     * starts; hunters never see one.
+     */
+    public record PlannedBreak(long breakId, Long reservationId, String startsAt, int durationSeconds, String state,
+                               String plannedBy) {
     }
 
     /**
@@ -138,15 +143,30 @@ public final class GameStatus {
     }
 
     /**
+     * The member's own hunter proximity joker (hunter-proximity-joker-plan.md §5.5): {@code {"active": false}} when
+     * none is on. An active one runs from {@code startedAt} until {@code endsAt} with the session's alert radius;
+     * {@code watching} is true only while the game runs, a Tool controls it and the member's own GPS is neither
+     * stale nor missing, otherwise {@code pausedReason} says why ({@code gameStopped}, {@code noController},
+     * {@code ownGps}, checked in that order).
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record HunterProximity(boolean active, String startedAt, String endsAt, Integer radiusMeters,
+                                  Boolean watching, String pausedReason) {
+
+        static final HunterProximity NONE = new HunterProximity(false, null, null, null, null, null);
+    }
+
+    /**
      * {@code live}, {@code receiving} and {@code proximity} are lists (empty when nothing applies);
-     * {@code hunterPositions} and {@code monitoring} are left out when nothing applies.
+     * {@code hunterPositions} and {@code monitoring} are left out when nothing applies; {@code hunterProximity} is
+     * always present.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record PlayerView(SpeedhuntProgress speedhunt, @JsonProperty("break") Break pause, RunningFake runningFake,
                              List<RosterEntry> participantOverview, List<OwnFake> fakes,
                              List<PlannedBreak> plannedBreaks, List<OwnLive> live, HunterPositions hunterPositions,
                              List<Receiving> receiving, List<ProximityEpisode> proximity, boolean exposed,
-                             Monitoring monitoring) implements Projection {
+                             Monitoring monitoring, HunterProximity hunterProximity) implements Projection {
     }
 
     /** A participant's speedhunt state; {@code revision} is the member state revision hunter requests carry. */
@@ -193,9 +213,20 @@ public final class GameStatus {
     public record ProximityPair(List<Long> memberIds, String phase, String deadline, Integer remainingSeconds) {
     }
 
+    /**
+     * A participant's hunter proximity joker that is on, for spectators: whether the Tool watches the distances now
+     * ({@link HunterProximity}). Never in {@link Participant}, which hunters receive too.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record MemberHunterProximity(long memberId, String startedAt, String endsAt, Integer radiusMeters,
+                                        boolean watching) {
+    }
+
+    /** {@code hunterProximity} lists the participants' hunter proximity jokers that are on (empty when none). */
     public record SpectatorView(SpeedhuntProgress speedhunt, List<Participant> participants, Limits limits,
                                 List<LiveShare> liveShares, List<MemberMonitoring> monitoring,
-                                List<ProximityPair> proximity) implements Projection {
+                                List<ProximityPair> proximity, List<MemberHunterProximity> hunterProximity)
+            implements Projection {
     }
 
     /** A session's speedhunts, newest first, with the same anonymous projection for every member. */

@@ -84,7 +84,7 @@ tags:
   - name: Game Sessions
     description: >-
       Sessions, settings, members, resource rows, documents (including the device list), timetable and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 14): each
+      (operators only). The game endpoints describe game data model 2 (game-session API version 15): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. Members are resolved from the caller's account; an account without membership gets 403 from
@@ -3977,7 +3977,7 @@ paths:
   /game-sessions/capabilities:
     get:
       operationId: getGameCapabilities
-      summary: The game-session API version (14)
+      summary: The game-session API version (15)
       tags: [Game Sessions]
       responses:
         '200':
@@ -4061,6 +4061,10 @@ paths:
     put:
       operationId: updateGameSessionSettings
       summary: Replaces the settings document based on its revision
+      description: >-
+        409 on a revision conflict, and when the update clears hunter_proximity_radius_m while a member holds an
+        available, reserved or active hunter proximity joker ("The alert radius cannot be cleared while members
+        hold, have reserved or have on hunter proximity jokers").
       tags: [Game Sessions]
       requestBody:
         required: true
@@ -5024,7 +5028,9 @@ paths:
       - $ref: '#/components/parameters/GameSessionId'
     post:
       operationId: planGameBreak
-      summary: Plans a member's break from startsAt (now when missing or past); without a joker only with overAllocate
+      summary: >-
+        Plans a member's break from startsAt (now when missing or past) lasting durationSeconds; without a joker
+        only with overAllocate
       tags: [Game Effects]
       requestBody:
         required: true
@@ -5041,6 +5047,76 @@ paths:
                 $ref: '#/components/schemas/GameJokerReservation'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/jokers/hunter-proximity:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+    post:
+      operationId: startGameHunterProximity
+      summary: >-
+        Starts a member's hunter proximity joker now, lasting durationSeconds; without an available joker only with
+        overAllocate
+      description: >-
+        Uses one hunter proximity joker of the resolved duration (as GameBreakPlan.durationSeconds resolves it), or one
+        beyond the allocation with overAllocate. 409 while the member's joker is on (one past its deadline ends
+        first), when the member is caught or retired or has no tracker, while the game is stopped, without an alert radius in the
+        settings, or when no joker is available without overAllocate; 400 for a member who is not a player or
+        supporter or an out-of-range duration. The holder's jokers and status and the spectators' status are
+        announced; hunters are never told.
+      tags: [Game Effects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameHunterProximityStart'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameHunterProximity'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/jokers/hunter-proximity/{hunterProximityId}/stop:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+      - name: hunterProximityId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    post:
+      operationId: stopGameHunterProximity
+      summary: Stops an active hunter proximity joker (endReason stopped); its joker is not returned
+      description: >-
+        The body is empty; the answer is the joker with state ended and endReason stopped. 409 when it has already
+        ended (also when its deadline passed), 404 when the session has no such joker.
+      tags: [Game Effects]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameHunterProximity'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -6806,7 +6882,7 @@ components:
           $ref: '#/components/schemas/Id'
         category:
           type: string
-          enum: [game, timetable, live, relay, break]
+          enum: [game, timetable, live, relay, break, hunterProximity]
         occurredAt:
           $ref: '#/components/schemas/Time'
         message:
@@ -6846,6 +6922,12 @@ components:
             so it ends at its planned end), waited, overAllocated and releasedFakes (armed timetable fakes inside
             it); waiting adds reason (speedhunt, onBreak, refused) and detail (the refusal); ended adds endReason
             (deadline), startedAt and deadline; missed adds plannedEnd and reason.
+            hunterProximity (hunter proximity jokers): started (with a jokerHunterProximity request's
+            hunterProximityStarted or an operator's start) and ended (endReason deadline, stopped, caught or
+            retired). Every hunterProximity event has hunterProximityId, memberId, displayName, trackerId (when
+            bound), startedAt, deadline, durationSeconds, requestId and reservationId (when present) and
+            overAllocated; ended adds endReason. The Tool starts and stops watching the holder's distances to the
+            hunters from them.
     GameLiveUpload:
       type: object
       description: >-
@@ -6936,7 +7018,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 14
+          const: 15
     GameSessionSummary:
       type: object
       properties:
@@ -6982,7 +7064,15 @@ components:
               type: integer
             settings:
               type: object
-              description: The validated settings document; game rules are its game_settings object
+              description: >-
+                The validated settings document; game rules are its game_settings object. The server answers 400
+                for out-of-range values of the keys it reads; blank ("") and null are always accepted:
+                timetable_freshness_window_seconds (whole seconds, 0-300), timetable_fresh_fix_wait_seconds (whole
+                seconds, 0-60), break_duration_minutes and hunter_proximity_duration_minutes (minutes above 0 and at
+                most 1440, fractions allowed; the default duration that fills a grant of break or hunter proximity
+                jokers without one, never the length of a granted joker) and hunter_proximity_radius_m (the alert
+                radius, whole metres 5-5000; hunter proximity jokers can be granted only once it is set, and clearing
+                it answers 409 while a member holds an available, reserved or active hunter proximity joker)
             updatedAt:
               $ref: '#/components/schemas/Time'
     GameSessionCreate:
@@ -7355,9 +7445,9 @@ components:
               required: [breakId, state, from, until, estimated]
               description: >-
                 The break and when it protects the member (from inclusive, until exclusive): active, from its start
-                to its deadline; planned, from its planned start for the break length; planned or waiting whose start
-                passed, from now for the full length (estimated) or, when the game was not running at its start, to
-                its planned end. On a finished cell whose break is no longer found every field but estimated is null.
+                to its deadline; planned, from its planned start for its own length (its joker's duration); planned or
+                waiting whose start passed, from now for the full length (estimated) or, when the game was not running
+                at its start, to its planned end. On a finished cell whose break is no longer found every field but estimated is null.
               properties:
                 breakId:
                   $ref: '#/components/schemas/NullableId'
@@ -7626,7 +7716,7 @@ components:
         type:
           type: string
           enum: [speedhuntStaticPing, speedhuntLivePing, speedhuntStopLivePing, speedhuntTerminate,
-                 jokerHunterPositions, jokerBreak, jokerFakePing]
+                 jokerHunterPositions, jokerBreak, jokerFakePing, jokerHunterProximity]
         requesterMemberId:
           $ref: '#/components/schemas/NullableId'
         requesterLabel:
@@ -7678,7 +7768,16 @@ components:
           type: [object, 'null']
           description: >-
             jokerFakePing - latitude, longitude and either entryId or pingNumber (with runToken for a running
-            speedhunt); jokerBreak - optional startsAt; speedhunt pings - optional confirmConsecutive
+            speedhunt); jokerBreak - optional startsAt and optional durationSeconds (whole seconds, 1-86400: one of
+            the requester's held break durations with an available joker; required when several are available,
+            otherwise the only one is used; the server stores the resolved durationSeconds); jokerHunterProximity -
+            optional durationSeconds, resolved the same way among the requester's hunter proximity jokers (never
+            beyond the allocation; approval key request_approvals.joker_hunter_proximity). A jokerHunterProximity
+            request answers 409 while the requester's hunter proximity joker is on ("Your hunter proximity joker is
+            already on"; one past its deadline no longer counts), without an alert radius in the settings, or without
+            an available joker (a member without a tracker gets 403, as for every joker request); the Tool carries it out with
+            hunterProximityStarted in the delivery that completes it with succeeded. speedhunt pings - optional
+            confirmConsecutive
     GameRequestDecision:
       type: object
       required: [decision]
@@ -7690,14 +7789,27 @@ components:
           type: [string, 'null']
         detail:
           type: [string, 'null']
+    GameJokerDuration:
+      type: [integer, 'null']
+      minimum: 1
+      maximum: 86400
+      description: >-
+        The duration of a timed joker (break, hunterProximity) in whole seconds, fixed when it is granted; null for
+        untimed types (hunterPositions, fakePing, speedhunt)
     GameJokerInventory:
       type: object
+      description: >-
+        One inventory. Untimed types have one item per member (the pool one item with memberId null); timed types
+        (break, hunterProximity) one item per held duration, ordered by duration, or one empty item with
+        durationSeconds null while the member holds none.
       properties:
         memberId:
           $ref: '#/components/schemas/NullableId'
         type:
           type: string
-          enum: [hunterPositions, fakePing, break, speedhunt]
+          enum: [hunterPositions, fakePing, break, hunterProximity, speedhunt]
+        durationSeconds:
+          $ref: '#/components/schemas/GameJokerDuration'
         granted:
           type: integer
         used:
@@ -7717,6 +7829,8 @@ components:
           $ref: '#/components/schemas/NullableId'
         type:
           type: string
+        durationSeconds:
+          $ref: '#/components/schemas/GameJokerDuration'
         requestId:
           $ref: '#/components/schemas/NullableId'
         status:
@@ -7760,6 +7874,86 @@ components:
               type: string
             plannedBy:
               type: string
+    GameHunterProximity:
+      type: object
+      description: >-
+        A hunter proximity joker: while it is on, the controlling Tool alerts its holder when hunters come within
+        the alert radius (hunter_proximity_radius_m). It starts now and ends at its absolute deadline, with a catch
+        (caught) or retirement (retired), or when an operator stops it (stopped); a used joker is never returned.
+        An active joker past its deadline counts as ended: it is shown with state ended, endedAt its deadline and
+        endReason deadline, before the server marks it.
+      required: [id, memberId, state, startedAt, deadline, durationSeconds, endedAt, endReason, requestId,
+                 reservationId, overAllocated]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        memberId:
+          $ref: '#/components/schemas/Id'
+        state:
+          type: string
+          enum: [active, ended]
+        startedAt:
+          $ref: '#/components/schemas/Time'
+        deadline:
+          $ref: '#/components/schemas/Time'
+        durationSeconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+        endedAt:
+          $ref: '#/components/schemas/NullableTime'
+        endReason:
+          type: [string, 'null']
+          enum: [deadline, stopped, caught, retired, null]
+        requestId:
+          $ref: '#/components/schemas/NullableId'
+          description: The jokerHunterProximity request that started it; null for an operator's start
+        reservationId:
+          $ref: '#/components/schemas/NullableId'
+        overAllocated:
+          type: boolean
+          description: Its joker was used beyond the allocation
+    GameOwnHunterProximity:
+      type: object
+      description: The holder's active hunter proximity joker, GameHunterProximity without requestId and reservationId
+      required: [id, memberId, state, startedAt, deadline, durationSeconds, endedAt, endReason, overAllocated]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        memberId:
+          $ref: '#/components/schemas/Id'
+        state:
+          type: string
+          enum: [active]
+        startedAt:
+          $ref: '#/components/schemas/Time'
+        deadline:
+          $ref: '#/components/schemas/Time'
+        durationSeconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+        endedAt:
+          type: 'null'
+        endReason:
+          type: 'null'
+        overAllocated:
+          type: boolean
+    GameHunterProximityStart:
+      type: object
+      required: [memberId]
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        durationSeconds:
+          $ref: '#/components/schemas/GameJokerDuration'
+          description: >-
+            One of the member's held hunter proximity durations with an available joker; optional when exactly one
+            is available (409 "Choose a duration" when several are). With overAllocate any duration from 1 s to
+            24 h is allowed, and without any available joker a missing one is the default hunter proximity duration
+            (409 without one).
+        overAllocate:
+          type: [boolean, 'null']
     GameJokerOverview:
       type: object
       properties:
@@ -7775,9 +7969,15 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/GameJokerReservation'
+        hunterProximity:
+          type: array
+          description: The active hunter proximity jokers and those that ended in the last hour, newest first
+          items:
+            $ref: '#/components/schemas/GameHunterProximity'
     GameOwnJokers:
       type: object
-      description: The hunters' pool has only the speedhunt inventory and no timetable entries
+      description: >-
+        The hunters' pool has only the speedhunt inventory, no timetable entries and no hunterProximity property
       properties:
         inventories:
           type: array
@@ -7800,6 +8000,13 @@ components:
                 type: boolean
         pingsPerSpeedhunt:
           type: [integer, 'null']
+        hunterProximity:
+          description: >-
+            Players and supporters only (always present for them): their hunter proximity joker that is on, or
+            null
+          oneOf:
+            - $ref: '#/components/schemas/GameOwnHunterProximity'
+            - type: 'null'
     GameJokerLedgerEntry:
       type: object
       properties:
@@ -7809,6 +8016,8 @@ components:
           $ref: '#/components/schemas/NullableId'
         type:
           type: string
+        durationSeconds:
+          $ref: '#/components/schemas/GameJokerDuration'
         kind:
           type: string
           enum: [grant, revoke, reserve, arm, use, overuse, release]
@@ -7833,11 +8042,17 @@ components:
           description: Null for the hunters' pool (speedhunt jokers)
         type:
           type: string
-          enum: [hunterPositions, fakePing, break, speedhunt]
+          enum: [hunterPositions, fakePing, break, hunterProximity, speedhunt]
         quantity:
           type: integer
           minimum: -1000
           maximum: 1000
+        durationSeconds:
+          $ref: '#/components/schemas/GameJokerDuration'
+          description: >-
+            Timed types only (400 otherwise). A grant without one takes the default duration from the settings
+            (409 without one); a hunter proximity grant also needs the alert radius setting (409). A revocation
+            without one takes the member's only duration with unused jokers (409 when there are several).
         reason:
           type: [string, 'null']
     GameBreakPlan:
@@ -7848,6 +8063,13 @@ components:
           $ref: '#/components/schemas/Id'
         startsAt:
           $ref: '#/components/schemas/NullableTime'
+        durationSeconds:
+          $ref: '#/components/schemas/GameJokerDuration'
+          description: >-
+            The break's length, one of the member's held break durations with an available joker; optional when
+            exactly one is available (409 "Choose a duration" when several are). With overAllocate any duration
+            from 1 s to 24 h is allowed, and without any available joker a missing one is the default break
+            duration (409 without one).
         overAllocate:
           type: [boolean, 'null']
     GameOperation:
@@ -7879,17 +8101,28 @@ components:
         (pings_per_speedhunt); one that ends without reaching anyone returns the pool joker armed for it.
         liveUploadEnded (liveUploadId, endReason) is the Tool's stop; endReason replaced (restarting with other
         audiences) neither fails the live ping nor completes its run. A catch ends the member's uploads and the
-        relays to them, runEnded ends the target's live ping (runEnded). breakStarted (requestId, optional
-        deadline) starts the immediate break of a jokerBreak request that succeeds in the same delivery; an active
+        relays to them, runEnded ends the target's live ping (runEnded). breakStarted (requestId; it carries no
+        deadline: the break lasts the duration of the request's break joker from now, and a deadline property
+        refuses the delivery with 400) starts the immediate break of a jokerBreak request that succeeds in the same
+        delivery; an active
         break of the member past its deadline ends first. breakCancelled (breakId, detail) cancels a planned break;
         operators plan breaks with POST /game-sessions/{id}/jokers/breaks. Planned breaks start, wait and are missed
         on the server, and active breaks end at their deadline on the server, while the game runs (execution events
-        of category break); there is no operation for them.
+        of category break); there is no operation for them. hunterProximityStarted (requestId) starts the hunter
+        proximity joker of a jokerHunterProximity request that succeeds in the same delivery (400 otherwise, and a
+        jokerHunterProximity request that succeeds without it refuses the delivery with 400), now and for the
+        duration of the request's joker (400 for another request type, 409 for a joker that already started, while
+        the game is stopped, while the member is caught, has no tracker or their joker is on, or without an alert
+        radius); a joker of the member past its deadline ends first. Its
+        holder's jokers and status and the spectators' status are announced, never the hunters'; no member state
+        revision advances. Hunter proximity jokers end at their deadline on the server (execution events of
+        category hunterProximity), with a catch or retirement, or with POST
+        /game-sessions/{id}/jokers/hunter-proximity/{hunterProximityId}/stop.
       properties:
         type:
           type: string
           enum: [catch, release, pingDelivered, pingFailed, runEnded, liveUploadStarted, liveUploadChanged,
-                 liveUploadEnded, breakStarted, breakCancelled, checkpoint]
+                 liveUploadEnded, breakStarted, breakCancelled, hunterProximityStarted, checkpoint]
       additionalProperties: true
     GameEffectsDelivery:
       type: object
@@ -8215,6 +8448,9 @@ components:
           type: integer
         operations:
           type: array
+          description: >-
+            One result per operation. hunterProximityStarted answers {index, operation: hunterProximityStarted, id:
+            the hunter proximity joker's ID, status: active}.
           items:
             type: object
             properties:
@@ -8310,6 +8546,7 @@ components:
                       type: object
             breaks:
               type: array
+              description: Breaks with their own length (durationSeconds, the duration of their break joker)
               items:
                 type: object
             liveUploads:
@@ -8451,7 +8688,8 @@ components:
         Players and supporters - no revisions, sources, other members' plans or target identities. A live
         speedhunt ping is in nobody's `live` or `receiving`, so a speedhunt's target and a non-target get identical
         projections. `live`, `hunterPositions` and `receiving` are empty or left out while the game is stopped.
-      required: [speedhunt, break, participantOverview, fakes, plannedBreaks, live, receiving, proximity, exposed]
+      required: [speedhunt, break, participantOverview, fakes, plannedBreaks, live, receiving, proximity, exposed,
+                 hunterProximity]
       properties:
         speedhunt:
           $ref: '#/components/schemas/GameSpeedhuntProgress'
@@ -8520,6 +8758,11 @@ components:
                 $ref: '#/components/schemas/NullableId'
               startsAt:
                 $ref: '#/components/schemas/Time'
+              durationSeconds:
+                type: integer
+                minimum: 1
+                maximum: 86400
+                description: The break's own length once it starts, its joker's duration
               state:
                 type: string
                 enum: [planned, waiting]
@@ -8551,6 +8794,55 @@ components:
           description: True while an unexpired proximity circle shows the caller
         monitoring:
           $ref: '#/components/schemas/GameMonitoring'
+        hunterProximity:
+          $ref: '#/components/schemas/GameHunterProximityStatus'
+    GameHunterProximityStatus:
+      type: object
+      additionalProperties: false
+      description: >-
+        The caller's own hunter proximity joker, always present: {"active": false} while none is on (the other
+        properties left out). An active one runs from startedAt until endsAt with the session's alert radius.
+        watching is true only while the game runs, a Tool holds an unexpired controller lease and the caller's own
+        monitoring row reports neither stale nor missing GPS; otherwise pausedReason says why, checked in this order:
+        gameStopped, noController, ownGps. pausedReason is left out while watching. The deadline is absolute: time
+        passes while it is paused.
+      required: [active]
+      properties:
+        active:
+          type: boolean
+        startedAt:
+          $ref: '#/components/schemas/Time'
+        endsAt:
+          $ref: '#/components/schemas/Time'
+        radiusMeters:
+          type: integer
+          minimum: 5
+          maximum: 5000
+        watching:
+          type: boolean
+        pausedReason:
+          type: string
+          enum: [gameStopped, noController, ownGps]
+    GameMemberHunterProximity:
+      type: object
+      additionalProperties: false
+      description: >-
+        A participant's hunter proximity joker that is on, for spectators; watching as in GameHunterProximityStatus.
+        Hunters never receive it.
+      required: [memberId, startedAt, endsAt, watching]
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        startedAt:
+          $ref: '#/components/schemas/Time'
+        endsAt:
+          $ref: '#/components/schemas/Time'
+        radiusMeters:
+          type: integer
+          minimum: 5
+          maximum: 5000
+        watching:
+          type: boolean
     GameOwnLive:
       type: object
       description: >-
@@ -8777,8 +9069,9 @@ components:
       type: object
       description: >-
         The hunters' view with display names and real trackers, every participant's live shares with their
-        audiences, monitoring rows and proximity episodes (without the hunters' last speedhunt target)
-      required: [speedhunt, participants, limits, liveShares, monitoring, proximity]
+        audiences, monitoring rows, proximity episodes and hunter proximity jokers (without the hunters' last
+        speedhunt target)
+      required: [speedhunt, participants, limits, liveShares, monitoring, proximity, hunterProximity]
       properties:
         speedhunt:
           $ref: '#/components/schemas/GameSpeedhuntProgress'
@@ -8805,6 +9098,11 @@ components:
           description: One entry per episode, ordered by members
           items:
             $ref: '#/components/schemas/GameProximityPair'
+        hunterProximity:
+          type: array
+          description: The participants' hunter proximity jokers that are on, ordered by member; empty when none
+          items:
+            $ref: '#/components/schemas/GameMemberHunterProximity'
     GameSpeedhuntHistory:
       type: object
       properties:
@@ -8862,6 +9160,17 @@ components:
     GameNotificationAlert:
       type: object
       required: [id, type, audience, occurredAt, timeZone, message]
+      description: >-
+        Audiences: session (speedhunt, playerCaught, notificationTest; no members), hunters or nonHunters
+        (speedhunt; participantProximityConsequence to hunters only), user (geofenceExit, liveTrackingStarted,
+        liveTrackingStopped, liveTrackingTargetsChanged, participantProximityEnter, participantProximityExit,
+        participantProximityConsequence, hunterProximityEnter, hunterProximityClear; recipientMemberId equals
+        sourceMemberId and is a player, supporter or hunter, for hunterProximityEnter and hunterProximityClear a
+        player or supporter: the hunter proximity joker's holder) and liveHunter, livePlayer, liveSupporter or
+        liveSpectator (livePingReceived, livePingEnded, livePingTargetsChanged; the recipient's role audience). Other
+        combinations answer 400. hunterProximityEnter tells the holder that hunters came within the alert radius and
+        how many, never who, where or how far; the Tool pushes it (subject "Hunter proximity").
+        hunterProximityClear (no push) tells that none is inside any more.
       properties:
         id:
           type: string

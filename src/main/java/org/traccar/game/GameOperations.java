@@ -26,8 +26,9 @@ import java.util.TreeSet;
  * each against the current state of its row. It is shared by the effects delivery and the server's own execution,
  * and collects what the transaction must publish after commit ({@link #publish}).
  *
- * <p>Execution needs a running game: {@code pingDelivered}, {@code liveUploadStarted} and {@code liveUploadChanged}
- * answer 409 ({@value GameExecutionService#NOT_RUNNING}) on a stopped session, while ending and cleanup operations
+ * <p>Execution needs a running game: {@code pingDelivered}, {@code liveUploadStarted}, {@code liveUploadChanged} and
+ * {@code hunterProximityStarted} (and an operator's hunter proximity start) answer 409
+ * ({@value GameExecutionService#NOT_RUNNING}) on a stopped session, while ending and cleanup operations
  * ({@code liveUploadEnded}, {@code pingFailed}, {@code runEnded}, breaks, catches) stay allowed.
  *
  * <p>Live tracking is one stream per target: a manual or geofence live upload names exactly one audience, and a
@@ -36,13 +37,14 @@ import java.util.TreeSet;
  *
  * <p>Member state revisions advance only with changes that hunters and spectators can observe: catches, runs and
  * pings, breaks that start or end, and live uploads that reach hunters or belong to a speedhunt. Private changes
- * (planned, waiting, cancelled and missed breaks, fakes, joker uses, hunter relays) leave them unchanged, because
- * hunters see member revisions (plan §2.4).
+ * (planned, waiting, cancelled and missed breaks, fakes, joker uses, hunter relays, hunter proximity jokers) leave
+ * them unchanged, because hunters see member revisions (plan §2.4).
  *
  * <p>Changes that only some members' status shows (game-status-panel-plan.md §4.4) are announced to those members
  * alone ({@link #statusMembers}): a manual or geofence live upload that starts, changes or ends to its source, the
  * players or supporters it reaches and the spectators; a live relay that starts, delivers for the first time or
- * ends, and a one-off relay that delivered, to its recipient.
+ * ends, and a one-off relay that delivered, to its recipient; a hunter proximity joker that starts or ends to its
+ * holder and the spectators, never to the hunters (hunter-proximity-joker-plan.md D8).
  */
 public final class GameOperations {
 
@@ -82,6 +84,8 @@ public final class GameOperations {
     private final Map<Long, AppliedFake> appliedFakes = new HashMap<>();
     private final Set<Long> immediateBreaks = new LinkedHashSet<>();
     private final Set<Long> succeededBreaks = new LinkedHashSet<>();
+    private final Set<Long> succeededHunterProximity = new LinkedHashSet<>();
+    private final Set<Long> startedHunterProximity = new LinkedHashSet<>();
     private final Set<Long> statusMembers = new TreeSet<>();
     private boolean statusChanged;
     private boolean historyChanged;
@@ -144,6 +148,19 @@ public final class GameOperations {
     /** Immediate break requests that succeeded with this delivery; each must start its break with it. */
     Set<Long> succeededBreaks() {
         return succeededBreaks;
+    }
+
+    /**
+     * {@code jokerHunterProximity} requests that succeeded with this delivery; each must start its hunter proximity
+     * joker with it, and only these may.
+     */
+    Set<Long> succeededHunterProximity() {
+        return succeededHunterProximity;
+    }
+
+    /** {@code jokerHunterProximity} requests whose hunter proximity joker started with these operations. */
+    Set<Long> startedHunterProximity() {
+        return startedHunterProximity;
     }
 
     boolean statusChanged() {
@@ -268,6 +285,12 @@ public final class GameOperations {
                     }
                 }
                 case GameOperation.BreakCancelled item -> breakMember(transaction, session, item.breakId(), result);
+                case GameOperation.HunterProximityStarted item -> {
+                    if (item.requestId() != null) {
+                        GameRequestRepository.find(transaction, session, item.requestId())
+                                .map(GameRequest::targetMemberId).ifPresent(result::add);
+                    }
+                }
                 case GameOperation.Checkpoint item -> {
                 }
             }
@@ -404,6 +427,7 @@ public final class GameOperations {
             case GameOperation.LiveUploadEnded item -> liveUploadEnded(index, item);
             case GameOperation.BreakStarted item -> breakStarted(index, item);
             case GameOperation.BreakCancelled item -> breakCancelled(index, item);
+            case GameOperation.HunterProximityStarted item -> hunterProximityStarted(index, item);
             case GameOperation.Checkpoint item -> {
                 var checkpoint = GameDocumentService.putCheckpoint(transaction, objectMapper, session,
                         item.component(), item.expectedRevision(), item.schemaVersion(), item.document());
@@ -428,7 +452,7 @@ public final class GameOperations {
 
     /**
      * A caught member's open requests end and return their jokers, their armed plans (fakes not bound yet,
-     * planned breaks) are released, and an active break ends; its joker stays used.
+     * planned breaks) are released, and an active break and hunter proximity joker end; their jokers stay used.
      */
     private void memberOut(long memberId) throws Exception {
         var settled = GameRequestRepository.cancelOpen(transaction, session, memberId, GameRequest.CANCELLED,
@@ -445,6 +469,7 @@ public final class GameOperations {
         if (active.isPresent()) {
             GameStateRepository.finishBreak(transaction, session, active.get().id(), GameState.ENDED);
         }
+        memberLeft(memberId, GameHunterProximityRepository.CAUGHT);
         // Their live uploads end, and so do the live relays to them.
         for (GameState.LiveUpload upload : GameStateRepository.activeUploads(transaction, session)) {
             if (upload.memberId() == memberId) {
@@ -573,8 +598,8 @@ public final class GameOperations {
             used = held;
         } else {
             used = GameJokerRepository.useDirect(transaction, session, null, GameJokerRepository.SPEEDHUNT,
-                    Boolean.TRUE.equals(item.overAllocate()), item.startedBy() == null ? actor : item.startedBy(),
-                    "Speedhunt started");
+                    GameJokerRepository.UNTIMED, Boolean.TRUE.equals(item.overAllocate()),
+                    item.startedBy() == null ? actor : item.startedBy(), "Speedhunt started");
         }
         poolChanged = true;
         Long requestId = item.requestId() != null ? item.requestId() : used.requestId();
@@ -720,7 +745,7 @@ public final class GameOperations {
             number = nextPing(member, item.pingNumber(), overAllocate);
         }
         if (Boolean.TRUE.equals(item.useJoker()) && !overAllocate && GameJokerRepository.available(transaction,
-                session, member.id(), GameJokerRepository.HUNTER_POSITIONS) <= 0) {
+                session, member.id(), GameJokerRepository.HUNTER_POSITIONS, GameJokerRepository.UNTIMED) <= 0) {
             throw GameErrors.conflict("No joker to get the " + hunters() + " positions is left for " + label(member)
                     + "; confirm a use beyond the allocation");
         }
@@ -755,7 +780,8 @@ public final class GameOperations {
             throw GameErrors.conflict("The speedhunt of " + label(target) + " reached its ping limit");
         }
         if (run.isEmpty() && !overAllocate && poolReservation(target.id(), false) == null
-                && GameJokerRepository.available(transaction, session, null, GameJokerRepository.SPEEDHUNT) <= 0) {
+                && GameJokerRepository.available(transaction, session, null, GameJokerRepository.SPEEDHUNT,
+                        GameJokerRepository.UNTIMED) <= 0) {
             throw GameErrors.conflict("No speedhunt joker is left in the pool of the " + hunters()
                     + "; confirm a use beyond the allocation");
         }
@@ -771,8 +797,8 @@ public final class GameOperations {
             return;
         }
         var used = GameJokerRepository.useDirect(transaction, session, upload.recipientMemberId(),
-                GameJokerRepository.HUNTER_POSITIONS, Boolean.TRUE.equals(overAllocate), actor,
-                "Live " + GameMemberRepository.hunters(transaction, session, "hunter") + " relay");
+                GameJokerRepository.HUNTER_POSITIONS, GameJokerRepository.UNTIMED, Boolean.TRUE.equals(overAllocate),
+                actor, "Live " + GameMemberRepository.hunters(transaction, session, "hunter") + " relay");
         GameStateRepository.linkReservation(transaction, session, upload.id(), used.id());
         jokerMembers.add(upload.recipientMemberId());
     }
@@ -886,15 +912,6 @@ public final class GameOperations {
 
     // Breaks ------------------------------------------------------------------------------------------------
 
-    /** The configured break duration in whole seconds; 409 while breaks are not set up. */
-    long breakSeconds() throws SQLException {
-        Double minutes = settings().breakMinutes();
-        if (minutes == null) {
-            throw GameErrors.conflict("Set a positive break duration in the game settings first");
-        }
-        return GameSettings.breakSeconds(minutes);
-    }
-
     /**
      * Why the member's break cannot start now, or null; an active break of the member that is past its deadline (it
      * no longer protects) ends first, as the deadline ends it ({@link #endBreak}).
@@ -950,12 +967,14 @@ public final class GameOperations {
         return released;
     }
 
-    /** The immediate break of a {@code jokerBreak} request that succeeds with this delivery. */
+    /**
+     * The immediate break of a {@code jokerBreak} request that succeeds with this delivery. It lasts its
+     * reservation's duration from now: the break row stores it, and it sets the deadline.
+     */
     private void breakStarted(int index, GameOperation.BreakStarted item) throws Exception {
         if (item.requestId() == null) {
             throw GameErrors.invalid("A break start names the break request it starts");
         }
-        Instant deadline = deadline(item.deadline(), "break deadline");
         GameRequest request = GameRequestRepository.find(transaction, session, item.requestId())
                 .orElseThrow(() -> GameErrors.invalid("Request " + item.requestId() + " not found"));
         if (!GameRequest.BREAK.equals(request.type()) || request.plannedBreak()) {
@@ -970,13 +989,12 @@ public final class GameOperations {
         }
         GameMember member = participant(request.targetMemberId());
         checkBreakCanStart(member);
-        if (deadline == null) {
-            deadline = transaction.now().plusSeconds(breakSeconds());
-        }
-        Long reservationId = GameJokerRepository.ofRequest(transaction, session, request.id()).stream()
-                .map(GameJokerRepository.Reservation::id).findFirst().orElse(null);
+        GameJokerRepository.Reservation reservation = GameJokerRepository.ofRequest(transaction, session,
+                request.id()).stream().findFirst().orElseThrow(() -> GameErrors.conflict("Request " + request.id()
+                + " holds no break joker"));
+        Instant deadline = transaction.now().plusSeconds(reservation.durationSeconds());
         long breakId = GameStateRepository.insertActiveBreak(transaction, session, member.id(), deadline,
-                GameState.BY_PARTICIPANT, request.id(), reservationId);
+                reservation.durationSeconds(), GameState.BY_PARTICIPANT, request.id(), reservation.id());
         immediateBreaks.add(request.id());
         breakBegins(member.id(), deadline);
         result(index, item, breakId, null, null, null, GameState.ACTIVE);
@@ -1039,6 +1057,144 @@ public final class GameOperations {
         GameJokerRepository.consume(transaction, reservation, actor, "The planned break started");
         GameStateRepository.startBreak(transaction, session, pause, deadline);
         return breakBegins(pause.memberId(), deadline);
+    }
+
+    // Hunter proximity jokers -------------------------------------------------------------------------------
+
+    /**
+     * A hunter proximity joker started or ended: its holder's jokers and status change, and the spectators' status.
+     * Hunters are never told (D8).
+     */
+    private void hunterProximityChanged(long memberId) throws SQLException {
+        jokerMembers.add(memberId);
+        statusMembers.add(memberId);
+        statusMembers.addAll(GameMemberRepository.withRole(transaction, session, GameMember.SPECTATOR));
+    }
+
+    /**
+     * Ends an active hunter proximity joker with {@code reason} ({@link GameHunterProximityRepository}) and writes its
+     * {@code ended} event. A joker past its deadline always ends with {@code deadline}, since it ended then.
+     */
+    void endHunterProximity(GameState.HunterProximity row, String reason) throws SQLException {
+        String ending = row.on(transaction.now()) ? reason : GameHunterProximityRepository.DEADLINE;
+        GameHunterProximityRepository.end(transaction, session, row, ending);
+        hunterProximityChanged(row.memberId());
+        GameHunterProximityEvents.ended(transaction, publisher, session,
+                GameHunterProximityRepository.find(transaction, session, row.id()).orElseThrow(), ending);
+    }
+
+    /** A caught or retired member's hunter proximity joker ends ({@code caught} or {@code retired}). */
+    void memberLeft(long memberId, String reason) throws SQLException {
+        Optional<GameState.HunterProximity> active = GameHunterProximityRepository.active(transaction, session,
+                memberId);
+        if (active.isPresent()) {
+            endHunterProximity(active.get(), reason);
+        }
+    }
+
+    /**
+     * Refuses a new hunter proximity joker of the member (409): while the game is stopped, when the member is
+     * caught, has no tracker (the Tool could not watch it) or their joker is still on, and without an alert radius in
+     * the settings. A joker past its deadline ends
+     * first, as the deadline ended it.
+     */
+    private void checkHunterProximityCanStart(GameMember member) throws Exception {
+        GameExecutionService.requireRunning(transaction, session);
+        if (caught(member.id())) {
+            throw GameErrors.conflict(label(member) + " is out of the game");
+        }
+        if (member.trackerId() == null) {
+            throw GameErrors.conflict(label(member) + " has no tracker");
+        }
+        Optional<GameState.HunterProximity> active = GameHunterProximityRepository.active(transaction, session,
+                member.id());
+        if (active.isPresent() && !active.get().on(transaction.now())) {
+            endHunterProximity(active.get(), GameHunterProximityRepository.DEADLINE);
+            active = Optional.empty();
+        }
+        if (active.isPresent()) {
+            throw GameErrors.conflict(label(member) + " already has an active hunter proximity joker");
+        }
+        if (settings().hunterProximityRadiusMeters() == null) {
+            throw GameErrors.conflict(GameJokerService.RADIUS_REQUIRED);
+        }
+    }
+
+    /** Inserts the active joker of a used reservation and writes its {@code started} event. */
+    private GameState.HunterProximity beginHunterProximity(long memberId, GameJokerRepository.Reservation used,
+                                                           Long requestId) throws SQLException {
+        long id = GameHunterProximityRepository.insert(transaction, session, memberId, used.durationSeconds(),
+                requestId, used.id());
+        GameState.HunterProximity row = GameHunterProximityRepository.find(transaction, session, id).orElseThrow();
+        hunterProximityChanged(memberId);
+        GameHunterProximityEvents.started(transaction, publisher, session, row);
+        return row;
+    }
+
+    /**
+     * The hunter proximity joker of a {@code jokerHunterProximity} request that succeeds in this delivery (400
+     * otherwise) starts now and lasts the duration of the request's joker, which the request's success used.
+     */
+    private void hunterProximityStarted(int index, GameOperation.HunterProximityStarted item) throws Exception {
+        if (item.requestId() == null) {
+            throw GameErrors.invalid("A hunter proximity start names the request it starts");
+        }
+        GameRequest request = GameRequestRepository.find(transaction, session, item.requestId())
+                .orElseThrow(() -> GameErrors.invalid("Request " + item.requestId() + " not found"));
+        if (!GameRequest.HUNTER_PROXIMITY.equals(request.type())) {
+            throw GameErrors.invalid("Request " + request.id() + " is not a hunter proximity joker request");
+        }
+        if (!succeededHunterProximity.contains(request.id())) {
+            throw GameErrors.invalid("Request " + request.id() + " starts its hunter proximity joker only in the"
+                    + " delivery that completes it with succeeded");
+        }
+        if (GameHunterProximityRepository.ofRequest(transaction, session, request.id()).isPresent()) {
+            throw GameErrors.conflict("The hunter proximity joker of request " + request.id() + " already started");
+        }
+        GameMember member = participant(request.targetMemberId());
+        checkHunterProximityCanStart(member);
+        GameJokerRepository.Reservation reservation = GameJokerRepository.ofRequest(transaction, session,
+                request.id()).stream().findFirst().orElseThrow(() -> GameErrors.conflict("Request " + request.id()
+                + " holds no hunter proximity joker"));
+        if (reservation.reserved()) {
+            GameJokerRepository.consume(transaction, reservation, actor, "Hunter proximity joker started");
+            reservation = GameJokerRepository.reservation(transaction, session, reservation.id()).orElseThrow();
+        }
+        if (!GameJokerRepository.CONSUMED.equals(reservation.status())) {
+            throw GameErrors.conflict("Request " + request.id() + " holds no hunter proximity joker");
+        }
+        GameState.HunterProximity row = beginHunterProximity(member.id(), reservation, request.id());
+        startedHunterProximity.add(request.id());
+        result(index, item, row.id(), null, null, null, GameState.ACTIVE);
+    }
+
+    /**
+     * An operator starts a member's hunter proximity joker now: it uses one joker of the duration
+     * {@link GameJokerService#resolveDuration} resolves, or one beyond the allocation with {@code overAllocate}.
+     */
+    GameState.HunterProximity startHunterProximity(long memberId, Integer durationSeconds, boolean overAllocate)
+            throws Exception {
+        GameMember member = participant(memberId);
+        checkHunterProximityCanStart(member);
+        int duration = GameJokerService.resolveDuration(transaction, session, member.id(),
+                GameJokerRepository.HUNTER_PROXIMITY, durationSeconds, overAllocate);
+        boolean over = GameJokerRepository.available(transaction, session, member.id(),
+                GameJokerRepository.HUNTER_PROXIMITY, duration) <= 0;
+        GameJokerRepository.Reservation used = GameJokerRepository.useDirect(transaction, session, member.id(),
+                GameJokerRepository.HUNTER_PROXIMITY, duration, overAllocate, actor, over
+                        ? "Started by an operator beyond the allocation" : "Started by an operator");
+        return beginHunterProximity(member.id(), used, null);
+    }
+
+    /** An operator stops an active hunter proximity joker ({@code stopped}); its joker is not returned. */
+    GameState.HunterProximity stopHunterProximity(long id) throws Exception {
+        GameState.HunterProximity row = GameHunterProximityRepository.find(transaction, session, id)
+                .orElseThrow(() -> GameErrors.notFound("Hunter proximity joker " + id + " not found"));
+        if (!row.on(transaction.now())) {
+            throw GameErrors.conflict("Hunter proximity joker " + id + " has already ended");
+        }
+        endHunterProximity(row, GameHunterProximityRepository.STOPPED);
+        return GameHunterProximityRepository.find(transaction, session, id).orElseThrow();
     }
 
 }

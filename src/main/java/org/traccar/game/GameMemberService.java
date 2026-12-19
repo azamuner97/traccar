@@ -332,8 +332,9 @@ public class GameMemberService {
     /**
      * Ends what a retiring member takes part in, so nothing waits for a member that can no longer act or be acted
      * on: its running speedhunt (terminated, and armed fakes on the pings it did not reach are returned), its active
-     * live uploads as their source or relay recipient, and hunters' open requests on it. Its catch, breaks and
-     * history stay; its own requests and plans end through the binding hooks.
+     * live uploads as their source or relay recipient, its hunter proximity joker ({@code retired}), and hunters'
+     * open requests on it. Its catch, breaks and history stay; its own requests and plans end through the binding
+     * hooks.
      */
     private void endActivity(GameTransaction transaction, GameMember member) throws Exception {
         long sessionId = member.gameSessionId();
@@ -360,6 +361,9 @@ public class GameMemberService {
                 history |= GameState.SPEEDHUNT_PING.equals(upload.purpose());
             }
         }
+        // Its hunter proximity joker ends; the joker stays used. Retirement announces every member's status.
+        uploads.memberLeft(member.id(), GameHunterProximityRepository.RETIRED);
+        owners.addAll(uploads.jokerMembers());
         boolean requests = false;
         boolean pool = false;
         for (GameRequest request : GameRequestRepository.open(transaction, sessionId)) {

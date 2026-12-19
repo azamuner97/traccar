@@ -446,7 +446,7 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         GameMember sue = game.sue();
         lease(game.session(), EPOCH);
         jokers.change(game.session(), new GameJokerService.Change(sue.id(), GameJokerRepository.HUNTER_POSITIONS, 1,
-                null), "Operator");
+                null, null), "Operator");
         publisher.invalidations.clear();
         long relay = start(game, relay(sue, 10, true, false));
         // Starting it uses nothing yet. Only the recipient's status shows it, never a hunter's.
@@ -501,10 +501,10 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
 
         // A joker taken before the first delivering tick ends the relay (noJoker).
         jokers.change(game.session(), new GameJokerService.Change(sue.id(), GameJokerRepository.HUNTER_POSITIONS, 2,
-                null), "Operator");
+                null, null), "Operator");
         long gone = start(game, relay(sue, 10, true, false));
         jokers.change(game.session(), new GameJokerService.Change(sue.id(), GameJokerRepository.HUNTER_POSITIONS, -1,
-                null), "Operator");
+                null, null), "Operator");
         advance(10);
         GameState.LiveUpload ended = upload(game, gone);
         assertEquals(GameLiveEvents.NO_JOKER, ended.endReason());
@@ -564,7 +564,7 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         Game game = game();
         GameMember anna = game.anna();
         lease(game.session(), EPOCH);
-        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null),
+        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
                 "Operator");
         long toHunters = mirror(game, anna, GameMember.HUNTER);
         long revision = memberRevision(anna.id());
@@ -636,7 +636,7 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         Game game = game();
         GameMember anna = game.anna();
         lease(game.session(), EPOCH);
-        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null),
+        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
                 "Operator");
         // A hunter's request holds the pool joker; its live ping starts with the request's outcome.
         GameRequest request = requests.submit(game.hunter(), new GameRequestService.Submission(GameRequest.LIVE_PING,
@@ -675,11 +675,11 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         Game game = game();
         GameMember anna = game.anna();
         lease(game.session(), EPOCH);
-        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null),
+        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
                 "Operator");
         for (GameMember owner : List.of(anna, game.ben())) {
             jokers.change(game.session(), new GameJokerService.Change(owner.id(), GameJokerRepository.FAKE_PING, 1,
-                    null), "Operator");
+                    null, null), "Operator");
             var request = requests.submit(owner, new GameRequestService.Submission(GameRequest.FAKE_PING, null,
                     null, json("{\"pingNumber\": 1, \"latitude\": 46.5, \"longitude\": 7.0}")));
             requests.claim(game.session(), request.id(), EPOCH);
@@ -714,7 +714,7 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         Game game = game();
         GameMember anna = game.anna();
         lease(game.session(), EPOCH);
-        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 2, null),
+        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 2, null, null),
                 "Operator");
         long upload = start(game, live(GameState.SPEEDHUNT_PING, anna, true, false, false, 10, null));
         // Meanwhile ping 1 was delivered as a static ping: the live ping's ping 1 is no longer the next one.

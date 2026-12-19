@@ -30,6 +30,7 @@ public final class GameSessionRepository {
             "tc_game_fake_ping_plans",
             "tc_game_speedhunts",
             "tc_game_breaks",
+            "tc_game_hunter_proximity",
             "tc_game_catches",
             "tc_game_member_state",
             "tc_game_joker_ledger",

@@ -76,7 +76,7 @@ public abstract class GameBreakRunnerTest extends GameTestBase {
         GameMember sue = bound(session, GameMember.SUPPORTER);
         GameMember hunter = bound(session, GameMember.HUNTER);
         for (GameMember member : List.of(anna, ben, sue)) {
-            jokers.change(session, new GameJokerService.Change(member.id(), GameJokerRepository.BREAK, 3, null),
+            jokers.change(session, new GameJokerService.Change(member.id(), GameJokerRepository.BREAK, 3, null, null),
                     "Operator");
         }
         lease(session, EPOCH);
@@ -99,12 +99,12 @@ public abstract class GameBreakRunnerTest extends GameTestBase {
                 null, null));
         requests.claim(game.session(), request.id(), EPOCH);
         return tool(game, List.of(new GameRequestService.Completion(request.id(), GameRequest.SUCCEEDED, "Done",
-                null)), new GameOperation.BreakStarted(request.id(), null)).operations().getFirst().id();
+                null)), new GameOperation.BreakStarted(request.id())).operations().getFirst().id();
     }
 
     /** An operator's planned break (the Tool's intent): the break's ID. */
     private long plan(Game game, GameMember member, Instant start) throws Exception {
-        return jokers.planBreak(game.session(), member.id(), start.toString(), false, "Operator").plannedBreak()
+        return jokers.planBreak(game.session(), member.id(), start.toString(), null, false, "Operator").plannedBreak()
                 .breakId();
     }
 
@@ -155,6 +155,28 @@ public abstract class GameBreakRunnerTest extends GameTestBase {
     }
 
     // Deadlines ---------------------------------------------------------------------------------------------
+
+    @Test
+    void aRequestBreakLastsItsJokersDurationFromItsStart() throws Exception {
+        Game game = game();
+        GameMember ben = game.ben();
+        jokers.change(game.session(), new GameJokerService.Change(ben.id(), GameJokerRepository.BREAK, 1, 300, null),
+                "Operator");
+        GameRequest request = requests.submit(ben, new GameRequestService.Submission(GameRequest.BREAK, null, null,
+                json("{\"durationSeconds\": 300}")));
+        requests.claim(game.session(), request.id(), EPOCH);
+        clock.advance(java.time.Duration.ofSeconds(30));
+        long breakId = tool(game, List.of(new GameRequestService.Completion(request.id(), GameRequest.SUCCEEDED, null,
+                null)), new GameOperation.BreakStarted(request.id())).operations().getFirst().id();
+        GameState.Break started = pause(game, breakId);
+        assertEquals(T0.plusSeconds(30), started.startedAt());
+        assertEquals(T0.plusSeconds(330), started.deadline(), "now plus the reservation's duration");
+        assertEquals(300, started.durationSeconds());
+        // The operation carries no deadline: a body that still names one is refused before anything is applied.
+        assertThrows(com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException.class, () -> mapper.readValue(
+                "{\"type\": \"breakStarted\", \"requestId\": 5, \"deadline\": \"" + T0 + "\"}",
+                GameOperation.class));
+    }
 
     @Test
     void aBreakEndsAtItsDeadlineWithoutTheLease() throws Exception {
@@ -382,6 +404,46 @@ public abstract class GameBreakRunnerTest extends GameTestBase {
         assertEquals(T0.plusSeconds(1600), pause(game, waiting).deadline());
         assertTrue(events(waiting).getLast().get("late").asBoolean());
         assertTrue(events(waiting).getLast().get("waited").asBoolean());
+    }
+
+    @Test
+    void plannedBreaksOfOneMemberStartAndEndWithTheirOwnDurations() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        jokers.change(game.session(), new GameJokerService.Change(anna.id(), GameJokerRepository.BREAK, 1, 1200,
+                null), "Operator");
+        long ten = jokers.planBreak(game.session(), anna.id(), T0.plusSeconds(300).toString(), 600, false,
+                "Operator").plannedBreak().breakId();
+        long twenty = jokers.planBreak(game.session(), anna.id(), T0.plusSeconds(1200).toString(), 1200, false,
+                "Operator").plannedBreak().breakId();
+        // The session's default no longer decides a break's length.
+        execute("UPDATE tc_game_session_settings SET settings = '{}' WHERE gamesessionid = ?", game.session());
+        startRunner();
+        advanceTo(T0.plusSeconds(301));
+        assertEquals(GameState.ACTIVE, pause(game, ten).state());
+        assertEquals(T0.plusSeconds(900), pause(game, ten).deadline());
+        advanceTo(T0.plusSeconds(1201));
+        assertEquals(GameState.ENDED, pause(game, ten).state());
+        assertEquals(GameState.ACTIVE, pause(game, twenty).state());
+        assertEquals(T0.plusSeconds(2400), pause(game, twenty).deadline());
+        assertEquals(List.of(), reconcile(game.session()));
+    }
+
+    @Test
+    void aLateStartEndsAtThePlannedEndOfItsOwnDuration() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        jokers.change(game.session(), new GameJokerService.Change(anna.id(), GameJokerRepository.BREAK, 1, 1800,
+                null), "Operator");
+        long breakId = jokers.planBreak(game.session(), anna.id(), T0.plusSeconds(300).toString(), 1800, false,
+                "Operator").plannedBreak().breakId();
+        startRunner();
+        stopGame(game.session());
+        advanceTo(T0.plusSeconds(1000));
+        startGame(game.session());
+        advance(1);
+        assertEquals(GameState.ACTIVE, pause(game, breakId).state());
+        assertEquals(T0.plusSeconds(2100), pause(game, breakId).deadline(), "the planned end of 30 minutes");
     }
 
     @Test

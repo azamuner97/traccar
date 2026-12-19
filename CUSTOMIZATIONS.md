@@ -7,7 +7,7 @@ web app pinned by the `traccar-web` submodule.
 
 - **Server-owned sessions.** Game data model 2 stores sessions, stable member
   identities, tracker and account bindings, managed resources, and game state in
-  Traccar. The matching Tool requires game-session API version 14.
+  Traccar. The matching Tool requires game-session API version 15.
 - **Game control.** One Tool instance holds the server-wide controller lease, and
   one session can be running at a time. The server runs timetables, live uploads,
   hunter relays, and break timers even if the Tool disconnects. The Tool sends
@@ -16,6 +16,16 @@ web app pinned by the `traccar-web` submodule.
 - **Game actions.** The server tracks catches, speedhunts, requests, and break
   and fake-ping jokers. When break or fake-ping jokers are in use, hunters must
   see players and supporters through mirrors. Spectators can see real trackers.
+- **Joker durations.** Break and hunter proximity jokers get their duration
+  when they are granted, prefilled from the session's default; a participant can
+  hold jokers of the same type with different durations, and a break lasts its
+  own joker's duration.
+- **Hunter proximity joker.** Players and supporters can use it, by request or
+  through an operator. While it is on, the controlling Tool alerts its holder
+  (in-app and push) when hunters come within the session's alert radius,
+  without saying who or where. The server starts it now and ends it at its
+  deadline, when its holder is caught or retired, or when an operator stops it.
+  Its holder, operators and spectators see it; hunters never do.
 - **Alerts and proximity.** The server archives game alerts by audience and
   queues native pushes. Proximity can temporarily grant players and supporters
   read access to nearby peers' trackers and show anonymous location circles to

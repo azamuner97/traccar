@@ -29,6 +29,7 @@ import com.fasterxml.jackson.databind.JsonNode;
     @JsonSubTypes.Type(value = GameOperation.LiveUploadEnded.class, name = "liveUploadEnded"),
     @JsonSubTypes.Type(value = GameOperation.BreakStarted.class, name = "breakStarted"),
     @JsonSubTypes.Type(value = GameOperation.BreakCancelled.class, name = "breakCancelled"),
+    @JsonSubTypes.Type(value = GameOperation.HunterProximityStarted.class, name = "hunterProximityStarted"),
     @JsonSubTypes.Type(value = GameOperation.Checkpoint.class, name = "checkpoint"),
 })
 public sealed interface GameOperation {
@@ -114,15 +115,24 @@ public sealed interface GameOperation {
     }
 
     /**
-     * The immediate break of a {@code jokerBreak} request that succeeds in the same delivery ({@code requestId}). The
-     * deadline defaults to the configured break duration from now. Planned breaks start, wait, end and are missed on
-     * the server ({@link GameBreakRunner}).
+     * The immediate break of a {@code jokerBreak} request that succeeds in the same delivery ({@code requestId}). It
+     * lasts the duration of the request's break joker from now; the Tool sets no deadline. Planned breaks start, wait,
+     * end and are missed on the server ({@link GameBreakRunner}).
      */
-    record BreakStarted(Long requestId, String deadline) implements GameOperation {
+    record BreakStarted(Long requestId) implements GameOperation {
     }
 
     /** A planned or waiting break is cancelled by an operator; its joker returns. */
     record BreakCancelled(long breakId, String detail) implements GameOperation {
+    }
+
+    /**
+     * The hunter proximity joker of a {@code jokerHunterProximity} request ({@code requestId}) that succeeds in the
+     * same delivery (400 otherwise; a request that succeeds without it is refused too) starts now and lasts the
+     * duration of the request's joker. Refused (409) while the game is stopped. The deadline ends it on the server
+     * ({@link GameHunterProximityRunner}).
+     */
+    record HunterProximityStarted(Long requestId) implements GameOperation {
     }
 
     /** A component checkpoint written with the delivery. */

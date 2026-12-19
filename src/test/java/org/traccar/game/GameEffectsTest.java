@@ -134,7 +134,7 @@ public abstract class GameEffectsTest extends GameTestBase {
     @Test
     void aDeliveryCommitsOnceAndARepeatedIdReturnsItsOutcome() throws Exception {
         Game game = game();
-        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null),
+        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
                 "Operator");
         publisher.clear();
         // A second player, so Anna's players audience has a recipient.
@@ -186,7 +186,7 @@ public abstract class GameEffectsTest extends GameTestBase {
     void aFailedDeliveryAppliesNothingAndItsRetryUsesNoJokerTwice() throws Exception {
         Game game = game();
         jokers.change(game.session(), new GameJokerService.Change(game.anna().id(),
-                GameJokerRepository.HUNTER_POSITIONS, 1, null), "Operator");
+                GameJokerRepository.HUNTER_POSITIONS, 1, null, null), "Operator");
         trackerPosition(tracker(game, game.anna()), 47.1, 8.5, T0.minusSeconds(3));
         publisher.clear();
         String id = id();
@@ -274,7 +274,7 @@ public abstract class GameEffectsTest extends GameTestBase {
         Game game = game();
         long tracker = members.get(game.session(), game.anna().id()).trackerId();
         trackerPosition(tracker, 46.95, 7.44, T0.minusSeconds(5));
-        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null),
+        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
                 "Operator");
         publisher.clear();
         // A speedhunt ping whose operations depend on the outcome: delivered → pingDelivered, else pingFailed.
@@ -347,7 +347,7 @@ public abstract class GameEffectsTest extends GameTestBase {
     @Test
     void liveSpeedhuntPingsAndSamplesAreTheServersOwn() throws Exception {
         Game game = game();
-        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null),
+        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
                 "Operator");
         long upload = deliver(game.session(), delivery(id(), new GameOperation.LiveUploadStarted(
                 GameState.SPEEDHUNT_PING, game.anna().id(), null, true, true, true, 10, null, null, null, null,
@@ -401,7 +401,7 @@ public abstract class GameEffectsTest extends GameTestBase {
     void liveTrackingNamesOneAudienceAndRunsOneStreamPerTarget() throws Exception {
         Game game = game();
         GameMember anna = game.anna();
-        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null),
+        jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
                 "Operator");
         // A manual or geofence upload names exactly one audience.
         for (String purpose : List.of(GameState.MANUAL, GameState.GEOFENCE_AUTO)) {
@@ -561,7 +561,7 @@ public abstract class GameEffectsTest extends GameTestBase {
         Game game = game();
         GameMember unbound = plan(game.session(), "player");
         jokers.change(game.session(), new GameJokerService.Change(game.ben().id(), GameJokerRepository.BREAK, 1,
-                null), "Operator");
+                null, null), "Operator");
         String generation = notifications.initialize(game.session()).generation();
         var request = requests.submit(game.ben(), new GameRequestService.Submission(GameRequest.BREAK, null, null,
                 null));
@@ -576,7 +576,7 @@ public abstract class GameEffectsTest extends GameTestBase {
                 T0.toString(), "UTC", "Your break started", game.ben().id(), game.ben().id());
         String id = id();
         var delivery = new GameEffectsService.Delivery(id,
-                List.of(new GameOperation.BreakStarted(request.id(), null)), null,
+                List.of(new GameOperation.BreakStarted(request.id())), null,
                 new GameEffectsService.NotificationInput(generation, List.of(alert)),
                 List.of(new GameEffectsService.PushInput(game.ben().id(), "Break", "Your break started", null,
                                 alert.id()),
@@ -635,7 +635,7 @@ public abstract class GameEffectsTest extends GameTestBase {
     void catchesInDeliveriesEndRequestsAndAnnounceOnlyToOwners() throws Exception {
         Game game = game();
         jokers.change(game.session(), new GameJokerService.Change(game.anna().id(),
-                GameJokerRepository.HUNTER_POSITIONS, 1, null), "Operator");
+                GameJokerRepository.HUNTER_POSITIONS, 1, null, null), "Operator");
         requests.submit(game.anna(), new GameRequestService.Submission(GameRequest.HUNTER_POSITIONS, null, null,
                 null));
         publisher.clear();

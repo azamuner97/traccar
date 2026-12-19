@@ -16,6 +16,11 @@ public class GameSchemaMySqlTest extends GameSchemaTest {
         return mysql.create();
     }
 
+    @Override
+    protected DataSource emptyDatabase() throws Exception {
+        return mysql.empty();
+    }
+
     @AfterAll
     void dropDatabases() throws Exception {
         mysql.dropAll();
