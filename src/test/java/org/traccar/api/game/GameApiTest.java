@@ -266,8 +266,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(15), sessionsApi.capabilities());
-        assertEquals(15, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(16), sessionsApi.capabilities());
+        assertEquals(16, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -732,6 +732,102 @@ public abstract class GameApiTest extends GameTestBase {
         assertEquals(T0.plusSeconds(30).toString(), stopped.get("endedAt").asText());
         assertCode(409, () -> sessionsApi.stopHunterProximity(session, started.get("id").asLong()));
         assertEquals(2, sessionsApi.jokerOverview(session).get("hunterProximity").size());
+        assertEquals(List.of(), reconcile(session));
+    }
+
+    @Test
+    void operatorsStopBreaksAndChangeLengthsWithTheApi16Shapes() throws Exception {
+        Game game = game();
+        long session = game.session();
+        grant(session, game.anna(), GameJokerRepository.BREAK, 2);
+        asOperator();
+
+        // A planned break: its length changes from its planned start, its joker keeps its duration.
+        JsonNode plan = sessionsApi.planBreak(session, new GameSessionResource.BreakPlan(game.anna().id(),
+                T0.plusSeconds(3600).toString(), null, false));
+        long planned = plan.get("plannedBreak").get("breakId").asLong();
+        assertEquals(600, plan.get("plannedBreak").get("durationSeconds").asInt());
+        JsonNode changed = sessionsApi.changeBreakDuration(session, planned,
+                new GameSessionResource.DurationChange(1200));
+        assertEquals(Set.of("id", "memberId", "state", "plannedStart", "startedAt", "deadline", "endedAt",
+                "plannedBy", "requestId", "reservationId", "durationSeconds"), fieldNames(changed));
+        assertEquals(planned, changed.get("id").asLong());
+        assertEquals("planned", changed.get("state").asText());
+        assertEquals(T0.plusSeconds(3600).toString(), changed.get("plannedStart").asText());
+        assertEquals(1200, changed.get("durationSeconds").asInt());
+        assertTrue(changed.get("deadline").isNull());
+        JsonNode reservation = sessionsApi.jokerOverview(session).get("reservations").get(0);
+        assertEquals(600, reservation.get("durationSeconds").asInt(), "the joker keeps its duration");
+        assertEquals(1200, reservation.get("plannedBreak").get("durationSeconds").asInt());
+        as(game.anna());
+        assertEquals(1200, statusApi.status().path("status").get("plannedBreaks").get(0).get("durationSeconds")
+                .asInt());
+        asOperator();
+        assertCode(409, () -> sessionsApi.stopBreak(session, planned));
+        assertCode(400, () -> sessionsApi.changeBreakDuration(session, planned,
+                new GameSessionResource.DurationChange(null)));
+        assertCode(400, () -> sessionsApi.changeBreakDuration(session, planned, null));
+        assertCode(400, () -> sessionsApi.changeBreakDuration(session, planned,
+                new GameSessionResource.DurationChange(0)));
+        assertCode(400, () -> sessionsApi.changeBreakDuration(session, planned,
+                new GameSessionResource.DurationChange(86401)));
+        assertCode(404, () -> sessionsApi.changeBreakDuration(session, planned + 1000,
+                new GameSessionResource.DurationChange(600)));
+        assertCode(404, () -> sessionsApi.stopBreak(session, planned + 1000));
+
+        // A running break: the new length counts from its start and must end after now; then it is stopped.
+        as(game.anna());
+        long requestId = requestsApi.submit(new GameRequestService.Submission(GameRequest.BREAK, null, null,
+                null)).get("id").asLong();
+        asOperator();
+        sessionsApi.claimRequest(session, requestId, HEADER);
+        long running = deliver(session, List.of(new GameRequestService.Completion(requestId, GameRequest.SUCCEEDED,
+                null, null)), new GameOperation.BreakStarted(requestId)).get("operations").get(0).get("id").asLong();
+        clock.advance(Duration.ofSeconds(60));
+        assertCode(409, () -> sessionsApi.changeBreakDuration(session, running,
+                new GameSessionResource.DurationChange(60)));
+        JsonNode longer = sessionsApi.changeBreakDuration(session, running,
+                new GameSessionResource.DurationChange(900));
+        assertEquals("active", longer.get("state").asText());
+        assertEquals(T0.toString(), longer.get("startedAt").asText());
+        assertEquals(T0.plusSeconds(900).toString(), longer.get("deadline").asText());
+        assertEquals(900, longer.get("durationSeconds").asInt());
+        as(game.anna());
+        assertEquals(T0.plusSeconds(900).toString(), statusApi.status().path("status").get("break").get("endsAt")
+                .asText());
+        asOperator();
+        JsonNode stopped = sessionsApi.stopBreak(session, running);
+        assertEquals("ended", stopped.get("state").asText());
+        assertEquals(T0.plusSeconds(60).toString(), stopped.get("endedAt").asText());
+        assertEquals(T0.plusSeconds(900).toString(), stopped.get("deadline").asText());
+        as(game.anna());
+        assertFalse(statusApi.status().path("status").get("break").get("active").asBoolean());
+        asOperator();
+        assertCode(409, () -> sessionsApi.stopBreak(session, running));
+        assertCode(409, () -> sessionsApi.changeBreakDuration(session, running,
+                new GameSessionResource.DurationChange(1200)));
+
+        // A running hunter proximity joker: from its start, the new deadline after now.
+        JsonNode started = sessionsApi.startHunterProximity(session,
+                new GameSessionResource.HunterProximityStart(game.ben().id(), 600, true));
+        long joker = started.get("id").asLong();
+        JsonNode extended = sessionsApi.changeHunterProximityDuration(session, joker,
+                new GameSessionResource.DurationChange(1800));
+        assertEquals(Set.of("id", "memberId", "state", "startedAt", "deadline", "durationSeconds", "endedAt",
+                "endReason", "requestId", "reservationId", "overAllocated"), fieldNames(extended));
+        assertEquals("active", extended.get("state").asText());
+        assertEquals(T0.plusSeconds(60).plusSeconds(1800).toString(), extended.get("deadline").asText());
+        assertEquals(1800, extended.get("durationSeconds").asInt());
+        clock.advance(Duration.ofSeconds(30));
+        assertCode(409, () -> sessionsApi.changeHunterProximityDuration(session, joker,
+                new GameSessionResource.DurationChange(30)));
+        assertCode(400, () -> sessionsApi.changeHunterProximityDuration(session, joker,
+                new GameSessionResource.DurationChange(null)));
+        assertCode(404, () -> sessionsApi.changeHunterProximityDuration(session, joker + 1000,
+                new GameSessionResource.DurationChange(600)));
+        sessionsApi.stopHunterProximity(session, joker);
+        assertCode(409, () -> sessionsApi.changeHunterProximityDuration(session, joker,
+                new GameSessionResource.DurationChange(3600)));
         assertEquals(List.of(), reconcile(session));
     }
 

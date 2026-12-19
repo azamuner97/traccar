@@ -84,7 +84,7 @@ tags:
   - name: Game Sessions
     description: >-
       Sessions, settings, members, resource rows, documents (including the device list), timetable and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 15): each
+      (operators only). The game endpoints describe game data model 2 (game-session API version 16): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. Members are resolved from the caller's account; an account without membership gets 403 from
@@ -3977,7 +3977,7 @@ paths:
   /game-sessions/capabilities:
     get:
       operationId: getGameCapabilities
-      summary: The game-session API version (15)
+      summary: The game-session API version (16)
       tags: [Game Sessions]
       responses:
         '200':
@@ -5117,6 +5117,135 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameHunterProximity'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/jokers/hunter-proximity/{hunterProximityId}/duration:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+      - name: hunterProximityId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    post:
+      operationId: changeGameHunterProximityDuration
+      summary: Changes an active hunter proximity joker's length, counted from its start (API 16)
+      description: >-
+        An operator override: durationSeconds is the joker's new length in all, counted from its startedAt, so its
+        deadline becomes startedAt + durationSeconds; the joker accounting (inventories, reservation, ledger) stays
+        as it is. The answer is the joker with the new deadline and durationSeconds. The holder's jokers and status
+        and the spectators' status are announced (hunters are never told), and a hunterProximity event
+        durationChanged is written. The same length changes nothing. 400 for a missing or out-of-range duration
+        (1-86400 s), 404 when the session has no such joker, 409 when it has already ended (also when its deadline
+        passed) or when the new deadline is not after now (stop it instead).
+      tags: [Game Effects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameDurationChange'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameHunterProximity'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/jokers/breaks/{breakId}/stop:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+      - name: breakId
+        in: path
+        required: true
+        description: >-
+          The break row's ID: GameJokerReservation.plannedBreak.breakId, the started event's breakId, the
+          breakStarted result's id, GameSnapshot state.breaks[].id
+        schema:
+          type: integer
+          format: int64
+    post:
+      operationId: stopGameBreak
+      summary: Ends a running break now (endReason stopped, API 16); its joker stays used
+      description: >-
+        The body is empty; the answer is the break with state ended and endedAt now (its deadline stays the one it
+        had). Hunters see the end, as at the deadline (status for every member); a break event ended with endReason
+        stopped, endedAt and actor is written. 404 when the session has no such break, 409 for a planned or waiting
+        break (cancel it with breakCancelled instead) and for a break that has ended, was cancelled or missed, or
+        whose deadline has passed.
+      tags: [Game Effects]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateBreak'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/jokers/breaks/{breakId}/duration:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+      - name: breakId
+        in: path
+        required: true
+        description: The break row's ID, planned, waiting or active (as for .../stop)
+        schema:
+          type: integer
+          format: int64
+    post:
+      operationId: changeGameBreakDuration
+      summary: Changes a planned, waiting or running break's length, counted from its start (API 16)
+      description: >-
+        An operator override: durationSeconds is the break's new length in all. A running break then ends at
+        startedAt + durationSeconds (its deadline); a planned or waiting break lasts durationSeconds once it starts
+        (from its plannedStart, or from when it can start). The joker accounting stays as it is: the break's
+        reservation keeps its joker's duration (GameJokerReservation.durationSeconds), while the break's own length
+        is GameStateBreak.durationSeconds and GameJokerReservation.plannedBreak.durationSeconds. The answer is the
+        break. A running break's change reaches every member's status (its end); a planned one's only its owner's
+        jokers and status. A break event durationChanged is written. The same length changes nothing. 400 for a
+        missing or out-of-range duration (1-86400 s), 404 when the session has no such break, 409 when it has
+        ended, was cancelled or missed, when a running break's new deadline is not after now (stop it instead), or
+        when the new length would overlap another break of the participant (as when planning).
+      tags: [Game Effects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameDurationChange'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStateBreak'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -6916,15 +7045,20 @@ components:
             break (break timers the server runs): started (a planned break started), waiting (a planned break
             reached its start but cannot start yet; once per wait and reason), ended (an active break reached its
             deadline),
-            missed (a planned break's planned end passed before it could start; its joker returned). Every break
-            event has breakId, memberId, displayName, trackerId, plannedBy, reservationId, requestId and plannedStart
-            where known; started adds startedAt, deadline, late (its start passed while the game was not running,
+            missed (a planned break's planned end passed before it could start; its joker returned), and since API
+            16 ended with endReason stopped (an operator stopped a running break) and durationChanged (an operator
+            changed a break's length). Every break event has breakId, memberId, displayName, trackerId, plannedBy,
+            reservationId, requestId and plannedStart where known, and durationSeconds (the break's own length);
+            started adds startedAt, deadline, late (its start passed while the game was not running,
             so it ends at its planned end), waited, overAllocated and releasedFakes (armed timetable fakes inside
             it); waiting adds reason (speedhunt, onBreak, refused) and detail (the refusal); ended adds endReason
-            (deadline), startedAt and deadline; missed adds plannedEnd and reason.
+            (deadline or stopped), startedAt and deadline, and for stopped endedAt and actor; missed adds plannedEnd
+            and reason; durationChanged adds previousDurationSeconds, state and actor, and for an active break
+            startedAt, deadline (the new one) and previousDeadline (a planned or waiting break has no startedAt).
             hunterProximity (hunter proximity jokers): started (with a jokerHunterProximity request's
-            hunterProximityStarted or an operator's start) and ended (endReason deadline, stopped, caught or
-            retired). Every hunterProximity event has hunterProximityId, memberId, displayName, trackerId (when
+            hunterProximityStarted or an operator's start), ended (endReason deadline, stopped, caught or
+            retired) and durationChanged (API 16: an operator changed its length; deadline and durationSeconds are
+            the new ones, with previousDeadline, previousDurationSeconds and actor). Every hunterProximity event has hunterProximityId, memberId, displayName, trackerId (when
             bound), startedAt, deadline, durationSeconds, requestId and reservationId (when present) and
             overAllocated; ended adds endReason. The Tool starts and stops watching the holder's distances to the
             hunters from them.
@@ -7018,7 +7152,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 15
+          const: 16
     GameSessionSummary:
       type: object
       properties:
@@ -7870,6 +8004,11 @@ components:
               $ref: '#/components/schemas/Id'
             startsAt:
               $ref: '#/components/schemas/Time'
+            durationSeconds:
+              type: integer
+              description: >-
+                The break's own length once it starts: its joker's duration unless an operator changed it (API
+                16); the reservation's durationSeconds stays the joker's
             state:
               type: string
             plannedBy:
@@ -8055,6 +8194,50 @@ components:
             without one takes the member's only duration with unused jokers (409 when there are several).
         reason:
           type: [string, 'null']
+    GameDurationChange:
+      type: object
+      required: [durationSeconds]
+      description: An operator's new length of a break or hunter proximity joker, in all, counted from its start
+      properties:
+        durationSeconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+    GameStateBreak:
+      type: object
+      description: >-
+        A break row (as in GameSnapshot state.breaks): planned and waiting breaks have plannedStart; active ones
+        startedAt and deadline; ended ones endedAt (before the deadline when an operator stopped it or its member
+        was caught); cancelled and missed ones endedAt without startedAt. durationSeconds is the break's own length,
+        its joker's duration unless an operator changed it.
+      required: [id, memberId, state, plannedBy, durationSeconds]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        memberId:
+          $ref: '#/components/schemas/Id'
+        state:
+          type: string
+          enum: [planned, waiting, active, ended, cancelled, missed]
+        plannedStart:
+          $ref: '#/components/schemas/NullableTime'
+        startedAt:
+          $ref: '#/components/schemas/NullableTime'
+        deadline:
+          $ref: '#/components/schemas/NullableTime'
+        endedAt:
+          $ref: '#/components/schemas/NullableTime'
+        plannedBy:
+          type: string
+          enum: [participant, operator]
+        requestId:
+          $ref: '#/components/schemas/NullableId'
+        reservationId:
+          $ref: '#/components/schemas/NullableId'
+        durationSeconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
     GameBreakPlan:
       type: object
       required: [memberId]
@@ -8546,9 +8729,11 @@ components:
                       type: object
             breaks:
               type: array
-              description: Breaks with their own length (durationSeconds, the duration of their break joker)
+              description: >-
+                Breaks with their own length (durationSeconds, the duration of their break joker unless an operator
+                changed it)
               items:
-                type: object
+                $ref: '#/components/schemas/GameStateBreak'
             liveUploads:
               type: array
               items:

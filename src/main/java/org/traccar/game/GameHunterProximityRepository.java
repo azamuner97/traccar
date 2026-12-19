@@ -87,6 +87,17 @@ public final class GameHunterProximityRepository {
     }
 
     /**
+     * An operator's change of an active row's length (API 16): it lasts {@code durationSeconds} from its start, so
+     * its deadline moves to {@code startedAt + durationSeconds}. Its joker's reservation keeps its own duration.
+     */
+    public static void changeDuration(GameTransaction transaction, long sessionId, GameState.HunterProximity row,
+                                      int durationSeconds) throws SQLException {
+        transaction.update("UPDATE tc_game_hunter_proximity SET durationseconds = ?, deadline = ?"
+                + " WHERE gamesessionid = ? AND id = ? AND state = ?", durationSeconds,
+                row.startedAt().plusSeconds(durationSeconds), sessionId, row.id(), GameState.ACTIVE);
+    }
+
+    /**
      * Ends an active row with {@code reason}. A row ended at its deadline ends at the deadline, even when the server
      * marks it later; other reasons end it now.
      */

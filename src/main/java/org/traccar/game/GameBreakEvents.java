@@ -22,13 +22,17 @@ import java.time.Instant;
  * passed while the game was not running, so it ends at its planned end; {@code waited} when it waited first.</li>
  * <li>{@code waiting}: a planned break reached its start but cannot start yet ({@code reason} {@code speedhunt},
  * {@code onBreak} or {@code refused} with the refusal as {@code detail}); written once per wait and reason.</li>
- * <li>{@code ended}: an active break ended at its deadline ({@code endReason} {@code deadline}), whoever started
- * it.</li>
+ * <li>{@code ended}: an active break ended, whoever started it: at its deadline ({@code endReason}
+ * {@code deadline}), or an operator stopped it ({@code stopped}, API 16; with {@code endedAt} and {@code actor}).</li>
  * <li>{@code missed}: a planned break's planned end passed before it could start; its joker returned.</li>
+ * <li>{@code durationChanged}: an operator changed the length of a planned, waiting or active break (API 16), with
+ * {@code previousDurationSeconds} and {@code actor}; an active break also names {@code startedAt}, its new
+ * {@code deadline} and {@code previousDeadline}, a planned or waiting one none of these.</li>
  * </ul>
  * Every event names {@code breakId}, {@code memberId}, {@code displayName}, {@code trackerId} (when bound),
- * {@code plannedBy} and {@code reservationId}. Breaks the Tool starts with a request, cancellations and the end of
- * a caught member's break are outcomes of Tool-sent intents, not events. The English {@code message} is the
+ * {@code plannedBy}, {@code reservationId}, {@code requestId} and {@code plannedStart} (when present) and
+ * {@code durationSeconds} (the break's own length). Breaks the Tool starts with a request, cancellations and the
+ * end of a caught member's break are outcomes of Tool-sent intents, not events. The English {@code message} is the
  * Tool's fallback.
  */
 public final class GameBreakEvents {
@@ -37,6 +41,7 @@ public final class GameBreakEvents {
     public static final String WAITING = "waiting";
     public static final String ENDED = "ended";
     public static final String MISSED = "missed";
+    public static final String DURATION_CHANGED = "durationChanged";
 
     /** Why a planned break waits at its start. */
     public static final String SPEEDHUNT = "speedhunt";
@@ -45,6 +50,8 @@ public final class GameBreakEvents {
 
     /** The end reason of a break that reached its deadline. */
     public static final String DEADLINE = "deadline";
+    /** The end reason of a break an operator stopped. */
+    public static final String STOPPED = "stopped";
 
     static final String SPEEDHUNT_TEXT = "a speedhunt is running";
     static final String ON_BREAK_TEXT = "the participant is still on a break";
@@ -77,6 +84,7 @@ public final class GameBreakEvents {
         if (pause.plannedStart() != null) {
             data.put("plannedStart", pause.plannedStart().toString());
         }
+        data.put("durationSeconds", pause.durationSeconds());
         return name;
     }
 
@@ -127,17 +135,61 @@ public final class GameBreakEvents {
 
     static void ended(GameTransaction transaction, GamePublisher publisher, long sessionId, GameState.Break pause)
             throws SQLException {
+        ended(transaction, publisher, sessionId, pause, DEADLINE, null);
+    }
+
+    /**
+     * An active break ended with {@code endReason} {@link #DEADLINE} or {@link #STOPPED}; a stop names the operator
+     * ({@code actor}) and when it ended ({@code endedAt}, now).
+     */
+    static void ended(GameTransaction transaction, GamePublisher publisher, long sessionId, GameState.Break pause,
+                      String reason, String actor) throws SQLException {
         ObjectNode data = JsonNodeFactory.instance.objectNode();
         String name = base(transaction, sessionId, pause, ENDED, data);
-        data.put("endReason", DEADLINE);
+        data.put("endReason", reason);
         if (pause.startedAt() != null) {
             data.put("startedAt", pause.startedAt().toString());
         }
         if (pause.deadline() != null) {
             data.put("deadline", pause.deadline().toString());
         }
+        boolean stopped = STOPPED.equals(reason);
+        if (stopped) {
+            data.put("endedAt", transaction.now().toString());
+            if (actor != null) {
+                data.put("actor", actor);
+            }
+        }
         GameLogService.event(transaction, publisher, sessionId, GameEvent.BREAK, "The break of " + name
-                + " ended (time is up).", data);
+                + (stopped ? " ended (stopped by an operator)." : " ended (time is up)."), data);
+    }
+
+    /**
+     * An operator changed the length of a break: {@code pause} as it is now, with the length and (for an active
+     * break) the deadline it had before.
+     */
+    static void durationChanged(GameTransaction transaction, GamePublisher publisher, long sessionId,
+                                GameState.Break pause, int previousSeconds, Instant previousDeadline, String actor)
+            throws SQLException {
+        ObjectNode data = JsonNodeFactory.instance.objectNode();
+        String name = base(transaction, sessionId, pause, DURATION_CHANGED, data);
+        data.put("previousDurationSeconds", previousSeconds);
+        if (pause.active()) {
+            data.put("startedAt", pause.startedAt().toString());
+            data.put("deadline", pause.deadline().toString());
+            data.put("previousDeadline", previousDeadline.toString());
+        }
+        data.put("state", pause.state());
+        if (actor != null) {
+            data.put("actor", actor);
+        }
+        String text = pause.active()
+                ? "The break of " + name + " now lasts until " + pause.deadline() + " ("
+                        + minutes(pause.startedAt(), pause.deadline()) + " min in all; changed by an operator)."
+                : "The planned break of " + name + " for " + pause.plannedStart() + " now lasts "
+                        + minutes(Instant.EPOCH, Instant.EPOCH.plusSeconds(pause.durationSeconds()))
+                        + " min (changed by an operator).";
+        GameLogService.event(transaction, publisher, sessionId, GameEvent.BREAK, text, data);
     }
 
     static void missed(GameTransaction transaction, GamePublisher publisher, long sessionId, GameState.Break pause,

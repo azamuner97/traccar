@@ -274,6 +274,23 @@ public final class GameStateRepository {
                 pause.memberId(), sessionId, pause.id());
     }
 
+    /**
+     * An operator's change of a break's length (API 16): a planned or waiting break lasts {@code durationSeconds}
+     * once it starts; an active one ends at {@code deadline} ({@code startedAt + durationSeconds}). Its joker's
+     * reservation keeps its own duration.
+     */
+    public static void changeBreakDuration(GameTransaction transaction, long sessionId, GameState.Break pause,
+                                           int durationSeconds) throws SQLException {
+        if (pause.active()) {
+            transaction.update("UPDATE tc_game_breaks SET durationseconds = ?, deadline = ?"
+                    + " WHERE gamesessionid = ? AND id = ?", durationSeconds,
+                    pause.startedAt().plusSeconds(durationSeconds), sessionId, pause.id());
+        } else {
+            transaction.update("UPDATE tc_game_breaks SET durationseconds = ? WHERE gamesessionid = ? AND id = ?",
+                    durationSeconds, sessionId, pause.id());
+        }
+    }
+
     /** Ends a break: {@code ended} after it was active, {@code cancelled} or {@code missed} before it started. */
     public static void finishBreak(GameTransaction transaction, long sessionId, long breakId, String state)
             throws SQLException {

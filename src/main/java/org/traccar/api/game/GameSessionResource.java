@@ -131,6 +131,10 @@ public class GameSessionResource extends GameApiResource {
     public record HunterProximityStart(Long memberId, Integer durationSeconds, Boolean overAllocate) {
     }
 
+    /** An operator's new length of a break or hunter proximity joker: whole seconds in all, from its start. */
+    public record DurationChange(Integer durationSeconds) {
+    }
+
     @Inject
     private GameSessionService sessions;
 
@@ -646,6 +650,41 @@ public class GameSessionResource extends GameApiResource {
                                         @PathParam("hunterProximityId") long hunterProximityId) throws Exception {
         checkOperator();
         return json(jokers.stopHunterProximity(id, hunterProximityId, actor()));
+    }
+
+    /**
+     * Changes an active hunter proximity joker's length to {@code durationSeconds} in all, counted from its start
+     * (API 16); the joker accounting stays. The answer is the joker.
+     */
+    @POST
+    @Path("{id}/jokers/hunter-proximity/{hunterProximityId}/duration")
+    public JsonNode changeHunterProximityDuration(@PathParam("id") long id,
+                                                  @PathParam("hunterProximityId") long hunterProximityId,
+                                                  DurationChange change) throws Exception {
+        checkOperator();
+        required(change, "Duration change required");
+        return json(jokers.changeHunterProximityDuration(id, hunterProximityId, change.durationSeconds(), actor()));
+    }
+
+    /** Ends a running break now ({@code endReason} {@code stopped}; API 16); its joker stays used. */
+    @POST
+    @Path("{id}/jokers/breaks/{breakId}/stop")
+    public JsonNode stopBreak(@PathParam("id") long id, @PathParam("breakId") long breakId) throws Exception {
+        checkOperator();
+        return json(jokers.stopBreak(id, breakId, actor()));
+    }
+
+    /**
+     * Changes a planned, waiting or running break's length to {@code durationSeconds} in all, counted from its
+     * (planned) start (API 16); the joker accounting stays. The answer is the break.
+     */
+    @POST
+    @Path("{id}/jokers/breaks/{breakId}/duration")
+    public JsonNode changeBreakDuration(@PathParam("id") long id, @PathParam("breakId") long breakId,
+                                        DurationChange change) throws Exception {
+        checkOperator();
+        required(change, "Duration change required");
+        return json(jokers.changeBreakDuration(id, breakId, change.durationSeconds(), actor()));
     }
 
     // Effects -----------------------------------------------------------------------------------------------

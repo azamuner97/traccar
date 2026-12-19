@@ -558,4 +558,179 @@ public abstract class GameBreakRunnerTest extends GameTestBase {
         assertEquals(List.of(), types(breakId));
     }
 
+    // Operator changes (API 16) ---------------------------------------------------------------------------
+
+    @Test
+    void aRunningBreakEndsAtTheDeadlineAnOperatorMovedWithoutChangingItsJoker() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        long breakId = breakNow(game, anna);
+        startRunner();
+        advance(60);
+        long revision = memberRevision(anna.id());
+        publisher.clear();
+        // Longer: total length from its start; the old deadline passes without an end.
+        GameState.Break longer = jokers.changeBreakDuration(game.session(), breakId, 900, "Operator");
+        assertEquals(T0.plusSeconds(900), longer.deadline());
+        assertEquals(900, longer.durationSeconds());
+        assertEquals(revision + 1, memberRevision(anna.id()), "hunters see the new end");
+        assertNull(publisher.topic(GamePublisher.STATUS).getFirst().members(), "every member's status");
+        JsonNode event = events(breakId).getLast();
+        assertEquals(GameBreakEvents.DURATION_CHANGED, event.get("type").asText());
+        assertEquals(900, event.get("durationSeconds").asInt());
+        assertEquals(600, event.get("previousDurationSeconds").asInt());
+        assertEquals(T0.toString(), event.get("startedAt").asText());
+        assertEquals(T0.plusSeconds(900).toString(), event.get("deadline").asText());
+        assertEquals(T0.plusSeconds(600).toString(), event.get("previousDeadline").asText());
+        assertEquals("Operator", event.get("actor").asText());
+        advanceTo(T0.plusSeconds(601));
+        assertEquals(GameState.ACTIVE, pause(game, breakId).state());
+        assertTrue(protects(game, anna));
+        // Shorter again: it ends at the new deadline.
+        jokers.changeBreakDuration(game.session(), breakId, 700, "Operator");
+        advanceTo(T0.plusSeconds(699));
+        assertEquals(GameState.ACTIVE, pause(game, breakId).state());
+        advanceTo(T0.plusSeconds(700));
+        assertEquals(GameState.ENDED, pause(game, breakId).state());
+        assertEquals(T0.plusSeconds(700), pause(game, breakId).endedAt());
+        assertEquals(List.of(GameBreakEvents.DURATION_CHANGED, GameBreakEvents.DURATION_CHANGED,
+                GameBreakEvents.ENDED), types(breakId));
+        assertEquals(GameBreakEvents.DEADLINE, events(breakId).getLast().get("endReason").asText());
+        // The joker of 10 minutes stays used once; nothing else changed in the accounting.
+        GameJokerService.Inventory inventory = breakJokers(anna);
+        assertEquals(600, inventory.durationSeconds());
+        assertEquals(1, inventory.used());
+        assertEquals(2, inventory.available());
+        assertEquals(List.of(), reconcile(game.session()));
+    }
+
+    @Test
+    void aRunningBreakCannotEndInThePastAndAnEndedOneCannotChange() throws Exception {
+        Game game = game();
+        long breakId = breakNow(game, game.anna());
+        clock.advance(Duration.ofSeconds(120));
+        assertStatus(409, () -> jokers.changeBreakDuration(game.session(), breakId, 120, "Operator"));
+        assertStatus(409, () -> jokers.changeBreakDuration(game.session(), breakId, 60, "Operator"));
+        assertStatus(400, () -> jokers.changeBreakDuration(game.session(), breakId, 0, "Operator"));
+        assertStatus(400, () -> jokers.changeBreakDuration(game.session(), breakId, 86401, "Operator"));
+        assertStatus(400, () -> jokers.changeBreakDuration(game.session(), breakId, null, "Operator"));
+        assertStatus(404, () -> jokers.changeBreakDuration(game.session(), breakId + 1000, 600, "Operator"));
+        assertEquals(T0.plusSeconds(600), pause(game, breakId).deadline());
+        // The same length changes nothing.
+        publisher.clear();
+        jokers.changeBreakDuration(game.session(), breakId, 600, "Operator");
+        assertEquals(List.of(), types(breakId));
+        // Past its deadline (the game was stopped, nobody ended it) it counts as ended.
+        clock.advance(Duration.ofSeconds(600));
+        assertStatus(409, () -> jokers.changeBreakDuration(game.session(), breakId, 3600, "Operator"));
+        assertStatus(409, () -> jokers.stopBreak(game.session(), breakId, "Operator"));
+        assertEquals(GameState.ACTIVE, pause(game, breakId).state());
+    }
+
+    @Test
+    void anOperatorStopsARunningBreakAndItsJokerStaysUsed() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        long breakId = breakNow(game, anna);
+        startRunner();
+        advance(90);
+        long revision = memberRevision(anna.id());
+        publisher.clear();
+        GameState.Break stopped = jokers.stopBreak(game.session(), breakId, "Operator");
+        assertEquals(GameState.ENDED, stopped.state());
+        assertEquals(T0.plusSeconds(90), stopped.endedAt());
+        assertEquals(T0.plusSeconds(600), stopped.deadline());
+        assertFalse(protects(game, anna));
+        assertEquals(revision + 1, memberRevision(anna.id()));
+        assertFalse(publisher.topic(GamePublisher.STATUS).isEmpty());
+        JsonNode event = events(breakId).getFirst();
+        assertEquals(GameBreakEvents.ENDED, event.get("type").asText());
+        assertEquals(GameBreakEvents.STOPPED, event.get("endReason").asText());
+        assertEquals(T0.plusSeconds(90).toString(), event.get("endedAt").asText());
+        assertEquals("Operator", event.get("actor").asText());
+        assertEquals("The break of " + anna.displayName() + " ended (stopped by an operator).",
+                publisher.events.getLast().message());
+        // The runner has nothing more to end; the member can take the next break at once.
+        advanceTo(T0.plusSeconds(700));
+        assertEquals(1, events(breakId).size());
+        assertStatus(409, () -> jokers.stopBreak(game.session(), breakId, "Operator"));
+        assertStatus(404, () -> jokers.stopBreak(game.session(), breakId + 1000, "Operator"));
+        assertEquals(1, breakJokers(anna).used());
+        assertEquals(2, breakJokers(anna).available());
+        breakNow(game, anna);
+        assertEquals(List.of(), reconcile(game.session()));
+    }
+
+    @Test
+    void aPlannedBreakStartsWithTheLengthAnOperatorGaveItAndKeepsItsJoker() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        long breakId = plan(game, anna, T0.plusSeconds(300));
+        long other = plan(game, anna, T0.plusSeconds(2000));
+        publisher.clear();
+        GameState.Break changed = jokers.changeBreakDuration(game.session(), breakId, 1200, "Operator");
+        assertEquals(GameState.PLANNED, changed.state());
+        assertEquals(1200, changed.durationSeconds());
+        assertNull(changed.deadline());
+        // Only its owner hears of it: their jokers and status; the hunters see nothing.
+        assertEquals(Set.of(anna.id()), publisher.topic(GamePublisher.STATUS).getFirst().members());
+        assertEquals(Set.of(anna.id()), publisher.topic(GamePublisher.JOKERS).getFirst().members());
+        JsonNode event = events(breakId).getLast();
+        assertEquals(GameBreakEvents.DURATION_CHANGED, event.get("type").asText());
+        assertFalse(event.has("startedAt"));
+        assertEquals(1200, event.get("durationSeconds").asInt());
+        assertEquals(T0.plusSeconds(300).toString(), event.get("plannedStart").asText());
+        // The overview: the reservation keeps the joker's duration, the plan has its own length.
+        GameJokerService.Reservation reservation = jokers.overview(game.session()).reservations().stream()
+                .filter(item -> item.plannedBreak() != null && item.plannedBreak().breakId() == breakId)
+                .findFirst().orElseThrow();
+        assertEquals(600, reservation.durationSeconds());
+        assertEquals(1200, reservation.plannedBreak().durationSeconds());
+        // Never overlapping another break of the member; a planned break is cancelled, not stopped.
+        assertStatus(409, () -> jokers.changeBreakDuration(game.session(), breakId, 1800, "Operator"));
+        assertStatus(409, () -> jokers.stopBreak(game.session(), breakId, "Operator"));
+        startRunner();
+        advanceTo(T0.plusSeconds(300));
+        assertEquals(GameState.ACTIVE, pause(game, breakId).state());
+        assertEquals(T0.plusSeconds(1500), pause(game, breakId).deadline());
+        assertEquals(1, breakJokers(anna).used());
+        advanceTo(T0.plusSeconds(1500));
+        assertEquals(GameState.ENDED, pause(game, breakId).state());
+        assertEquals(GameState.PLANNED, pause(game, other).state());
+        tool(game, new GameOperation.BreakCancelled(other, null));
+        assertStatus(409, () -> jokers.changeBreakDuration(game.session(), other, 600, "Operator"));
+        assertEquals(List.of(), reconcile(game.session()));
+    }
+
+    @Test
+    void aShorterBreakIsNeverRefusedAndABreakWaitingBehindAnotherChangesFreely() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        long first = plan(game, anna, T0.plusSeconds(60));
+        long second = plan(game, anna, T0.plusSeconds(700));
+        speedhunt(game, game.ben());
+        startRunner();
+        advanceTo(T0.plusSeconds(700));
+        speedhuntEnds(game, game.ben());
+        advance(1);
+        // The first runs until T0 + 1301; the second waits for it.
+        assertEquals(GameState.ACTIVE, pause(game, first).state());
+        assertEquals(GameState.WAITING, pause(game, second).state());
+        assertEquals(T0.plusSeconds(1301), pause(game, first).deadline());
+        // Longer, the running break would keep the waiting one waiting: refused.
+        assertStatus(409, () -> jokers.changeBreakDuration(game.session(), first, 900, "Operator"));
+        // The waiting break gets longer and shorter while the break it waits for is on: it starts after that one.
+        assertEquals(1200, jokers.changeBreakDuration(game.session(), second, 1200, "Operator").durationSeconds());
+        assertEquals(300, jokers.changeBreakDuration(game.session(), second, 300, "Operator").durationSeconds());
+        // Shorter, the running break lets the waiting one start sooner.
+        assertEquals(T0.plusSeconds(1001),
+                jokers.changeBreakDuration(game.session(), first, 300, "Operator").deadline());
+        advanceTo(T0.plusSeconds(1001));
+        assertEquals(GameState.ENDED, pause(game, first).state());
+        GameState.Break next = pause(game, second);
+        assertEquals(GameState.ACTIVE, next.state());
+        assertEquals(T0.plusSeconds(1301), next.deadline(), "its own changed length");
+        assertEquals(List.of(), reconcile(game.session()));
+    }
+
 }

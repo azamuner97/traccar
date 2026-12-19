@@ -9,7 +9,7 @@ or resets volumes. The server restart uses ``docker compose --profile full resta
 This module also holds the helpers the other audits import (``import game_notification_integration as api``):
 an isolated temporary administrator, the controller lease, game sessions, members and bindings, effects deliveries,
 member WebSockets and the server restart. Pass ``--tool-source /path/to/Traccar-Tool/src`` to also verify the
-Tool's monitoring against the server, including the hunter proximity joker's alerts (game-session API 15): the
+Tool's monitoring against the server, including the hunter proximity joker's alerts (game-session API 15, its length changes API 16): the
 server never produces them, the Tool's monitoring does, so without ``--tool-source`` the audit checks only the
 server's side of that joker.
 """
@@ -874,6 +874,24 @@ def audit_hunter_proximity(fixtures, tool_source=None):
     if watcher:
         watcher.alerts(joker_id, credentials, outbox, sockets)
 
+    # API 16: an operator changes its length, counted from its start; the deadline moves, the accounting stays.
+    changed = request("POST", f"{start}/{joker_id}/duration", {"durationSeconds": default * 2})
+    assert changed["id"] == joker_id and changed["state"] == "active" and changed["durationSeconds"] == default * 2
+    assert abs((moment(changed["deadline"]) - moment(changed["startedAt"])).total_seconds() - default * 2) < 1, \
+        changed
+    assert abs((moment(status("player")["hunterProximity"]["endsAt"]) - moment(changed["deadline"]))
+               .total_seconds()) < 1
+    assert abs((moment(status("spectator")["hunterProximity"][0]["endsAt"]) - moment(changed["deadline"]))
+               .total_seconds()) < 1
+    assert "hunterProximity" not in json.dumps(status("hunter"))
+    assert inventory(default)["used"] == 1 and inventory(default)["available"] == 0
+    assert refusal("POST", f"{start}/{joker_id}/duration", {"durationSeconds": 1}).endswith("stop it instead")
+    request("POST", f"{start}/{joker_id}/duration", {"durationSeconds": 86401}, expected=400)
+    request("POST", f"{start}/{joker_id + 100000}/duration", {"durationSeconds": 600}, expected=404)
+    changes = wait_until(lambda: [item for item in execution_events(session_id, last, "hunterProximity")
+                                  if item["data"]["type"] == "durationChanged"], 15, "No durationChanged event")
+    assert changes[0]["data"]["previousDurationSeconds"] == default, changes
+
     # An operator stops it: it ends with "stopped" and is not returned; a second stop is refused.
     if tool_source:
         tool_client = tool_api_client(tool_source)
@@ -883,6 +901,7 @@ def audit_hunter_proximity(fixtures, tool_source=None):
     assert ended["id"] == joker_id and ended["state"] == "ended" and ended["endReason"] == "stopped", ended
     request("POST", f"{start}/{joker_id}/stop", {}, expected=409)
     request("POST", f"{start}/{joker_id + 100000}/stop", {}, expected=404)
+    request("POST", f"{start}/{joker_id}/duration", {"durationSeconds": default * 3}, expected=409)
     assert status("player")["hunterProximity"] == {"active": False}
     assert own_jokers()["hunterProximity"] is None
     assert status("spectator")["hunterProximity"] == []

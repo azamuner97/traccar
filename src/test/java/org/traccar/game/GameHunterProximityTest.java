@@ -403,6 +403,52 @@ public abstract class GameHunterProximityTest extends GameTestBase {
     }
 
     @Test
+    void anOperatorChangesTheLengthFromItsStartAndTheRunnerEndsItAtTheNewDeadline() throws Exception {
+        Game game = game();
+        long id = byRequest(game, game.anna());
+        new TaskGameExecution(transactions, scheduler, List.of(new GameHunterProximityRunner(transactions,
+                publisher))).schedule(null);
+        scheduler.advance(Duration.ofSeconds(60));
+        publisher.clear();
+        GameJokerService.HunterProximity longer = jokers.changeHunterProximityDuration(game.session(), id, 1800,
+                "Operator");
+        assertEquals(GameState.ACTIVE, longer.state());
+        assertEquals(T0.plusSeconds(1800), longer.deadline());
+        assertEquals(1800, longer.durationSeconds());
+        // The holder and the spectators are told, never the hunters; the accounting stays.
+        assertEquals(Set.of(game.anna().id(), game.spectator().id()), statusRecipients());
+        assertEquals(T0.plusSeconds(1800).toString(), own(game.anna()).endsAt());
+        assertEquals(1, inventory(game.anna(), 900).used());
+        assertEquals(1, inventory(game.anna(), 900).available());
+        JsonNode event = events(id).getLast();
+        assertEquals(GameHunterProximityEvents.DURATION_CHANGED, event.get("type").asText());
+        assertEquals(1800, event.get("durationSeconds").asInt());
+        assertEquals(900, event.get("previousDurationSeconds").asInt());
+        assertEquals(T0.plusSeconds(1800).toString(), event.get("deadline").asText());
+        assertEquals(T0.plusSeconds(900).toString(), event.get("previousDeadline").asText());
+        assertEquals("Operator", event.get("actor").asText());
+        scheduler.advance(Duration.ofSeconds(900));
+        assertEquals(GameState.ACTIVE, row(game, id).state(), "the old deadline passed without an end");
+        // Shorter: never into the past (stop it instead); then it ends at the new deadline.
+        assertStatus(409, () -> jokers.changeHunterProximityDuration(game.session(), id, 960, "Operator"));
+        assertStatus(400, () -> jokers.changeHunterProximityDuration(game.session(), id, 0, "Operator"));
+        assertStatus(400, () -> jokers.changeHunterProximityDuration(game.session(), id, null, "Operator"));
+        assertStatus(404, () -> jokers.changeHunterProximityDuration(game.session(), id + 1000, 1200,
+                "Operator"));
+        jokers.changeHunterProximityDuration(game.session(), id, 1200, "Operator");
+        scheduler.advance(Duration.ofSeconds(239));
+        assertEquals(GameState.ACTIVE, row(game, id).state());
+        scheduler.advance(Duration.ofSeconds(1));
+        GameState.HunterProximity ended = row(game, id);
+        assertEquals(GameState.ENDED, ended.state());
+        assertEquals(GameHunterProximityRepository.DEADLINE, ended.endReason());
+        assertEquals(T0.plusSeconds(1200), ended.endedAt());
+        assertStatus(409, () -> jokers.changeHunterProximityDuration(game.session(), id, 3600, "Operator"));
+        assertEquals(1, inventory(game.anna(), 900).used());
+        assertEquals(List.of(), reconcile(game.session()));
+    }
+
+    @Test
     void noJokerStartsWhileTheGameIsStopped() throws Exception {
         Game game = game();
         GameRequest request = submit(game.anna(), null);

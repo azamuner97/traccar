@@ -281,7 +281,7 @@ def audit_http(fixtures, user_credentials):
     """Admin-only access, revisions, encryption at rest, timetable identity by member, logs, cascading deletion."""
     api.request("GET", "/game-sessions", credentials=user_credentials, expected=403)
     api.request("GET", "/game-sessions/capabilities", credentials=user_credentials, expected=403)
-    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 15}
+    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 16}
     session_id = api.create_game_session("http", {"pings_per_speedhunt": 4})
     api.request("POST", "/game-sessions", {"name": api.PREFIX + "-http", "schemaVersion": 5, "config": {}},
                 expected=409)
@@ -906,6 +906,24 @@ def audit_planned_breaks(game, tool_source=None):
         by_start
     first_break, second_break = by_start[_iso(later)]["breakId"], by_start[_iso(second_start)]["breakId"]
     assert first and second
+    # API 16: an operator changes a planned break's length, counted from its planned start; its joker stays as it is.
+    breaks = f"/game-sessions/{game.id}/jokers/breaks"
+    changed = api.request("POST", f"{breaks}/{first_break}/duration", {"durationSeconds": 1800})
+    assert changed["id"] == first_break and changed["state"] == "planned" and changed["durationSeconds"] == 1800, \
+        changed
+    assert {item["breakId"]: item["durationSeconds"] for item in plans()}[first_break] == 1800
+    overview = api.request("GET", f"/game-sessions/{game.id}/jokers")
+    held = next(item for item in overview["reservations"] if (item.get("plannedBreak") or {}).get("breakId")
+                == first_break)
+    assert held["durationSeconds"] == 900 and held["plannedBreak"]["durationSeconds"] == 1800, held
+    assert game.inventory("anna", "break", 900)["reserved"] == 1
+    # Still never overlapping: 61 min from the first start reaches the second plan.
+    assert refusal(f"{breaks}/{first_break}/duration", {"durationSeconds": 3660}).startswith(
+        "This break would overlap")
+    refusal(f"{breaks}/{first_break}/duration", {"durationSeconds": 0}, expected=400)
+    refusal(f"{breaks}/{first_break}/duration", {}, expected=400)
+    assert refusal(f"{breaks}/{first_break}/stop", {}).endswith("has not started; cancel it instead")
+    refusal(f"{breaks}/{first_break + 100000}/stop", {}, expected=404)
     # Operator plans cannot be cancelled by the participant (no reservation of their own request).
     # The operator cancels both (the server starts, waits and misses planned breaks: audit_break_timers).
     game.end_run("ben")
@@ -916,6 +934,30 @@ def audit_planned_breaks(game, tool_source=None):
     assert plans() == []
     inventory = game.inventory("anna", "break", 900)
     assert inventory["reserved"] == 0 and inventory["overAllocated"] == 0, inventory
+    assert refusal(f"{breaks}/{first_break}/duration", {"durationSeconds": 600}).endswith("was cancelled")
+
+    # API 16: a running break gets a new length from its start, then an operator stops it; its joker stays used.
+    last = last_event_id(game)
+    used = inventory["used"]
+    request = game.submit("anna", {"type": "jokerBreak"})
+    game.claim(request["id"])
+    running = game.succeed(request["id"], "Your break runs.", operations=[
+        {"type": "breakStarted", "requestId": request["id"]}])["operations"][0]["id"]
+    changed = api.request("POST", f"{breaks}/{running}/duration", {"durationSeconds": 1200})
+    assert changed["state"] == "active" and changed["durationSeconds"] == 1200, changed
+    assert (_moment(changed["deadline"]) - _moment(changed["startedAt"])).total_seconds() == 1200, changed
+    own = game.status("anna")["status"]["break"]
+    assert own["active"] and _moment(own["endsAt"]) == _moment(changed["deadline"]), own
+    stopped = api.request("POST", f"{breaks}/{running}/stop", {})
+    assert stopped["state"] == "ended" and stopped["endedAt"] is not None, stopped
+    assert not game.status("anna")["status"]["break"]["active"]
+    assert refusal(f"{breaks}/{running}/stop", {}).endswith("has already ended")
+    assert refusal(f"{breaks}/{running}/duration", {"durationSeconds": 1800}).endswith("has already ended")
+    assert game.inventory("anna", "break", 900)["used"] == used + 1
+    events = [item["data"] for item in break_events(game, last) if item["data"]["breakId"] == running]
+    assert [(item["type"], item.get("endReason")) for item in events] == [("durationChanged", None),
+                                                                         ("ended", "stopped")], events
+    assert events[0]["previousDurationSeconds"] == 900 and events[0]["durationSeconds"] == 1200, events
     if tool_source:
         sys.path.insert(0, tool_source)
         from traccar_game_manager.application.game_actions.planned_breaks import planned_breaks as tool_plans

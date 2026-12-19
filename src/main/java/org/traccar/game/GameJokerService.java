@@ -72,8 +72,12 @@ public class GameJokerService {
                            boolean bound, Long boundRunId) {
     }
 
+    /**
+     * A planned or waiting break: {@code durationSeconds} is the break's own length once it starts, its joker's
+     * duration unless an operator changed it (API 16); the reservation's {@code durationSeconds} stays the joker's.
+     */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record PlannedBreak(long breakId, Instant startsAt, String state, String plannedBy) {
+    public record PlannedBreak(long breakId, Instant startsAt, int durationSeconds, String state, String plannedBy) {
     }
 
     /**
@@ -339,8 +343,8 @@ public class GameJokerService {
         }
         Optional<GameState.Break> pause = GameStateRepository.breakOfReservation(transaction, sessionId, item.id());
         if (pause.isPresent() && pause.get().plannedStart() != null) {
-            planned = new PlannedBreak(pause.get().id(), pause.get().plannedStart(), pause.get().state(),
-                    pause.get().plannedBy());
+            planned = new PlannedBreak(pause.get().id(), pause.get().plannedStart(), pause.get().durationSeconds(),
+                    pause.get().state(), pause.get().plannedBy());
             use = USE_PLANNED_BREAK;
         }
         return new Reservation(item.id(), item.memberId(), item.type(),
@@ -596,11 +600,20 @@ public class GameJokerService {
      */
     static boolean breakOverlaps(GameTransaction transaction, long sessionId, long memberId, Instant start,
                                  long seconds) throws SQLException {
+        return breakOverlaps(transaction, sessionId, memberId, start, seconds, null);
+    }
+
+    /** {@link #breakOverlaps(GameTransaction, long, long, Instant, long)} without the break {@code except}. */
+    static boolean breakOverlaps(GameTransaction transaction, long sessionId, long memberId, Instant start,
+                                 long seconds, Long except) throws SQLException {
         Instant now = transaction.now();
         Instant from = start.isBefore(now) ? now : start;
         Instant to = from.plusSeconds(seconds);
         List<Instant[]> intervals = new ArrayList<>();
         for (GameState.Break pause : GameStateRepository.currentBreaks(transaction, sessionId, memberId)) {
+            if (except != null && pause.id() == except) {
+                continue;
+            }
             if (pause.active()) {
                 if (pause.deadline().isAfter(now)) {
                     intervals.add(new Instant[] {pause.startedAt(), pause.deadline()});
@@ -732,6 +745,74 @@ public class GameJokerService {
             transaction.bumpSession();
             GameOperations.publish(transaction, publisher, sessionId, operations);
             return hunterProximity(transaction, sessionId, row);
+        });
+    }
+
+    /**
+     * An operator changes the length of an active hunter proximity joker (API 16): it lasts
+     * {@code durationSeconds} in all, counted from its start, so its deadline moves. The joker accounting stays as
+     * it is. 400 for a missing or out-of-range duration, 404 when the session has no such joker, 409 when it has
+     * ended or the new deadline is not after now (stop it instead).
+     */
+    public HunterProximity changeHunterProximityDuration(long sessionId, long id, Integer durationSeconds,
+                                                         String actor) throws Exception {
+        int seconds = requiredDuration(durationSeconds);
+        return transactions.write(transaction -> {
+            transaction.lockSession(sessionId);
+            GameOperations operations = new GameOperations(transaction, sessionId, actor, null, publisher);
+            GameState.HunterProximity row = operations.changeHunterProximityDuration(id, seconds);
+            transaction.bumpSession();
+            GameOperations.publish(transaction, publisher, sessionId, operations);
+            return hunterProximity(transaction, sessionId, row);
+        });
+    }
+
+    // Operator break changes (API 16) -----------------------------------------------------------------------
+
+    /** A duration the operator must give: whole seconds from 1 to 24 h (400 otherwise). */
+    private static int requiredDuration(Integer durationSeconds) {
+        if (durationSeconds == null) {
+            throw GameErrors.invalid("durationSeconds is required");
+        }
+        return durationParameter(durationSeconds);
+    }
+
+    /**
+     * An operator ends an active break now ({@code ended}, {@code endReason} {@code stopped}); its joker stays used.
+     * 404 when the session has no such break, 409 when it is not running.
+     *
+     * @return the ended break
+     */
+    public GameState.Break stopBreak(long sessionId, long breakId, String actor) throws Exception {
+        return transactions.write(transaction -> {
+            transaction.lockSession(sessionId);
+            GameOperations operations = new GameOperations(transaction, sessionId, actor, null, publisher);
+            GameState.Break pause = operations.stopBreak(breakId);
+            transaction.bumpSession();
+            GameOperations.publish(transaction, publisher, sessionId, operations);
+            return pause;
+        });
+    }
+
+    /**
+     * An operator changes the length of a planned, waiting or active break (API 16): it lasts
+     * {@code durationSeconds} in all, counted from its start (a planned break's from its planned start). An
+     * operator override: the joker accounting stays as it is. 400 for a missing or out-of-range duration, 404 when
+     * the session has no such break, 409 when it has ended, was cancelled or missed, when an active break's new end
+     * is not after now (stop it instead), or when the new length would overlap another break of the member.
+     *
+     * @return the changed break
+     */
+    public GameState.Break changeBreakDuration(long sessionId, long breakId, Integer durationSeconds, String actor)
+            throws Exception {
+        int seconds = requiredDuration(durationSeconds);
+        return transactions.write(transaction -> {
+            transaction.lockSession(sessionId);
+            GameOperations operations = new GameOperations(transaction, sessionId, actor, null, publisher);
+            GameState.Break pause = operations.changeBreakDuration(breakId, seconds);
+            transaction.bumpSession();
+            GameOperations.publish(transaction, publisher, sessionId, operations);
+            return pause;
         });
     }
 

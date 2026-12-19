@@ -65,7 +65,8 @@ public final class GameState {
 
     /**
      * A break: {@code planned} and {@code waiting} breaks are private to their owner and the operators. It lasts
-     * {@code durationSeconds}, the duration of its break joker.
+     * {@code durationSeconds}, the duration of its break joker unless an operator changed it (API 16; the joker's
+     * reservation keeps its own duration).
      */
     public record Break(long id, long memberId, String state, Instant plannedStart, Instant startedAt,
                         Instant deadline, Instant endedAt, String plannedBy, Long requestId, Long reservationId,

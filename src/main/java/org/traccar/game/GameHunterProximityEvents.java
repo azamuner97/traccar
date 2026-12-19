@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.sql.SQLException;
+import java.time.Instant;
 
 /**
  * The execution events of hunter proximity jokers (B5), category {@code hunterProximity}, each with
@@ -19,6 +20,9 @@ import java.sql.SQLException;
  * or by an operator.</li>
  * <li>{@code ended}: it ended, {@code endReason} {@code deadline}, {@code stopped} (an operator), {@code caught} or
  * {@code retired}.</li>
+ * <li>{@code durationChanged}: an operator changed its length (API 16): {@code durationSeconds} and
+ * {@code deadline} are the new ones, counted from {@code startedAt}, with {@code previousDurationSeconds},
+ * {@code previousDeadline} and {@code actor}.</li>
  * </ul>
  * Every event names {@code hunterProximityId}, {@code memberId}, {@code displayName}, {@code trackerId} (when bound),
  * {@code startedAt}, {@code deadline}, {@code durationSeconds}, {@code requestId} and {@code reservationId} (when
@@ -29,6 +33,7 @@ public final class GameHunterProximityEvents {
 
     public static final String STARTED = "started";
     public static final String ENDED = "ended";
+    public static final String DURATION_CHANGED = "durationChanged";
 
     private GameHunterProximityEvents() {
     }
@@ -83,6 +88,22 @@ public final class GameHunterProximityEvents {
         };
         GameLogService.event(transaction, publisher, sessionId, GameEvent.HUNTER_PROXIMITY, "The hunter proximity"
                 + " joker of " + name + " ended (" + why + ").", data);
+    }
+
+    static void durationChanged(GameTransaction transaction, GamePublisher publisher, long sessionId,
+                                GameState.HunterProximity row, int previousSeconds, Instant previousDeadline,
+                                String actor) throws SQLException {
+        ObjectNode data = JsonNodeFactory.instance.objectNode();
+        String name = base(transaction, sessionId, row, DURATION_CHANGED, data);
+        data.put("previousDurationSeconds", previousSeconds);
+        data.put("previousDeadline", previousDeadline.toString());
+        if (actor != null) {
+            data.put("actor", actor);
+        }
+        GameLogService.event(transaction, publisher, sessionId, GameEvent.HUNTER_PROXIMITY, "The hunter proximity"
+                + " joker of " + name + " is now on until " + row.deadline() + " ("
+                + GameBreakEvents.minutes(row.startedAt(), row.deadline()) + " min in all; changed by an operator).",
+                data);
     }
 
 }

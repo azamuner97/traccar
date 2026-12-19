@@ -39,7 +39,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * event). A break that waited while the game ran keeps waiting and then lasts its full duration.</li>
  * </ul>
  * Ends run before starts, so a member whose break just ended can start the next one in the same tick. Immediate
- * breaks of {@code jokerBreak} requests, operator planning and cancellation stay Tool intents.
+ * breaks of {@code jokerBreak} requests, operator planning and cancellation stay Tool intents. An operator's stop or
+ * change of length ({@link GameJokerService#stopBreak}, {@link GameJokerService#changeBreakDuration}) changes the
+ * row, which the next tick reads: no timer is kept in memory.
  */
 @Singleton
 public class GameBreakRunner implements GameExecutionRunner<GameBreakRunner.Work> {

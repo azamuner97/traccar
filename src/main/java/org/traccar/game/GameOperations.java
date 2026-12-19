@@ -8,8 +8,10 @@ package org.traccar.game;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.ws.rs.WebApplicationException;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -1059,6 +1061,126 @@ public final class GameOperations {
         return breakBegins(pause.memberId(), deadline);
     }
 
+    // Operator changes of breaks (API 16) -------------------------------------------------------------------
+
+    private GameState.Break operatorBreak(long breakId) throws SQLException {
+        return GameStateRepository.pause(transaction, session, breakId)
+                .orElseThrow(() -> GameErrors.notFound("Break " + breakId + " not found"));
+    }
+
+    /** Why a break that is neither pending nor running cannot change any more (409). */
+    private static WebApplicationException breakOver(GameState.Break pause) {
+        return GameErrors.conflict(switch (pause.state()) {
+            case GameState.CANCELLED -> "Break " + pause.id() + " was cancelled";
+            case GameState.MISSED -> "Break " + pause.id() + " was missed";
+            default -> "Break " + pause.id() + " has already ended";
+        });
+    }
+
+    /**
+     * An operator ends an active break now ({@code ended}, {@code endReason} {@code stopped}); its joker stays used.
+     * Hunters see the end, as at the deadline. 409 for a planned or waiting break (cancel it instead) and for one
+     * that has ended, also one past its deadline that the server has not ended yet.
+     */
+    GameState.Break stopBreak(long breakId) throws Exception {
+        GameState.Break pause = operatorBreak(breakId);
+        if (pause.pending()) {
+            throw GameErrors.conflict("Break " + breakId + " has not started; cancel it instead");
+        }
+        if (!pause.protects(transaction.now())) {
+            throw breakOver(pause);
+        }
+        transaction.lockMemberStates(Set.of(pause.memberId()));
+        GameStateRepository.finishBreak(transaction, session, pause.id(), GameState.ENDED);
+        visible(pause.memberId());
+        GameBreakEvents.ended(transaction, publisher, session, pause, GameBreakEvents.STOPPED, actor);
+        return GameStateRepository.pause(transaction, session, breakId).orElseThrow();
+    }
+
+    /**
+     * Whether a new length of {@code seconds} makes the break overlap another break of its member. Only the time it
+     * gains is checked, so a shorter break is never refused: an active break gains from its old deadline to its new
+     * one, and must not reach a planned or waiting break of the member (also one already waiting behind it); a
+     * planned or waiting break, which starts at its planned start, now, or once the member's active break ends
+     * (whichever is latest), gains from its old end to its new end.
+     */
+    private boolean lengthens(GameState.Break pause, int seconds, Instant now) throws SQLException {
+        Instant from;
+        Instant oldEnd;
+        if (pause.active()) {
+            from = pause.startedAt();
+            oldEnd = pause.deadline();
+        } else {
+            from = pause.plannedStart().isBefore(now) ? now : pause.plannedStart();
+            Optional<GameState.Break> current = GameStateRepository.activeBreak(transaction, session,
+                    pause.memberId()).filter(item -> item.protects(now));
+            if (current.isPresent() && current.get().deadline().isAfter(from)) {
+                from = current.get().deadline();
+            }
+            oldEnd = from.plusSeconds(pause.durationSeconds());
+        }
+        Instant newEnd = from.plusSeconds(seconds);
+        if (!newEnd.isAfter(oldEnd)) {
+            return false;
+        }
+        if (pause.active()) {
+            // A planned or waiting break of the member due before the new end would wait longer behind it.
+            for (GameState.Break other : GameStateRepository.currentBreaks(transaction, session, pause.memberId())) {
+                if (other.pending() && other.id() != pause.id() && other.plannedStart().isBefore(newEnd)) {
+                    return true;
+                }
+            }
+        }
+        Instant gained = oldEnd.isBefore(now) ? now : oldEnd;
+        return GameJokerService.breakOverlaps(transaction, session, pause.memberId(), gained,
+                Duration.between(gained, newEnd).getSeconds(), pause.id());
+    }
+
+    /**
+     * An operator changes a break's length to {@code seconds} in all (API 16): an active break then ends at
+     * {@code startedAt + seconds}, which must be after now (409: stop it instead); a planned or waiting break lasts
+     * {@code seconds} once it starts. Its joker's reservation and the accounting stay as they are. A longer break
+     * must not overlap another break of the member (409, {@link #lengthens}); a shorter one is never refused. An
+     * active break's change is seen by the hunters (its end); a planned one's only by its owner and the operators.
+     * Without a change nothing is written.
+     */
+    GameState.Break changeBreakDuration(long breakId, int seconds) throws Exception {
+        GameState.Break pause = operatorBreak(breakId);
+        Instant now = transaction.now();
+        Instant previousDeadline = pause.deadline();
+        if (pause.active()) {
+            if (!pause.protects(now)) {
+                throw breakOver(pause);
+            }
+            if (!pause.startedAt().plusSeconds(seconds).isAfter(now)) {
+                throw GameErrors.conflict("The break has already lasted longer than that; stop it instead");
+            }
+        } else if (!pause.pending()) {
+            throw breakOver(pause);
+        }
+        if (seconds == pause.durationSeconds()
+                && (!pause.active() || pause.deadline().equals(pause.startedAt().plusSeconds(seconds)))) {
+            return pause;
+        }
+        if (lengthens(pause, seconds, now)) {
+            throw GameErrors.conflict("This break would overlap another break of this participant");
+        }
+        if (pause.active()) {
+            transaction.lockMemberStates(Set.of(pause.memberId()));
+        }
+        GameStateRepository.changeBreakDuration(transaction, session, pause, seconds);
+        GameState.Break changed = GameStateRepository.pause(transaction, session, breakId).orElseThrow();
+        if (changed.active()) {
+            visible(changed.memberId());
+        } else {
+            jokerMembers.add(changed.memberId());
+            statusMembers.add(changed.memberId());
+        }
+        GameBreakEvents.durationChanged(transaction, publisher, session, changed, pause.durationSeconds(),
+                previousDeadline, actor);
+        return changed;
+    }
+
     // Hunter proximity jokers -------------------------------------------------------------------------------
 
     /**
@@ -1195,6 +1317,35 @@ public final class GameOperations {
         }
         endHunterProximity(row, GameHunterProximityRepository.STOPPED);
         return GameHunterProximityRepository.find(transaction, session, id).orElseThrow();
+    }
+
+    /**
+     * An operator changes an active hunter proximity joker's length to {@code seconds} in all, counted from its
+     * start (API 16); its deadline moves, its joker accounting stays. 404 when the session has no such joker, 409
+     * when it has ended or the new deadline is not after now (stop it instead). Its holder and the spectators are
+     * told, never the hunters. Without a change nothing is written.
+     */
+    GameState.HunterProximity changeHunterProximityDuration(long id, int seconds) throws Exception {
+        GameState.HunterProximity row = GameHunterProximityRepository.find(transaction, session, id)
+                .orElseThrow(() -> GameErrors.notFound("Hunter proximity joker " + id + " not found"));
+        Instant now = transaction.now();
+        if (!row.on(now)) {
+            throw GameErrors.conflict("Hunter proximity joker " + id + " has already ended");
+        }
+        if (!row.startedAt().plusSeconds(seconds).isAfter(now)) {
+            throw GameErrors.conflict("The hunter proximity joker has already lasted longer than that; stop it"
+                    + " instead");
+        }
+        if (seconds == row.durationSeconds() && row.deadline().equals(row.startedAt().plusSeconds(seconds))) {
+            return row;
+        }
+        GameHunterProximityRepository.changeDuration(transaction, session, row, seconds);
+        GameState.HunterProximity changed = GameHunterProximityRepository.find(transaction, session, id)
+                .orElseThrow();
+        hunterProximityChanged(changed.memberId());
+        GameHunterProximityEvents.durationChanged(transaction, publisher, session, changed, row.durationSeconds(),
+                row.deadline(), actor);
+        return changed;
     }
 
 }
