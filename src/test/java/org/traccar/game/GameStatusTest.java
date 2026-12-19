@@ -737,9 +737,9 @@ public abstract class GameStatusTest extends GameTestBase {
         var circle = List.of(new GameProximityService.CircleInput("c1", 47, 8, 200, lease.toString(),
                 List.of(game.carl().id(), game.dora().id())));
         var outside = List.of(new GameProximityService.MemberInput(game.dora().id(), T0.minusSeconds(60).toString(),
-                T0.plusSeconds(240).toString(), null, null, lease.toString()), new GameProximityService.MemberInput(
-                game.carl().id(), null, null, GameProximityService.STALE, T0.minusSeconds(600).toString(),
-                lease.toString()));
+                T0.plusSeconds(240).toString(), null, null, lease.toString(), null, null),
+                new GameProximityService.MemberInput(game.carl().id(), null, null, GameProximityService.STALE,
+                        T0.minusSeconds(600).toString(), lease.toString(), null, null));
         Set<String> hashes = new HashSet<>();
         for (GameMember member : List.of(game.anna(), game.ben(), game.carl(), game.dora(), game.hunter())) {
             hashes.add(member.id() + ":" + statusOf(member).hash());
@@ -786,7 +786,8 @@ public abstract class GameStatusTest extends GameTestBase {
         var renewedCircle = List.of(new GameProximityService.CircleInput("c1", 47, 8, 200, renewed.toString(),
                 List.of(game.carl().id(), game.dora().id())));
         var renewedRows = outside.stream().map(row -> new GameProximityService.MemberInput(row.memberId(),
-                row.outsideSince(), row.liveAt(), row.location(), row.lastFixAt(), renewed.toString())).toList();
+                row.outsideSince(), row.liveAt(), row.location(), row.lastFixAt(), renewed.toString(), null, null))
+                .toList();
         publisher.clear();
         proximity.replace(session, 1, episode("ab", game.anna(), game.ben(), renewed, GameProximityService.CLOSE,
                 circleAt, null), renewedCircle, renewedRows);

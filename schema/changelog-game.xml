@@ -1915,4 +1915,40 @@
     </sql>
   </changeSet>
 
+
+  <!--
+    Hunters inside a hunter proximity joker's alert radius (hunter-proximity-joker-plan.md 15.2): the controlling
+    Tool publishes the count and since when it is above 0 with the holder's monitoring row, under the row's lease.
+    A row of a watched holder may say nothing else, so the state check also accepts a count.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_monitoring_members-huntersinside">
+    <addColumn tableName="tc_game_monitoring_members">
+      <column name="huntersinside" type="INT" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_monitoring_members-huntersinsidesince">
+    <addColumn tableName="tc_game_monitoring_members">
+      <column name="huntersinsidesince" type="DATETIME(3)" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_monitoring_hunters">
+    <sql>
+      ALTER TABLE tc_game_monitoring_members ADD CONSTRAINT ck_gm_monitoring_hunters
+        CHECK ((huntersinsidesince IS NULL AND (huntersinside IS NULL OR huntersinside = 0))
+          OR (huntersinsidesince IS NOT NULL AND huntersinside IS NOT NULL AND huntersinside BETWEEN 1 AND 1000))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_monitoring_state-drop">
+    <sql>ALTER TABLE tc_game_monitoring_members DROP CONSTRAINT ck_gm_monitoring_state</sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_monitoring_state-hunters">
+    <sql>
+      ALTER TABLE tc_game_monitoring_members ADD CONSTRAINT ck_gm_monitoring_state
+        CHECK ((outsidesince IS NOT NULL OR location IS NOT NULL OR huntersinside IS NOT NULL)
+          AND (location IS NULL OR location IN ('stale', 'missing'))
+          AND (liveat IS NULL OR (outsidesince IS NOT NULL AND liveat &gt;= outsidesince))
+          AND (lastfixat IS NULL OR location IS NOT NULL))
+    </sql>
+  </changeSet>
+
 </databaseChangeLog>

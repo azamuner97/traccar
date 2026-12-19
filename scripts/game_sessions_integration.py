@@ -737,7 +737,8 @@ def audit_breaks(game, tool_source=None):
 
     # With two durations held the request must choose one that has an available joker.
     creds = game.credentials["anna"]
-    assert api.refusal("POST", "/game-requests", pause, credentials=creds) == f"Choose a duration: {short} s, {long} s"
+    text = api.refusal("POST", "/game-requests", pause, credentials=creds)
+    assert text == f"Choose a duration: {short} s, {long} s", repr(text)
     wrong = {**pause, "parameters": {"durationSeconds": 7}}
     assert api.refusal("POST", "/game-requests", wrong, credentials=creds) \
         == f"No break joker of this duration is available; choose {short} s, {long} s"

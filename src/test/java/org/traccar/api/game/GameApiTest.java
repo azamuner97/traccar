@@ -675,6 +675,44 @@ public abstract class GameApiTest extends GameTestBase {
         as(game.ben());
         assertEquals(json("{\"active\": false}"), statusApi.status().path("status").get("hunterProximity"));
 
+        // The Tool publishes the hunters inside with the holder's monitoring row (§15.2); a row may say only that.
+        asOperator();
+        String lease = T0.plusSeconds(120).toString();
+        String since = T0.minusSeconds(30).toString();
+        for (var invalid : List.of(hunters(game.anna(), lease, -1, null), hunters(game.anna(), lease, 1001, since),
+                hunters(game.anna(), lease, 1, null), hunters(game.anna(), lease, 0, since),
+                hunters(game.anna(), lease, null, since), hunters(game.anna(), lease, 1, "2026-01-15T12:59:00+01:00"))) {
+            assertCode(400, () -> publish(session, 0, List.of(), List.of(invalid)));
+        }
+        JsonNode stored = publish(session, 0, List.of(), List.of(hunters(game.anna(), lease, 2, since)));
+        JsonNode storedRow = stored.get("members").get(0);
+        assertEquals(2, storedRow.get("huntersInside").asInt());
+        assertEquals(since, storedRow.get("huntersInsideSince").asText());
+        as(game.anna());
+        JsonNode inside = statusApi.status().path("status");
+        assertEquals(json("{\"active\": true, \"startedAt\": \"" + T0 + "\", \"endsAt\": \""
+                + T0.plusSeconds(900) + "\", \"radiusMeters\": 150, \"watching\": true, \"huntersInside\": 2,"
+                + " \"huntersInsideSince\": \"" + since + "\"}"), inside.get("hunterProximity"));
+        assertFalse(inside.has("monitoring"), "a row that only counts hunters is no monitoring state");
+        as(game.spectator());
+        JsonNode watched = statusApi.status().path("status");
+        assertEquals(json("[{\"memberId\": " + game.anna().id() + ", \"startedAt\": \"" + T0
+                + "\", \"endsAt\": \"" + T0.plusSeconds(900) + "\", \"radiusMeters\": 150, \"watching\": true,"
+                + " \"huntersInside\": 2, \"huntersInsideSince\": \"" + since + "\"}]").toString(),
+                watched.get("hunterProximity").toString());
+        assertEquals(0, watched.get("monitoring").size());
+        as(game.hunter());
+        assertFalse(statusApi.status().toString().contains("hunters"));
+        asOperator();
+        publish(session, 1, List.of(), List.of(hunters(game.anna(), lease, 0, null)));
+        as(game.anna());
+        assertEquals(json("{\"active\": true, \"startedAt\": \"" + T0 + "\", \"endsAt\": \""
+                + T0.plusSeconds(900) + "\", \"radiusMeters\": 150, \"watching\": true, \"huntersInside\": 0}"),
+                statusApi.status().path("status").get("hunterProximity"));
+        // The purge runs across sessions: leave nothing behind for the other cases.
+        asOperator();
+        proximityApi.reset(session);
+
         // The operator's start and stop.
         asOperator();
         assertCode(409, () -> sessionsApi.startHunterProximity(session,
@@ -862,7 +900,13 @@ public abstract class GameApiTest extends GameTestBase {
     private static GameProximityService.MemberInput row(GameMember member, String outsideSince, String liveAt,
                                                         String location, String lastFixAt, String expires) {
         return new GameProximityService.MemberInput(member.id(), outsideSince, liveAt, location, lastFixAt,
-                expires);
+                expires, null, null);
+    }
+
+    /** A monitoring row that only counts the hunters inside a hunter proximity joker's alert radius. */
+    private static GameProximityService.MemberInput hunters(GameMember member, String expires, Integer inside,
+                                                            String since) {
+        return new GameProximityService.MemberInput(member.id(), null, null, null, null, expires, inside, since);
     }
 
     private JsonNode publish(long session, long revision, List<GameProximityService.GrantInput> grants,

@@ -500,8 +500,9 @@ public abstract class GameScheduleTest extends GameTestBase {
         GameMember ben = bound(session, "supporter");
         String expires = clock.instant().plusSeconds(120).toString();
         var rows = List.of(new GameProximityService.MemberInput(anna.id(), null, null, GameProximityService.STALE,
-                clock.instant().minusSeconds(600).toString(), expires), new GameProximityService.MemberInput(ben.id(),
-                clock.instant().toString(), null, null, null, expires));
+                clock.instant().minusSeconds(600).toString(), expires, null, null),
+                new GameProximityService.MemberInput(ben.id(), clock.instant().toString(), null, null, null, expires,
+                        null, null));
         proximity.replace(session, 0, List.of(), List.of(), rows);
 
         members.bindTracker(session, anna.id(), device());

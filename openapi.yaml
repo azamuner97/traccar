@@ -8805,7 +8805,10 @@ components:
         watching is true only while the game runs, a Tool holds an unexpired controller lease and the caller's own
         monitoring row reports neither stale nor missing GPS; otherwise pausedReason says why, checked in this order:
         gameStopped, noController, ownGps. pausedReason is left out while watching. The deadline is absolute: time
-        passes while it is paused.
+        passes while it is paused. huntersInside (how many hunters are inside the alert radius) and
+        huntersInsideSince (when that count last went from 0 to more than 0, only while it is above 0) are present
+        only while the joker is active, watching is true and the caller's unexpired monitoring row carries a count
+        (GameProximityMemberInput.huntersInside); left out otherwise. They never say which hunters or how far.
       required: [active]
       properties:
         active:
@@ -8823,12 +8826,18 @@ components:
         pausedReason:
           type: string
           enum: [gameStopped, noController, ownGps]
+        huntersInside:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        huntersInsideSince:
+          $ref: '#/components/schemas/Time'
     GameMemberHunterProximity:
       type: object
       additionalProperties: false
       description: >-
-        A participant's hunter proximity joker that is on, for spectators; watching as in GameHunterProximityStatus.
-        Hunters never receive it.
+        A participant's hunter proximity joker that is on, for spectators; watching, huntersInside and
+        huntersInsideSince as in GameHunterProximityStatus. Hunters never receive it.
       required: [memberId, startedAt, endsAt, watching]
       properties:
         memberId:
@@ -8843,6 +8852,12 @@ components:
           maximum: 5000
         watching:
           type: boolean
+        huntersInside:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        huntersInsideSince:
+          $ref: '#/components/schemas/Time'
     GameOwnLive:
       type: object
       description: >-
@@ -9306,7 +9321,14 @@ components:
       description: >-
         A participant's monitoring row until `expiresAt` (the lease), at most one per member: outside the playing
         field since `outsideSince`, with the automatic live ping due at `liveAt` (not before `outsideSince`), and/or
-        the GPS state `location` with the last fix time (only with a location). Times are UTC (`...Z`).
+        the GPS state `location` with the last fix time (only with a location), and/or for a holder whose hunter
+        proximity joker the Tool watches the hunters inside its alert radius (`huntersInside`, 0-1000) with
+        `huntersInsideSince`, when that count last went from 0 to more than 0: required (non-null) when
+        `huntersInside` is above 0, null or absent when it is 0 or null (400 otherwise). A row says at least one of
+        these (outside, location or a count). A row that only counts hunters is no monitoring state: it is left out
+        of GameMonitoring and the spectators' monitoring list. A change of only the count or its time is announced
+        like any monitoring change (game-status to the member and the spectators, never hunters). Times are UTC
+        (`...Z`).
       properties:
         memberId:
           $ref: '#/components/schemas/Id'
@@ -9327,6 +9349,14 @@ components:
             - type: 'null'
         expiresAt:
           $ref: '#/components/schemas/Time'
+        huntersInside:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 1000
+        huntersInsideSince:
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
     GameProximityCircleInput:
       type: object
       required: [id, latitude, longitude, diameterMeters, expiresAt, memberIds]

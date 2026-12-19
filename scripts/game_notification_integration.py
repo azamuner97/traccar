@@ -23,6 +23,7 @@ import http.client
 import http.cookiejar
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -119,13 +120,14 @@ def request(method, path, body=None, *, credentials=(EMAIL, PASSWORD), expected=
 
 
 def refusal(method, path, body=None, *, expected=409, **kwargs):
-    """The first line of a refusal's error text."""
+    """The first line of a refusal's error text, without the server's exception class name."""
     try:
         request(method, path, body, expected=-1, **kwargs)
     except AssertionError as error:
         text = str(error)
         assert f"returned {expected}," in text, text
-        return text.split(": ", 1)[1] if ": " in text else ""
+        detail = text.split(": ", 1)[1] if ": " in text else ""
+        return re.sub(r"^[A-Za-z_][\w.$]*(?:Exception|Error): ", "", detail)
     raise AssertionError("unreachable")
 
 
@@ -670,7 +672,8 @@ def audit_hunter_proximity(fixtures, tool_source=None):
 
     # Settings: the alert radius and the default duration; out-of-range values are refused.
     grant = {"memberId": player, "type": "hunterProximity", "quantity": 1, "reason": "audit"}
-    assert refusal("POST", change, grant) == "Set an alert radius in the game settings first"
+    text = refusal("POST", change, grant)
+    assert text == "Set an alert radius in the game settings first", repr(text)
     current = request("GET", base)["settings"]
     for key, value in (("hunter_proximity_radius_m", 4), ("hunter_proximity_radius_m", 5001),
                        ("hunter_proximity_duration_minutes", 1441), ("hunter_proximity_duration_minutes", 0)):
@@ -823,6 +826,51 @@ def audit_hunter_proximity(fixtures, tool_source=None):
         assert not {"hp-contract-enter", "hp-contract-clear"} & {
             item["id"] for item in page(session_id, credentials[key], limit=100)["items"]}, key
 
+    # Hunters inside (§15): the controlling Tool publishes the count with the holder's monitoring row; the server
+    # shows it to the holder and the spectators, never to hunters. Here a row is published as the Tool would.
+    proximity = f"/game-proximity/session/{session_id}"
+
+    def publish_rows(rows, expected=200):
+        state = request("GET", proximity)
+        return request("PUT", proximity, {"expectedRevision": state["revision"], "grants": [], "circles": [],
+                                          "members": rows}, expected=expected)
+
+    def row(**fields):
+        return {"memberId": player, "expiresAt": iso(minutes=5), **fields}
+
+    def holder_view():
+        return status("player")["hunterProximity"]
+
+    def spectator_view():
+        return next(item for item in status("spectator")["hunterProximity"] if item["memberId"] == player)
+
+    since = iso(seconds=-30)
+    for socket in sockets.values():
+        drain(socket)
+    publish_rows([row(huntersInside=2, huntersInsideSince=since)])
+    wait_for_invalidation(sockets["player"], "game-status")
+    assert "game-status" not in invalidations(sockets["hunter"], 0.5), "hunters were told about the count"
+    for view in (holder_view(), spectator_view()):
+        assert view["watching"] is True and view["huntersInside"] == 2, view
+        assert abs((moment(view["huntersInsideSince"]) - moment(since)).total_seconds()) < 1, view
+    assert "huntersInside" not in json.dumps(status("hunter")), "hunters never see the count"
+    assert "huntersInside" not in json.dumps(request("GET", "/game-jokers", credentials=credentials["hunter"]))
+    # A row that only counts is no monitoring state.
+    assert "monitoring" not in status("player") and status("spectator")["monitoring"] == [], status("player")
+    publish_rows([row(huntersInside=3, huntersInsideSince=iso(seconds=-5))])
+    assert holder_view()["huntersInside"] == 3
+    publish_rows([row(huntersInside=0)])
+    assert holder_view()["huntersInside"] == 0 and "huntersInsideSince" not in holder_view(), holder_view()
+    assert spectator_view()["huntersInside"] == 0 and "huntersInsideSince" not in spectator_view()
+    # Invalid rows are refused, and the published row stays.
+    for bad in ({"huntersInside": 1001, "huntersInsideSince": since}, {"huntersInside": -1},
+                {"huntersInside": 2}, {"huntersInside": 0, "huntersInsideSince": since},
+                {"huntersInside": None, "huntersInsideSince": since}, {}):
+        publish_rows([row(**bad)], expected=400)
+    assert holder_view()["huntersInside"] == 0
+    publish_rows([])
+    assert "huntersInside" not in holder_view() and "huntersInside" not in spectator_view()
+
     if watcher:
         watcher.alerts(joker_id, credentials, outbox, sockets)
 
@@ -896,7 +944,7 @@ def audit_hunter_proximity(fixtures, tool_source=None):
     assert ended["state"] == "ended" and ended["endReason"] == "deadline" and ended["endedAt"], ended
     request("POST", f"{start}/{quick['id']}/stop", {}, expected=409)
     if watcher:
-        watcher.after_deadline(outbox)
+        watcher.after_deadline(outbox, credentials)
     assert inventory(short)["used"] == 1 and inventory(short)["available"] == 0
     request("POST", start, {"memberId": player}, expected=409)
     request("POST", start, {"memberId": members["hunter"]["id"], "durationSeconds": 60, "overAllocate": True},
@@ -939,6 +987,8 @@ class ToolWatch:
         from traccar_game_manager.infrastructure.platform.runtime import SystemClock
         from traccar_game_manager.infrastructure.traccar.client import TraccarClient
         from traccar_game_manager.infrastructure.traccar.effects import SessionEffects
+        from traccar_game_manager.infrastructure.traccar.game_state import ServerGameStateRepository
+        from traccar_game_manager.application.live_session.proximity import ProximityPublicationService
 
         self.notifications = notifications
         self.watch_type, self.watched_type = HunterProximityWatch, WatchedJoker
@@ -954,6 +1004,11 @@ class ToolWatch:
         self.client.effects = SessionEffects(tool_api_client(tool_source), session_id,
                                              epoch_provider=lambda: CONTROLLER["epoch"])
         self.delivery = GameAlertDelivery()
+        # The Tool's own publication of the members' monitoring rows (the window hands it each publication).
+        api_client = tool_api_client(tool_source)
+        self.client.game_state = ServerGameStateRepository(api_client, session_id)
+        self.game_state = self.client.game_state.load()
+        self.publisher = ProximityPublicationService(self.client, lambda: self.game_state)
 
         class Scheduler:
             def call_later(self, delay_ms, callback):
@@ -1006,6 +1061,9 @@ class ToolWatch:
         events = [payload for kind, payload in self.received[mark:] if kind == "hunter_proximity"]
         for event in events:
             self.publish(event)
+        publications = [payload for kind, payload in self.received[mark:] if kind == "monitoring_publication"]
+        if publications:
+            self.publisher.publish({}, publications[-1])
         return events
 
     def publish(self, event):
@@ -1036,6 +1094,27 @@ class ToolWatch:
         assert alert_id.startswith(prefix) and alert_id[len(prefix):].isdigit(), alert_id
         return int(alert_id[len(prefix):])
 
+    def inside(self, credentials, count):
+        """The holder's and the spectator's status as the Tool's publication left it: ``count`` hunters inside (with
+        a recent since) or, for ``None``, no count at all."""
+        listed = [item for item in request("GET", "/game-status", credentials=credentials["spectator"])[
+            "status"]["hunterProximity"] if item["memberId"] == self.player_member]
+        assert len(listed) == (1 if count is not None else len(listed)), listed
+        views = [request("GET", "/game-status", credentials=credentials["player"])["status"]["hunterProximity"],
+                 *listed]
+        for view in views:
+            if count is None:
+                assert "huntersInside" not in view and "huntersInsideSince" not in view, view
+                continue
+            assert view["watching"] is True and view["huntersInside"] == count, view
+            if count:
+                age = (datetime.now(timezone.utc) - moment(view["huntersInsideSince"])).total_seconds()
+                assert -2 < age < 120, view
+            else:
+                assert "huntersInsideSince" not in view, view
+        assert "huntersInside" not in json.dumps(
+            request("GET", "/game-status", credentials=credentials["hunter"])), "hunters never see the count"
+
     def joker_state(self, joker_id):
         return self.service.hunter_proximity.snapshot()["jokers"].get(str(joker_id))
 
@@ -1049,6 +1128,7 @@ class ToolWatch:
         place(self.hunter, north(300))
         assert self.drive() == [] and self.published == [], "a hunter 300 m away must not alert"
         assert self.joker_state(joker_id)["started"] is True and self.joker_state(joker_id)["inside"] == []
+        self.inside(credentials, 0)
 
         # Inside the radius: one entry alert, archived for the holder and pushed once.
         place(self.hunter, north(100))
@@ -1059,6 +1139,7 @@ class ToolWatch:
         assert (entry["count"], entry["already"], entry["radius_m"]) == (1, False, HUNTER_PROXIMITY_RADIUS), entry
         enter_number = self.alert_number(joker_id, entry["alert_id"])
         entered_at = time.monotonic()
+        self.inside(credentials, 1)
         assert outbox() == baseline + 1, "an entry alert sends one push"
         push = sql(f"SELECT recipientmemberid, message FROM tc_game_push_outbox WHERE gamesessionid={self.session_id}"
                    " AND subject='Hunter proximity' ORDER BY id DESC LIMIT 1").split("\t")
@@ -1080,6 +1161,7 @@ class ToolWatch:
         place(self.hunter, north(160))
         assert 150 < self.distance() < 165, self.distance()
         assert self.drive() == [] and self.joker_state(joker_id)["inside"] == [self.hunter["id"]]
+        self.inside(credentials, 1)
         assert outbox() == baseline + 1
 
         # Beyond the hysteresis the last hunter leaves: one clear alert, archived without a push.
@@ -1087,6 +1169,7 @@ class ToolWatch:
         events = self.drive()
         assert [item["transition"] for item in events] == ["clear"], events
         assert events[0]["count"] == 0, events
+        self.inside(credentials, 0)
         assert self.alert_number(joker_id, events[0]["alert_id"]) > enter_number, "alert numbers only grow"
         assert outbox() == baseline + 1, "the clear alert sends no push"
         archived = {item["id"]: item for item in page(self.session_id, credentials["player"], limit=100)["items"]}
@@ -1103,10 +1186,12 @@ class ToolWatch:
         events = self.drive()
         if time.monotonic() - entered_at < 28:
             assert events == [] and self.joker_state(joker_id)["waiting"] is True, events
+            self.inside(credentials, 1)  # the published count follows every evaluation, unthrottled
             place(self.hunter, north(300))
             events = self.drive()
             if time.monotonic() - entered_at < 28:
                 assert events == [] and self.joker_state(joker_id)["waiting"] is False, events
+                self.inside(credentials, 0)
         if len(self.published) == 2:
             assert outbox() == baseline + 1
         place(self.hunter, north(300))
@@ -1119,13 +1204,16 @@ class ToolWatch:
         assert self.drive() == [], "a hunter 300 m away must not alert"
         assert str(joker_id) in self.service.hunter_proximity.snapshot()["jokers"]
 
-    def after_deadline(self, outbox):
+    def after_deadline(self, outbox, credentials):
         """Once the joker ended at its deadline the Tool forgets it: a hunter coming close alerts nobody."""
         before, published = outbox(), len(self.published)
         place(self.hunter, north(100))
         assert self.drive() == [] and len(self.published) == published
         assert self.service.hunter_proximity.snapshot() == {"jokers": {}}
         assert outbox() == before, "no push after the joker ended"
+        assert request("GET", f"/game-proximity/session/{self.session_id}")["members"] == [], \
+            "the count of an ended joker is not published any more"
+        self.inside(credentials, None)
         place(self.hunter, north(300))
 
 
@@ -1398,7 +1486,7 @@ def main(tool_source=None):
               "recipients, tracker replacement, unbinding and a new member under another role, retired recipients, "
               "pagination, server restart, idempotency, history after account deletion, reset races and session "
               "deletion, and the hunter proximity joker (alert radius and durations, grant, request and approval, "
-              "status countdown for the holder and spectators but never hunters, alert contract, operator stop and "
+              "status countdown and hunters inside (published monitoring row, its 400 cases) for the holder and spectators but never hunters, alert contract, operator stop and "
               "start beyond the allocation, a catch, a lost controller and the end at the deadline).")
         if tool_source:
             print("Tool monitoring audit passed: healthy position websocket, enter/exit polling for player, "
@@ -1406,7 +1494,7 @@ def main(tool_source=None):
                   "native events, original event IDs, and report/websocket deduplication.")
             print("Tool hunter proximity audit passed: real positions of moved trackers through the Tool's "
                   "monitoring and watcher, one entry alert with a push, no repeat, hysteresis at the edge, one "
-                  "clear alert without a push, no second entry alert within the cooldown, alerts published "
+                  "clear alert without a push, no second entry alert within the cooldown, the holder's and spectators' hunters-inside count published by the Tool's monitoring row (1 after the entry, 0 after the clear, gone after the deadline), alerts published "
                   "through the Tool's alert delivery, and nothing after the deadline.")
     finally:
         fixtures.remove()

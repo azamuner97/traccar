@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.traccar.schedule.TaskGameExecution;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -529,6 +530,124 @@ public abstract class GameHunterProximityTest extends GameTestBase {
         noLease();
         assertTrue(controller.recordExpiry());
         assertEquals(Set.of(), statusRecipients());
+    }
+
+    // Hunters inside (§15.2) -------------------------------------------------------------------------------------
+
+    /** A monitoring row of {@code member} until {@code expires} that counts the hunters inside, and nothing else. */
+    private static GameProximityService.MemberInput inside(GameMember member, Instant expires, Integer count,
+                                                           Instant since) {
+        return new GameProximityService.MemberInput(member.id(), null, null, null, null, expires.toString(), count,
+                since == null ? null : since.toString());
+    }
+
+    /** Publishes the monitoring rows as the Tool's next proximity revision. */
+    private void publish(Game game, GameProximityService.MemberInput... rows) throws Exception {
+        GameProximityService proximity = new GameProximityService(transactions, publisher);
+        proximity.replace(game.session(), proximity.snapshot(game.session()).revision(), List.of(), List.of(),
+                List.of(rows));
+    }
+
+    private GameStatus.SpectatorView spectator(Game game) throws Exception {
+        return (GameStatus.SpectatorView) status.status(game.spectator().userId()).status();
+    }
+
+    @Test
+    void monitoringRowsCountHuntersInsideWithTheirRules() throws Exception {
+        Game game = game();
+        Instant lease = T0.plusSeconds(120);
+        Instant since = T0.minusSeconds(10);
+        for (var invalid : List.of(inside(game.anna(), lease, -1, null), inside(game.anna(), lease, 1001, since),
+                inside(game.anna(), lease, 2, null), inside(game.anna(), lease, 0, since),
+                inside(game.anna(), lease, null, since))) {
+            assertStatus(400, () -> publish(game, invalid));
+        }
+        assertStatus(400, () -> publish(game, new GameProximityService.MemberInput(game.anna().id(), null, null, null,
+                null, lease.toString(), 1, "2026-01-15T12:59:00+01:00")));
+        // Neither outside nor a location state, but a count: a watched holder inside the playing field.
+        publish(game, inside(game.anna(), lease, 0, null), inside(game.ben(), lease, 1000, since),
+                new GameProximityService.MemberInput(game.sue().id(), T0.toString(), null, null, null,
+                        lease.toString(), null, null));
+        var rows = new GameProximityService(transactions, publisher).snapshot(game.session()).members();
+        assertEquals(List.of(0, 1000), rows.stream().filter(row -> row.huntersInside() != null)
+                .map(GameProximityService.Member::huntersInside).toList());
+        assertEquals(since, rows.stream().filter(row -> row.memberId() == game.ben().id()).findFirst().orElseThrow()
+                .huntersInsideSince());
+        // A row that only counts hunters is no monitoring state.
+        assertNull(((GameStatus.PlayerView) status.status(game.anna().userId()).status()).monitoring());
+        assertEquals(List.of(game.sue().id()), spectator(game).monitoring().stream()
+                .map(GameStatus.MemberMonitoring::memberId).toList());
+        // Without a joker on, nobody sees a count.
+        assertFalse(own(game.ben()).active());
+        assertNull(own(game.ben()).huntersInside());
+        new GameProximityService(transactions, publisher).reset(game.session());
+    }
+
+    @Test
+    void huntersInsideShowOnlyWhileTheJokerIsWatched() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        byRequest(game, anna);
+        GameStatus.Status hunterBefore = status.status(game.hunter().userId());
+        Instant lease = T0.plusSeconds(120);
+        Instant since = T0.minusSeconds(10);
+
+        // No row, or a row without a count: left out.
+        assertNull(own(anna).huntersInside());
+        publish(game, new GameProximityService.MemberInput(anna.id(), T0.toString(), null, null, null,
+                lease.toString(), null, null));
+        assertNull(own(anna).huntersInside());
+        assertFalse(JSON.writeValueAsString(own(anna)).contains("hunters"));
+
+        // Above 0: the count and since when, for the holder and the spectators.
+        publisher.clear();
+        publish(game, inside(anna, lease, 2, since));
+        assertEquals(Set.of(anna.id(), game.spectator().id()), statusRecipients());
+        assertEquals(2, own(anna).huntersInside());
+        assertEquals(since.toString(), own(anna).huntersInsideSince());
+        GameStatus.MemberHunterProximity watched = spectator(game).hunterProximity().getFirst();
+        assertEquals(2, watched.huntersInside());
+        assertEquals(since.toString(), watched.huntersInsideSince());
+
+        // A change of only the count, or only its time, tells the holder and the spectators, never hunters.
+        for (var row : List.of(inside(anna, lease, 1, since), inside(anna, lease, 1, since.plusSeconds(5)))) {
+            publisher.clear();
+            publish(game, row);
+            assertEquals(Set.of(anna.id(), game.spectator().id()), statusRecipients());
+        }
+        // A lease renewal changes nothing they see.
+        publisher.clear();
+        publish(game, inside(anna, lease.plusSeconds(30), 1, since.plusSeconds(5)));
+        assertEquals(Set.of(), statusRecipients());
+
+        // 0: the count without a time.
+        publish(game, inside(anna, lease, 0, null));
+        assertEquals(0, own(anna).huntersInside());
+        assertNull(own(anna).huntersInsideSince());
+        assertFalse(JSON.writeValueAsString(own(anna)).contains("huntersInsideSince"));
+        assertEquals(0, spectator(game).hunterProximity().getFirst().huntersInside());
+
+        // Paused: left out, whatever the row says.
+        publish(game, inside(anna, lease, 3, since));
+        noLease();
+        assertEquals("noController", own(anna).pausedReason());
+        assertNull(own(anna).huntersInside());
+        assertNull(spectator(game).hunterProximity().getFirst().huntersInside());
+        lease(game.session(), EPOCH);
+        assertEquals(3, own(anna).huntersInside());
+
+        // Hunters never see any of it.
+        GameStatus.Status hunterAfter = status.status(game.hunter().userId());
+        assertEquals(hunterBefore.hash(), hunterAfter.hash());
+        assertFalse(JSON.writeValueAsString(hunterAfter).contains("hunters"));
+
+        // An expired row: left out.
+        clock.advance(Duration.ofSeconds(120));
+        assertTrue(own(anna).watching());
+        assertNull(own(anna).huntersInside());
+        assertNull(spectator(game).hunterProximity().getFirst().huntersInside());
+        // The purge runs across sessions: leave nothing behind.
+        new GameProximityService(transactions, publisher).reset(game.session());
     }
 
     // Alerts ------------------------------------------------------------------------------------------------

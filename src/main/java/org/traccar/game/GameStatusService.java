@@ -85,7 +85,7 @@ public class GameStatusService {
 
         /** What a participant's projection shows of these rows; {@code names} label the other members. */
         record Projected(List<GameStatus.ProximityEpisode> proximity, boolean exposed,
-                         GameStatus.Monitoring monitoring) {
+                         GameStatus.Monitoring monitoring, Integer huntersInside, Instant huntersInsideSince) {
         }
 
         static ProximityRows read(GameTransaction transaction, long session, Instant now) throws SQLException {
@@ -111,14 +111,23 @@ public class GameStatusService {
             return result;
         }
 
+        /**
+         * The member's monitoring state; null without a row and for a row that only counts the hunters inside a
+         * hunter proximity joker's alert radius.
+         */
         GameStatus.Monitoring monitoring(long memberId) {
             GameProximityRepository.Member member = members.get(memberId);
-            return member == null ? null : new GameStatus.Monitoring(GameTime.text(member.outsideSince()),
-                    GameTime.text(member.liveAt()), member.location(), GameTime.text(member.lastFixAt()));
+            return member == null || !member.monitored() ? null
+                    : new GameStatus.Monitoring(GameTime.text(member.outsideSince()), GameTime.text(member.liveAt()),
+                            member.location(), GameTime.text(member.lastFixAt()));
         }
 
+        /** What the participant's and the spectators' status show of these rows, the hunters inside included. */
         Projected projected(long memberId) {
-            return new Projected(episodes(memberId, Map.of()), exposed.contains(memberId), monitoring(memberId));
+            GameProximityRepository.Member member = members.get(memberId);
+            return new Projected(episodes(memberId, Map.of()), exposed.contains(memberId), monitoring(memberId),
+                    member == null ? null : member.huntersInside(),
+                    member == null ? null : member.huntersInsideSince());
         }
 
         /** The participants these rows concern. */
@@ -316,8 +325,25 @@ public class GameStatusService {
                 return GameStatus.HunterProximity.NONE;
             }
             String paused = hunterProximityPaused(memberId);
+            Integer inside = paused == null ? huntersInside(memberId) : null;
             return new GameStatus.HunterProximity(true, GameTime.text(row.startedAt()), GameTime.text(row.deadline()),
-                    settings.hunterProximityRadiusMeters(), paused == null, paused);
+                    settings.hunterProximityRadiusMeters(), paused == null, paused, inside,
+                    huntersInsideSince(memberId, inside));
+        }
+
+        /**
+         * The hunters inside the alert radius of the member's watched joker, from their unexpired monitoring row; null
+         * when the row is missing or does not count them (§15.2).
+         */
+        private Integer huntersInside(long memberId) {
+            GameProximityRepository.Member member = proximity.members().get(memberId);
+            return member == null ? null : member.huntersInside();
+        }
+
+        /** When the count last went above 0, only while {@code inside} is above 0. */
+        private String huntersInsideSince(long memberId, Integer inside) {
+            return inside == null || inside == 0 ? null
+                    : GameTime.text(proximity.members().get(memberId).huntersInsideSince());
         }
 
         private List<GameStatus.PingTime> pingTimes(GameState.Run run) {
@@ -445,7 +471,7 @@ public class GameStatusService {
             }
             List<GameStatus.MemberMonitoring> monitoring = new ArrayList<>();
             for (GameProximityRepository.Member member : proximity.members().values()) {
-                if (names.containsKey(member.memberId())) {
+                if (names.containsKey(member.memberId()) && member.monitored()) {
                     monitoring.add(new GameStatus.MemberMonitoring(member.memberId(),
                             GameTime.text(member.outsideSince()), GameTime.text(member.liveAt()), member.location(),
                             GameTime.text(member.lastFixAt())));
@@ -467,9 +493,11 @@ public class GameStatusService {
             for (GameMember member : participants) {
                 GameState.HunterProximity row = hunterProximity.get(member.id());
                 if (row != null) {
+                    boolean watching = hunterProximityPaused(member.id()) == null;
+                    Integer inside = watching ? huntersInside(member.id()) : null;
                     jokers.add(new GameStatus.MemberHunterProximity(member.id(), GameTime.text(row.startedAt()),
-                            GameTime.text(row.deadline()), settings.hunterProximityRadiusMeters(),
-                            hunterProximityPaused(member.id()) == null));
+                            GameTime.text(row.deadline()), settings.hunterProximityRadiusMeters(), watching, inside,
+                            huntersInsideSince(member.id(), inside)));
                 }
             }
             jokers.sort(Comparator.comparingLong(GameStatus.MemberHunterProximity::memberId));

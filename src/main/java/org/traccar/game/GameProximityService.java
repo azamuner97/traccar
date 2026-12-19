@@ -63,6 +63,9 @@ public class GameProximityService {
     public static final String MISSING = "missing";
     public static final Set<String> LOCATIONS = Set.of(STALE, MISSING);
 
+    /** The largest hunters-inside count a monitoring row may publish. */
+    public static final int MAX_HUNTERS_INSIDE = 1000;
+
     /**
      * A grant as published: the recipient member sees the target member's tracker until it expires (the lease).
      * {@code phase} is the episode's state; {@code deadline} is the circle time of {@code close} and the access end
@@ -76,10 +79,13 @@ public class GameProximityService {
     /**
      * A member's monitoring row as published, until {@code expiresAt} (the lease): outside the playing field since
      * {@code outsideSince}, with the automatic live ping due at {@code liveAt} (null when none will start), and
-     * the GPS state {@code location} ({@code stale} or {@code missing}, null while fresh) with the last fix time.
+     * the GPS state {@code location} ({@code stale} or {@code missing}, null while fresh) with the last fix time,
+     * and for a holder whose hunter proximity joker the Tool watches the hunters inside its alert radius
+     * ({@code huntersInside}, 0-{@value #MAX_HUNTERS_INSIDE}) and since when that count is above 0
+     * ({@code huntersInsideSince}, required exactly then).
      */
     public record MemberInput(long memberId, String outsideSince, String liveAt, String location, String lastFixAt,
-                              String expiresAt) {
+                              String expiresAt, Integer huntersInside, String huntersInsideSince) {
     }
 
     public record CircleInput(String id, double latitude, double longitude, double diameterMeters, String expiresAt,
@@ -102,7 +108,7 @@ public class GameProximityService {
 
     /** A monitoring row as operators see it. */
     public record Member(long memberId, Instant outsideSince, Instant liveAt, String location, Instant lastFixAt,
-                         Instant expiresAt) {
+                         Instant expiresAt, Integer huntersInside, Instant huntersInsideSince) {
     }
 
     public record Snapshot(long revision, List<Grant> grants, List<Circle> circles, List<Member> members) {
@@ -206,8 +212,17 @@ public class GameProximityService {
             if (utc(member.expiresAt(), "monitoring expiry") == null) {
                 throw GameErrors.invalid("Invalid monitoring expiry");
             }
-            if (outside == null && member.location() == null) {
-                throw GameErrors.invalid("A monitoring member is outside the playing field or has a location state");
+            Integer inside = member.huntersInside();
+            Instant insideSince = utc(member.huntersInsideSince(), "huntersInsideSince");
+            if (outside == null && member.location() == null && inside == null) {
+                throw GameErrors.invalid("A monitoring member is outside the playing field, has a location state or"
+                        + " counts the hunters inside");
+            }
+            if (inside != null && (inside < 0 || inside > MAX_HUNTERS_INSIDE)) {
+                throw GameErrors.invalid("huntersInside is a count from 0 to " + MAX_HUNTERS_INSIDE);
+            }
+            if ((inside != null && inside > 0) != (insideSince != null)) {
+                throw GameErrors.invalid("huntersInsideSince is required while hunters are inside, and only then");
             }
             if (member.location() != null && !LOCATIONS.contains(member.location())) {
                 throw GameErrors.invalid("A monitoring location is stale or missing");
@@ -239,7 +254,8 @@ public class GameProximityService {
         }
         for (MemberInput member : members) {
             lines.add("m|" + member.memberId() + "|" + millis(member.outsideSince()) + "|" + millis(member.liveAt())
-                    + "|" + member.location() + "|" + millis(member.lastFixAt()) + "|" + millis(member.expiresAt()));
+                    + "|" + member.location() + "|" + millis(member.lastFixAt()) + "|" + millis(member.expiresAt())
+                    + "|" + member.huntersInside() + "|" + millis(member.huntersInsideSince()));
         }
         for (CircleInput circle : circles) {
             lines.add("c|" + circle.id() + "|" + Double.doubleToLongBits(circle.latitude()) + "|"
@@ -291,7 +307,7 @@ public class GameProximityService {
         List<Member> members = new ArrayList<>();
         for (var member : GameProximityRepository.members(transaction, sessionId, now)) {
             members.add(new Member(member.memberId(), member.outsideSince(), member.liveAt(), member.location(),
-                    member.lastFixAt(), member.expiresAt()));
+                    member.lastFixAt(), member.expiresAt(), member.huntersInside(), member.huntersInsideSince()));
         }
         return new Snapshot(revision, grants, circles(transaction, sessionId, now, participants(transaction,
                 sessionId)), members);
@@ -399,7 +415,8 @@ public class GameProximityService {
                 GameProximityRepository.insertMember(transaction, sessionId, new GameProximityRepository.Member(
                         member.memberId(), utc(member.outsideSince(), "outsideSince"), utc(member.liveAt(), "liveAt"),
                         member.location(), utc(member.lastFixAt(), "lastFixAt"),
-                        utc(member.expiresAt(), "monitoring expiry")));
+                        utc(member.expiresAt(), "monitoring expiry"), member.huntersInside(),
+                        utc(member.huntersInsideSince(), "huntersInsideSince")));
             }
             GameProximityRepository.putState(transaction, sessionId, current + 1, hash);
             transaction.bumpSession();
