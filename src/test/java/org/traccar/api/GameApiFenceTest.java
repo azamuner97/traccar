@@ -138,6 +138,17 @@ public class GameApiFenceTest {
     }
 
     @Test
+    void theLogOfTheRunningSessionIsLockedWithoutControl() throws Exception {
+        when(controller.check(anyLong(), any())).thenThrow(GameControllerService.locked("lease"));
+        for (String epoch : new String[] {null, "1"}) {
+            var append = request("POST", "game-sessions/5/logs", epoch);
+            filter.filter(append);
+            GameUnfencedWrites.end();
+            verify(append).abortWith(org.mockito.ArgumentMatchers.argThat(response -> response.getStatus() == 423));
+        }
+    }
+
+    @Test
     void executionWritesOfAStoredSessionAreFencedAndConfigurationIsNot() throws Exception {
         // Configuration of a session that is not running needs only its revision check; members, resource rows,
         // checkpoints and the game state are written by the controlling Tool and always fenced.

@@ -47,13 +47,14 @@ public class GamePlanInvalidation implements GameBindingHook {
                 continue;
             }
             String status = GameRequest.EXECUTING.equals(request.status()) ? GameRequest.FAILED : GameRequest.EXPIRED;
-            var settled = GameRequestRepository.finish(transaction, request, status, MESSAGE, null, false);
+            var settled = GameRequestRepository.finish(transaction, publisher, request, status, MESSAGE, null,
+                    false);
             owners.addAll(settled.members());
             pool |= settled.pool();
             requests = true;
         }
         if (GameMember.hasState(after.role())
-                && GameJokerService.releasePlans(transaction, sessionId, after.id(), MESSAGE)) {
+                && GameJokerService.releasePlans(transaction, publisher, sessionId, after.id(), MESSAGE)) {
             owners.add(after.id());
         }
         if (requests) {

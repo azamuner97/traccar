@@ -31,9 +31,9 @@ import java.time.Instant;
  * </ul>
  * Every event names {@code breakId}, {@code memberId}, {@code displayName}, {@code trackerId} (when bound),
  * {@code plannedBy}, {@code reservationId}, {@code requestId} and {@code plannedStart} (when present) and
- * {@code durationSeconds} (the break's own length). Breaks the Tool starts with a request, cancellations and the
- * end of a caught member's break are outcomes of Tool-sent intents, not events. The English {@code message} is the
- * Tool's fallback.
+ * {@code durationSeconds} (the break's own length). A break that starts with its request, a cancelled one and the end
+ * of a caught member's break have no {@code break} event: their joker's or the catch's event reports them
+ * ({@link GameJokerEvents}, {@link GameChangeEvents}). The English {@code message} is the Tool's fallback.
  */
 public final class GameBreakEvents {
 

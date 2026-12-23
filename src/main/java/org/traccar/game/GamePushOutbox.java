@@ -7,7 +7,9 @@
 package org.traccar.game;
 
 import jakarta.inject.Inject;
+import jakarta.inject.Provider;
 import jakarta.inject.Singleton;
+import jakarta.ws.rs.NotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.traccar.model.User;
@@ -18,6 +20,8 @@ import org.traccar.storage.query.Columns;
 import org.traccar.storage.query.Condition;
 import org.traccar.storage.query.Request;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -27,7 +31,8 @@ import java.util.concurrent.Executors;
  * recipient. A row is marked {@code attempting} before the attempt and {@code sent} or {@code failed}
  * after it. After a restart, rows never attempted are sent; rows whose attempt outcome is unknown become
  * {@code uncertain} and are never retried, because a repeated push could reach the recipient twice. A repeated
- * delivery ID never queues its pushes again ({@link GameEffectsService}).
+ * delivery ID never queues its pushes again ({@link GameEffectsService}). A push that failed or became uncertain has a
+ * {@code push} event in the transaction that records it.
  */
 @Singleton
 public class GamePushOutbox {
@@ -49,21 +54,35 @@ public class GamePushOutbox {
         void send(long userId, String notificator, String subject, String message) throws Exception;
     }
 
-    private record Row(long id, Long userId, String notificator, String subject, String message) {
+    private record Row(long id, long gameSessionId, Long recipientMemberId, String recipientLabel, Long userId,
+                       String notificator, String subject, String message) {
     }
+
+    private static final String ROWS = "SELECT id, gamesessionid, recipientmemberid, recipientlabel, userid,"
+            + " notificator, subject, message FROM tc_game_push_outbox";
 
     private final GameTransactions transactions;
     private final Sender sender;
+    private final Provider<GamePublisher> publisher;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "game-push-outbox-2");
         thread.setDaemon(true);
         return thread;
     });
 
+    /** The publisher comes from a provider, because the server's publisher dispatches this outbox. */
     @Inject
-    public GamePushOutbox(GameTransactions transactions, Sender sender) {
+    public GamePushOutbox(GameTransactions transactions, Sender sender, Provider<GamePublisher> publisher) {
         this.transactions = transactions;
         this.sender = sender;
+        this.publisher = publisher;
+    }
+
+    private static Row row(ResultSet rows) throws SQLException {
+        return new Row(rows.getLong("id"), rows.getLong("gamesessionid"),
+                GameTransaction.longOrNull(rows, "recipientmemberid"), rows.getString("recipientlabel"),
+                GameTransaction.longOrNull(rows, "userid"), rows.getString("notificator"), rows.getString("subject"),
+                rows.getString("message"));
     }
 
     /** The sender of the server: the recipient account's notificator, refusing deleted or disabled accounts. */
@@ -113,19 +132,22 @@ public class GamePushOutbox {
 
     /** Marks pushes interrupted by a restart as uncertain; they are never retried. */
     public int markInterrupted() throws Exception {
-        return transactions.write(transaction -> transaction.update("UPDATE tc_game_push_outbox SET status = ?,"
-                + " detail = ?, completedat = ? WHERE status = ?", UNCERTAIN,
-                "The server stopped during the attempt; the push may or may not have arrived", transaction.now(),
-                ATTEMPTING));
+        List<Row> interrupted = transactions.read(transaction -> transaction.list(
+                ROWS + " WHERE status = ? ORDER BY id", GamePushOutbox::row, ATTEMPTING));
+        int marked = 0;
+        for (Row row : interrupted) {
+            if (finish(row, UNCERTAIN, "The server stopped during the attempt; the push may or may not have arrived")) {
+                marked++;
+            }
+        }
+        return marked;
     }
 
     /** Claims a queued row for one attempt; null when another attempt claimed it or it is no longer queued. */
     private Row claim(long id) throws Exception {
         return transactions.write(transaction -> {
-            Row row = transaction.first("SELECT id, userid, notificator, subject, message FROM tc_game_push_outbox"
-                    + " WHERE id = ? AND status = ? FOR UPDATE", rows -> new Row(rows.getLong("id"),
-                            GameTransaction.longOrNull(rows, "userid"), rows.getString("notificator"),
-                            rows.getString("subject"), rows.getString("message")), id, QUEUED).orElse(null);
+            Row row = transaction.first(ROWS + " WHERE id = ? AND status = ? FOR UPDATE", GamePushOutbox::row, id,
+                    QUEUED).orElse(null);
             if (row != null) {
                 transaction.update("UPDATE tc_game_push_outbox SET status = ?, attemptedat = ? WHERE id = ?",
                         ATTEMPTING, transaction.now(), id);
@@ -134,10 +156,30 @@ public class GamePushOutbox {
         });
     }
 
-    private void finish(long id, String status, String detail) throws Exception {
-        transactions.write(transaction -> transaction.update("UPDATE tc_game_push_outbox SET status = ?,"
-                + " detail = ?, completedat = ? WHERE id = ? AND status = ?", status,
-                GameJokerRepository.clip(detail, 512), transaction.now(), id, ATTEMPTING));
+    /**
+     * Records the outcome of an attempt, one that did not succeed with its event; false when the row is no longer
+     * being attempted. The event needs the session lock, which comes before the row's.
+     */
+    private boolean finish(Row row, String status, String detail) throws Exception {
+        try {
+            return transactions.write(transaction -> {
+                boolean event = !SENT.equals(status);
+                if (event) {
+                    transaction.lockSession(row.gameSessionId());
+                }
+                boolean changed = transaction.update("UPDATE tc_game_push_outbox SET status = ?, detail = ?,"
+                        + " completedat = ? WHERE id = ? AND status = ?", status,
+                        GameJokerRepository.clip(detail, 512), transaction.now(), row.id(), ATTEMPTING) == 1;
+                if (changed && event) {
+                    GameChangeEvents.push(transaction, publisher.get(), row.gameSessionId(), status,
+                            row.recipientMemberId(), row.recipientLabel(), row.subject(), row.message(), detail);
+                }
+                return changed;
+            });
+        } catch (NotFoundException deletedMeanwhile) {
+            // The session was deleted with its pushes.
+            return false;
+        }
     }
 
     /** One attempt of one row; returns whether it was attempted. */
@@ -165,7 +207,7 @@ public class GamePushOutbox {
             detail = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
         }
         try {
-            finish(id, status, detail);
+            finish(row, status, detail);
         } catch (Exception error) {
             LOGGER.warn("Game push {} outcome could not be recorded", id, error);
         }

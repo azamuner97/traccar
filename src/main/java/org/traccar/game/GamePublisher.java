@@ -31,6 +31,8 @@ public interface GamePublisher {
     String TIMETABLE = "game-timetable";
     String NOTIFICATIONS = "game-notifications";
     String PROXIMITY = "game-proximity";
+    /** Entries of the Tool were added to the session log ({@link #operators}). */
+    String LOG = "game-log";
 
     /**
      * A resource of a session changed. {@code members} are the member IDs to tell, or null for every member of the

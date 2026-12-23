@@ -240,6 +240,7 @@ public class GameTimetableService {
     /** What applying a changeset collects. */
     private static final class Apply {
         private final GameTransaction transaction;
+        private final GamePublisher publisher;
         private final long sessionId;
         private final Instant now;
         private final List<ChangeError> errors = new ArrayList<>();
@@ -249,8 +250,9 @@ public class GameTimetableService {
         private int index;
         private Change change;
 
-        Apply(GameTransaction transaction, long sessionId) throws SQLException {
+        Apply(GameTransaction transaction, GamePublisher publisher, long sessionId) throws SQLException {
             this.transaction = transaction;
+            this.publisher = publisher;
             this.sessionId = sessionId;
             this.now = transaction.now();
             GameTimetableRepository.participants(transaction, sessionId)
@@ -367,7 +369,7 @@ public class GameTimetableService {
         }
 
         void release(long entryId, String detail) throws SQLException {
-            Long owner = releaseFake(transaction, sessionId, entryId, "Server", detail);
+            Long owner = releaseFake(transaction, publisher, sessionId, entryId, "Server", detail);
             if (owner != null) {
                 owners.add(owner);
             }
@@ -602,7 +604,9 @@ public class GameTimetableService {
             if (changeSet.baseRevision() != current) {
                 throw GameErrors.revisionConflict("Timetable", current);
             }
-            Apply apply = new Apply(transaction, sessionId);
+            GameChangeEvents.Rows before = GameChangeEvents.started(transaction, sessionId)
+                    ? GameChangeEvents.Rows.read(transaction, sessionId) : null;
+            Apply apply = new Apply(transaction, publisher, sessionId);
             List<Change> changes = changeSet.changes();
             for (int i = 0; i < changes.size(); i++) {
                 apply.index = i;
@@ -621,6 +625,10 @@ public class GameTimetableService {
             GameTimetableRepository.recordChange(transaction, sessionId, changeSet.changeId(), hash,
                     objectMapper.writeValueAsString(result));
             if (!changes.isEmpty()) {
+                if (before != null) {
+                    GameChangeEvents.timetableEdited(transaction, publisher, sessionId, revision, before,
+                            GameChangeEvents.Rows.read(transaction, sessionId));
+                }
                 transaction.bumpSession();
                 changed(transaction, publisher, sessionId, apply.owners);
             }
@@ -675,12 +683,12 @@ public class GameTimetableService {
     // Shared rules ------------------------------------------------------------------------------------------
 
     /** Releases the armed fake planned on an entry; returns its owner, or null when none was armed. */
-    static Long releaseFake(GameTransaction transaction, long sessionId, long entryId, String actor, String detail)
-            throws SQLException {
+    static Long releaseFake(GameTransaction transaction, GamePublisher publisher, long sessionId, long entryId,
+                            String actor, String detail) throws SQLException {
         Long owner = null;
         for (var plan : GameJokerRepository.plans(transaction, sessionId, "p.timetableentryid = ? AND "
                 + GameJokerRepository.ARMED, entryId)) {
-            GameJokerRepository.release(transaction,
+            GameJokerRepository.release(transaction, publisher,
                     GameJokerRepository.reservation(transaction, sessionId, plan.reservationId()).orElseThrow(),
                     actor, detail);
             owner = plan.memberId();
@@ -705,7 +713,7 @@ public class GameTimetableService {
                 }
                 GameTimetableRepository.setStatus(transaction, sessionId, entry.id(),
                         GameTimetableRepository.SKIPPED, GameTimetableEvents.STOPPED, null);
-                Long owner = releaseFake(transaction, sessionId, entry.id(), "Server",
+                Long owner = releaseFake(transaction, publisher, sessionId, entry.id(), "Server",
                         "Its timetable ping was not sent");
                 if (owner != null) {
                     owners.add(owner);
@@ -732,7 +740,7 @@ public class GameTimetableService {
             if (editableEntry(entry, transaction.now())) {
                 GameTimetableRepository.setStatus(transaction, sessionId, entry.id(),
                         GameTimetableRepository.CANCELLED, null, null);
-                Long owner = releaseFake(transaction, sessionId, entry.id(), "Server",
+                Long owner = releaseFake(transaction, publisher, sessionId, entry.id(), "Server",
                         "Its owner left the timetable");
                 if (owner != null) {
                     owners.add(owner);

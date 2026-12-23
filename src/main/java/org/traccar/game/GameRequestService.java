@@ -323,8 +323,9 @@ public class GameRequestService {
 
             boolean approval = settings.approvalRequired(GameRequest.APPROVAL_SETTINGS.get(submission.type()))
                     || consecutive;
-            long id = GameRequestRepository.insert(transaction, sessionId, submission.type(), requester, target,
-                    joker ? null : submission.baseRevision(), objectMapper.writeValueAsString(parameters), approval);
+            long id = GameRequestRepository.insert(transaction, publisher, sessionId, submission.type(), requester,
+                    target, joker ? null : submission.baseRevision(), objectMapper.writeValueAsString(parameters),
+                    approval);
             GameRequestRepository.Settled settled = GameRequestRepository.Settled.none();
             boolean pool = false;
             if (joker) {
@@ -571,7 +572,7 @@ public class GameRequestService {
             if (!waiting && !(GameRequest.EXECUTING.equals(request.status()) && orphaned(transaction, request))) {
                 throw GameErrors.conflict("The request can no longer be cancelled");
             }
-            var settled = GameRequestRepository.finish(transaction, request, GameRequest.CANCELLED,
+            var settled = GameRequestRepository.finish(transaction, publisher, request, GameRequest.CANCELLED,
                     "Cancelled by the requester", null, false);
             transaction.bumpSession();
             publishRequests(transaction, sessionId, settled);
@@ -622,15 +623,16 @@ public class GameRequestService {
                     if (!GameRequest.PENDING.equals(request.status())) {
                         throw GameErrors.conflict("Only pending requests can be approved");
                     }
-                    GameRequestRepository.finish(transaction, request, GameRequest.APPROVED, message, detail, true);
+                    GameRequestRepository.finish(transaction, publisher, request, GameRequest.APPROVED, message,
+                            detail, true);
                 }
                 case "reject" -> {
                     if (!GameRequest.PENDING.equals(request.status())
                             && !GameRequest.APPROVED.equals(request.status())) {
                         throw GameErrors.conflict("The request is no longer open");
                     }
-                    settled = GameRequestRepository.finish(transaction, request, GameRequest.REJECTED, message,
-                            detail, true);
+                    settled = GameRequestRepository.finish(transaction, publisher, request, GameRequest.REJECTED,
+                            message, detail, true);
                 }
                 default -> throw GameErrors.invalid("Decision must be await, approve or reject");
             }
@@ -705,9 +707,16 @@ public class GameRequestService {
                     throw GameErrors.invalid("That speedhunt ping is no longer available; choose another ping");
                 }
             }
-            var outcome = GameRequestRepository.finish(transaction, request, completion.status(),
-                    completion.message(), completion.detail(), GameRequest.REJECTED.equals(completion.status()));
+            var outcome = GameRequestRepository.finish(transaction, applied.publisher(), request,
+                    completion.status(), completion.message(), completion.detail(),
+                    GameRequest.REJECTED.equals(completion.status()));
             applied.markRequestsChanged();
+            if (GameRequest.SUCCEEDED.equals(completion.status())
+                    && GameRequest.HUNTER_POSITIONS.equals(request.type())) {
+                for (var used : GameJokerRepository.ofRequest(transaction, sessionId, request.id())) {
+                    applied.positionJokerUsed(used);
+                }
+            }
             if (GameRequest.SUCCEEDED.equals(completion.status()) && GameRequest.BREAK.equals(request.type())
                     && !request.plannedBreak()) {
                 applied.succeededBreaks().add(request.id());

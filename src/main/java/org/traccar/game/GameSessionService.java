@@ -29,7 +29,7 @@ public class GameSessionService {
     public static final int MAX_SETTINGS_LENGTH = 8 * 1024 * 1024;
 
     /** The game-session API version; a Tool that expects another version stops at connection to this server. */
-    public static final int API_VERSION = 18;
+    public static final int API_VERSION = 19;
     /** The operators' WebSocket invalidation of the session list. */
     public static final String SESSIONS_INVALIDATION = "game-sessions";
 
@@ -170,6 +170,9 @@ public class GameSessionService {
                 throw GameErrors.conflict(GameJokerService.RADIUS_IN_USE);
             }
             GameSessionRepository.updateSettings(transaction, id, revision + 1, schemaVersion, serialized);
+            if (GameChangeEvents.started(transaction, id)) {
+                GameChangeEvents.settingsChanged(transaction, publisher, id, current.settings().settings(), settings);
+            }
             transaction.bumpSession();
             // The settings hold the limits and rules that members' status shows.
             transaction.afterCommit(() -> publisher.invalidate(

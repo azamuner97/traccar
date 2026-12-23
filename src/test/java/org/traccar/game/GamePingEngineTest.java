@@ -316,8 +316,8 @@ public abstract class GamePingEngineTest extends GameTestBase {
         assertArrayEquals(new double[] {1.5, 2.5}, latest(game.annaToHunters()));
         assertArrayEquals(new double[] {REAL_LAT, REAL_LON}, latest(game.annaToPlayers()));
         assertEquals(1, number("SELECT COUNT(*) FROM tc_game_catches WHERE memberid = ?", game.ben().id()));
-        assertEquals(logs + 1, number("SELECT COUNT(*) FROM tc_game_session_logs"));
-        assertEquals(1, publisher.events.size());
+        assertEquals(logs + 2, number("SELECT COUNT(*) FROM tc_game_session_logs"));
+        assertEquals(List.of("catch", "timetable"), publisher.events.stream().map(GameEvent::category).toList());
         assertFalse(publisher.topic(GamePublisher.JOKERS).isEmpty());
         assertFalse(publisher.topic(GamePublisher.STATUS).isEmpty());
     }

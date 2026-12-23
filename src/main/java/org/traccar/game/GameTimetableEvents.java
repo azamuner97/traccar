@@ -90,8 +90,9 @@ public final class GameTimetableEvents {
                           String changedBy) throws SQLException {
         ObjectNode data = data(EXECUTION);
         data.put("state", state);
-        if (changedBy != null) {
-            data.put("changedBy", changedBy);
+        String who = GameEventData.name(changedBy);
+        if (who != null) {
+            data.put("changedBy", who);
         }
         String message = switch (state) {
             case "on" -> "Timetable execution switched on";
@@ -99,7 +100,7 @@ public final class GameTimetableEvents {
             default -> "Timetable completed: no scheduled row is left";
         };
         GameLogService.event(transaction, publisher, sessionId, GameEvent.TIMETABLE,
-                message + (changedBy == null ? "" : " by " + changedBy), data);
+                message + (who == null ? "" : " by " + who), data);
     }
 
     private static ArrayNode audiences(List<String> values) {

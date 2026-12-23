@@ -1971,4 +1971,37 @@
     </sql>
   </changeSet>
 
+  <!--
+    The session log's sources (log-redesign-plan.md 4.6): execution events of the server, which carried data until
+    now, and entries of the controlling Tool. The Tool names its entries; a session stores each key once, so
+    a batch sent again changes nothing. Keys differ by case.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_session_logs-source">
+    <addColumn tableName="tc_game_session_logs">
+      <column name="source" type="VARCHAR(16)" defaultValue="tool"><constraints nullable="false" /></column>
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_session_logs-source-server">
+    <sql>UPDATE tc_game_session_logs SET source = 'server' WHERE data IS NOT NULL</sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_logs_source">
+    <sql>
+      ALTER TABLE tc_game_session_logs ADD CONSTRAINT ck_gm_logs_source CHECK (source IN ('server', 'tool'))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_session_logs-entrykey">
+    <addColumn tableName="tc_game_session_logs">
+      <column name="entrykey" type="VARCHAR(80)" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_session_logs-entrykey-collation" dbms="mysql,mariadb">
+    <sql>
+      ALTER TABLE tc_game_session_logs MODIFY entrykey VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NULL
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_logs_entrykey">
+    <addUniqueConstraint tableName="tc_game_session_logs" columnNames="gamesessionid,entrykey"
+      constraintName="uq_gm_logs_entrykey" />
+  </changeSet>
+
 </databaseChangeLog>

@@ -75,15 +75,19 @@ public final class GameRequestRepository {
                 sessionId, id);
     }
 
-    public static long insert(GameTransaction transaction, long sessionId, String type, GameMember requester,
-                              GameMember target, Long baseRevision, String parameters, boolean approvalRequired)
-            throws SQLException {
+    /** Stores a new request, with its {@code submitted} event. */
+    public static long insert(GameTransaction transaction, GamePublisher publisher, long sessionId, String type,
+                              GameMember requester, GameMember target, Long baseRevision, String parameters,
+                              boolean approvalRequired) throws SQLException {
         Instant now = transaction.now();
-        return transaction.insert("INSERT INTO tc_game_requests (gamesessionid, type, requestermemberid,"
+        long id = transaction.insert("INSERT INTO tc_game_requests (gamesessionid, type, requestermemberid,"
                 + " requesterlabel, requesterrole, targetmemberid, targetlabel, baserevision, parameters, status,"
                 + " approvalrequired, createdat, updatedat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 sessionId, type, requester.id(), requester.displayName(), requester.role(), target.id(),
                 target.displayName(), baseRevision, parameters, GameRequest.PENDING, approvalRequired, now, now);
+        GameChangeEvents.request(transaction, publisher, find(transaction, sessionId, id).orElseThrow(),
+                GameChangeEvents.SUBMITTED, null, null);
+        return id;
     }
 
     /** Requests of a session, newest first, filtered by an SQL condition. */
@@ -102,9 +106,12 @@ public final class GameRequestRepository {
                 GameRequest.EXECUTING);
     }
 
-    /** Sets a status and its texts; a terminal status completes the request and settles its joker. */
-    public static Settled finish(GameTransaction transaction, GameRequest request, String status, String message,
-                                 String detail, boolean decided) throws SQLException {
+    /**
+     * Sets a status and its texts; a terminal status completes the request and settles its joker. Every status but
+     * {@code succeeded} has a {@code request} event; a request that succeeds shows in the event of its effect.
+     */
+    public static Settled finish(GameTransaction transaction, GamePublisher publisher, GameRequest request,
+                                 String status, String message, String detail, boolean decided) throws SQLException {
         boolean terminal = !GameRequest.OPEN.contains(status);
         Instant now = transaction.now();
         List<Object> params = new ArrayList<>(List.of(status));
@@ -122,7 +129,10 @@ public final class GameRequestRepository {
         transaction.update("UPDATE tc_game_requests SET status = ?, message = ?, detail = ?, updatedat = ?"
                 + (decided ? ", decidedat = ?" : "") + (terminal ? ", completedat = ?" : "")
                 + " WHERE gamesessionid = ? AND id = ?", params.toArray());
-        return terminal ? settle(transaction, request, status) : Settled.none();
+        if (!GameRequest.SUCCEEDED.equals(status)) {
+            GameChangeEvents.request(transaction, publisher, request, status, message, detail);
+        }
+        return terminal ? settle(transaction, publisher, request, status) : Settled.none();
     }
 
     /**
@@ -130,7 +140,8 @@ public final class GameRequestRepository {
      * arms a fake ping, a planned break (whose break row is planned here) and a joker of the hunters' pool, which
      * take effect later. Any other end returns the joker.
      */
-    static Settled settle(GameTransaction transaction, GameRequest request, String status) throws SQLException {
+    static Settled settle(GameTransaction transaction, GamePublisher publisher, GameRequest request, String status)
+            throws SQLException {
         Settled result = Settled.none();
         boolean pool = false;
         for (var reservation : GameJokerRepository.ofRequest(transaction, request.gameSessionId(), request.id())) {
@@ -143,10 +154,9 @@ public final class GameRequestRepository {
                 result.members().add(reservation.memberId());
             }
             if (!GameRequest.SUCCEEDED.equals(status)) {
-                GameJokerRepository.release(transaction, reservation, null, "Request " + status);
+                GameJokerRepository.release(transaction, publisher, reservation, null, "Request " + status);
             } else if (GameRequest.FAKE_PING.equals(request.type()) || GameJokerRepository.poolType(reservation.type())
                     || request.plannedBreak()) {
-                GameJokerRepository.arm(transaction, reservation, null);
                 if (request.plannedBreak()) {
                     // A plan approved after its start time starts now, with its full duration.
                     Instant start = GameTime.parse(request.parameters().get("startsAt").asText(), "break start");
@@ -156,21 +166,26 @@ public final class GameRequestRepository {
                             request.targetMemberId(), from, reservation.durationSeconds(), GameState.BY_PARTICIPANT,
                             request.id(), reservation.id());
                 }
+                GameJokerRepository.arm(transaction, publisher, reservation, null);
             } else {
                 GameJokerRepository.consume(transaction, reservation, null, null);
+                if (GameRequest.BREAK.equals(request.type())) {
+                    // The start of an immediate break has no event of its own (GameBreakEvents).
+                    GameJokerEvents.used(transaction, publisher, reservation, null, "The break started");
+                }
             }
         }
         return new Settled(result.members(), pool);
     }
 
     /** Cancels the open requests a member made, with their jokers, when the member is out of the game. */
-    public static Settled cancelOpen(GameTransaction transaction, long sessionId, long memberId, String status,
-                                     String message) throws SQLException {
+    public static Settled cancelOpen(GameTransaction transaction, GamePublisher publisher, long sessionId,
+                                     long memberId, String status, String message) throws SQLException {
         Settled result = Settled.none();
         boolean pool = false;
         for (GameRequest request : open(transaction, sessionId)) {
             if (request.requesterMemberId() != null && request.requesterMemberId() == memberId) {
-                Settled settled = finish(transaction, request, status, message, null, false);
+                Settled settled = finish(transaction, publisher, request, status, message, null, false);
                 result.add(settled);
                 pool |= settled.pool();
             }

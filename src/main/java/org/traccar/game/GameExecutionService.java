@@ -208,7 +208,7 @@ public class GameExecutionService {
             ObjectNode data = JsonNodeFactory.instance.objectNode();
             data.put("type", start ? "gameStarted" : "gameStopped");
             data.put("state", requested);
-            data.put("changedBy", changedBy);
+            data.put("changedBy", GameEventData.name(changedBy));
             data.put("controlled", epoch != null);
             if (!start) {
                 data.put("endedRequests", stopped.requests());
@@ -220,7 +220,7 @@ public class GameExecutionService {
             }
             GameLogService.event(transaction, publisher, sessionId, GameEvent.GAME,
                     (start ? "Game started by " : cleanup ? "Leftovers of the stopped game ended by "
-                            : "Game stopped by ") + changedBy
+                            : "Game stopped by ") + GameEventData.name(changedBy)
                             + (epoch == null ? " (without control of the game)" : ""), data);
 
             transaction.bumpSession();
@@ -279,7 +279,8 @@ public class GameExecutionService {
         boolean pool = false;
         for (GameRequest request : GameRequestRepository.open(transaction, sessionId)) {
             String status = GameRequest.EXECUTING.equals(request.status()) ? GameRequest.FAILED : GameRequest.CANCELLED;
-            var settled = GameRequestRepository.finish(transaction, request, status, STOPPED_MESSAGE, null, false);
+            var settled = GameRequestRepository.finish(transaction, publisher, request, status, STOPPED_MESSAGE, null,
+                    false);
             owners.addAll(settled.members());
             pool |= settled.pool();
             requests++;
@@ -304,7 +305,7 @@ public class GameExecutionService {
     public GameEvent testEvent(long sessionId, String message, long userId) throws Exception {
         return transactions.write(transaction -> {
             transaction.lockSession(sessionId);
-            String who = userLabel(transaction, userId);
+            String who = GameEventData.name(userLabel(transaction, userId));
             String text = message == null || message.isBlank() ? "Test event" : message.strip();
             if (text.length() > 512) {
                 throw GameErrors.invalid("A test event message has at most 512 characters");

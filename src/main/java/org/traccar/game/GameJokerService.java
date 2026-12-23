@@ -550,6 +550,8 @@ public class GameJokerService {
             GameJokerRepository.ledger(transaction, sessionId, change.memberId(), type, duration,
                     change.quantity() > 0 ? GameJokerRepository.GRANT : GameJokerRepository.REVOKE,
                     Math.abs(change.quantity()), null, null, actor, change.reason());
+            GameJokerEvents.changed(transaction, publisher, sessionId, change.memberId(), type, duration,
+                    change.quantity(), actor, change.reason());
             transaction.bumpSession();
             notifyOwners(transaction, sessionId, change.memberId() == null ? Set.of() : Set.of(change.memberId()),
                     change.memberId() == null);
@@ -577,7 +579,8 @@ public class GameJokerService {
      * Uses one joker directly for an operator action inside a delivery (a manual hunter relay). Reserved uses are
      * never taken; without an available joker the use needs {@code overAllocate}.
      */
-    static UseOutcome use(GameTransaction transaction, long sessionId, Use use, String actor) throws SQLException {
+    static UseOutcome use(GameTransaction transaction, long sessionId, Use use, GameOperations applied)
+            throws SQLException {
         if (use == null || use.memberId() == null) {
             throw GameErrors.invalid("A joker use names its member");
         }
@@ -587,7 +590,8 @@ public class GameJokerService {
         }
         holder(transaction, sessionId, use.memberId());
         var used = GameJokerRepository.useDirect(transaction, sessionId, use.memberId(), use.type(),
-                GameJokerRepository.UNTIMED, Boolean.TRUE.equals(use.overAllocate()), actor, use.detail());
+                GameJokerRepository.UNTIMED, Boolean.TRUE.equals(use.overAllocate()), applied.actor(), use.detail());
+        applied.positionJokerUsed(used);
         return new UseOutcome(use.memberId(), use.type(), used.overAllocated(), used.id());
     }
 
@@ -652,8 +656,9 @@ public class GameJokerService {
      *
      * @return the planned break's ID
      */
-    private static long planBreak(GameTransaction transaction, long sessionId, long memberId, Instant startsAt,
-                                  Integer durationSeconds, boolean overAllocate, String actor) throws SQLException {
+    private static long planBreak(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
+                                  Instant startsAt, Integer durationSeconds, boolean overAllocate, String actor)
+            throws SQLException {
         GameMember member = holder(transaction, sessionId, memberId);
         if (GameStateRepository.activeCatch(transaction, sessionId, member.id()).isPresent()) {
             throw GameErrors.conflict("This participant is out of the game");
@@ -672,15 +677,16 @@ public class GameJokerService {
         long reservation = GameJokerRepository.reserve(transaction, sessionId, member.id(), GameJokerRepository.BREAK,
                 duration, null, overAllocate, actor, over ? "Planned by an operator beyond the allocation"
                         : "Planned by an operator");
-        GameJokerRepository.arm(transaction,
-                GameJokerRepository.reservation(transaction, sessionId, reservation).orElseThrow(), actor);
-        return GameStateRepository.insertPlannedBreak(transaction, sessionId, member.id(), start, duration,
+        long breakId = GameStateRepository.insertPlannedBreak(transaction, sessionId, member.id(), start, duration,
                 GameState.BY_OPERATOR, null, reservation);
+        GameJokerRepository.arm(transaction, publisher,
+                GameJokerRepository.reservation(transaction, sessionId, reservation).orElseThrow(), actor);
+        return breakId;
     }
 
     /**
-     * An operator plans a member's break (see {@link #planBreak(GameTransaction, long, long, Instant, Integer,
-     * boolean, String)}); {@code startsAt} and {@code durationSeconds} are optional.
+     * An operator plans a member's break (see {@link #planBreak(GameTransaction, GamePublisher, long, long, Instant,
+     * Integer, boolean, String)}); {@code startsAt} and {@code durationSeconds} are optional.
      */
     public Reservation planBreak(long sessionId, long memberId, String startsAt, Integer durationSeconds,
                                  boolean overAllocate, String actor) throws Exception {
@@ -688,7 +694,8 @@ public class GameJokerService {
         durationParameter(durationSeconds);
         return transactions.write(transaction -> {
             transaction.lockSession(sessionId);
-            long breakId = planBreak(transaction, sessionId, memberId, start, durationSeconds, overAllocate, actor);
+            long breakId = planBreak(transaction, publisher, sessionId, memberId, start, durationSeconds, overAllocate,
+                    actor);
             transaction.bumpSession();
             notifyOwners(transaction, sessionId, Set.of(memberId), false);
             long reservation = GameStateRepository.pause(transaction, sessionId, breakId).orElseThrow()
@@ -843,7 +850,8 @@ public class GameJokerService {
             } else if (GameJokerRepository.plan(transaction, sessionId, reservationId).isEmpty()) {
                 throw GameErrors.conflict("This can no longer be cancelled");
             }
-            GameJokerRepository.release(transaction, reservation, owner.displayName(), "Cancelled by the owner");
+            GameJokerRepository.release(transaction, publisher, reservation, owner.displayName(),
+                    "Cancelled by the owner");
             transaction.bumpSession();
             notifyOwners(transaction, sessionId, Set.of(owner.id()), false);
             return view(transaction, sessionId,
@@ -857,12 +865,12 @@ public class GameJokerService {
      *
      * @return whether anything was released
      */
-    static boolean releasePlans(GameTransaction transaction, long sessionId, long memberId, String detail)
-            throws SQLException {
+    static boolean releasePlans(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
+                                String detail) throws SQLException {
         boolean released = false;
         for (var plan : GameJokerRepository.plans(transaction, sessionId,
                 "p.memberid = ? AND " + GameJokerRepository.ARMED, memberId)) {
-            GameJokerRepository.release(transaction,
+            GameJokerRepository.release(transaction, publisher,
                     GameJokerRepository.reservation(transaction, sessionId, plan.reservationId()).orElseThrow(),
                     null, detail);
             released = true;
@@ -872,7 +880,7 @@ public class GameJokerService {
                 GameStateRepository.finishBreak(transaction, sessionId, pause.id(), GameState.CANCELLED);
                 var reservation = GameJokerRepository.reservation(transaction, sessionId, pause.reservationId());
                 if (reservation.isPresent() && reservation.get().reserved()) {
-                    GameJokerRepository.release(transaction, reservation.get(), null, detail);
+                    GameJokerRepository.release(transaction, publisher, reservation.get(), null, detail);
                 }
                 released = true;
             }

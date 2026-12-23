@@ -203,7 +203,7 @@ public abstract class GameTimetableRunnerTest extends GameTestBase {
         assertTrue(publisher.topic(GamePublisher.STATUS).size() > statusReads);
         assertEquals(List.of("slotStarted", "ping", "ping", "ping", "ping", "slotFinished", "execution"), types());
         // Every event reached the log, in order, for the Tool's catch-up.
-        var logged = new GameLogService(transactions).list(game.session(),
+        var logged = new GameLogService(transactions, publisher).list(game.session(),
                 Long.toString(publisher.events.getFirst().id() - 1), 0, GameEvent.TIMETABLE, true);
         assertEquals(publisher.events.stream().map(GameEvent::id).toList(),
                 logged.items().stream().map(GameLogService.LogEntry::id).toList());

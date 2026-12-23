@@ -105,7 +105,7 @@ public abstract class GameApiTest extends GameTestBase {
                 new GameStatusService(transactions), new GameSnapshotService(transactions, mapper),
                 new GameRequestService(transactions, mapper, publisher), new GameJokerService(transactions, publisher),
                 timetables = new GameTimetableService(transactions, mapper, publisher),
-                new GameDocumentService(transactions, mapper, cipher()), new GameLogService(transactions),
+                new GameDocumentService(transactions, mapper, cipher()), new GameLogService(transactions, publisher),
                 new GameDeviceListService(transactions, mapper),
                 effectsService(),
                 new GameNotificationService(transactions, publisher), new GameProximityService(transactions, publisher),
@@ -268,8 +268,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(18), sessionsApi.capabilities());
-        assertEquals(18, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(19), sessionsApi.capabilities());
+        assertEquals(19, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -417,10 +417,13 @@ public abstract class GameApiTest extends GameTestBase {
                 .get("enabled").asBoolean());
         assertCode(400, () -> sessionsApi.timetableExecution(session,
                 new GameSessionResource.TimetableExecution(null)));
-        sessionsApi.appendLogs(session, new GameSessionResource.LogAppend(List.of(new GameLogService.LogInput(
-                "speedhunt", T0.toString(), "Started"))));
+        sessionsApi.appendLogs(session, new GameSessionResource.LogAppend(List.of(
+                entry("api:1", "speedhunt", T0.toString(), "Started"))));
         JsonNode logs = sessionsApi.logs(session, null, 0, "speedhunt", false);
         assertEquals("Started", logs.get("items").get(0).get("message").asText());
+        assertEquals("tool", logs.get("items").get(0).get("source").asText());
+        assertEquals("api:1", logs.get("items").get(0).get("key").asText());
+        assertEquals("test.line", logs.get("items").get(0).get("data").get("type").asText());
         assertEquals(T0.toString(), logs.get("items").get(0).get("occurredAt").asText());
 
         // The snapshot carries the aggregate revision and ISO-8601 times.

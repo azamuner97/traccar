@@ -291,10 +291,17 @@ public final class GameJokerRepository {
         return id;
     }
 
-    /** Records that a reservation stays reserved after its request succeeded: an armed fake or plan. */
-    public static void arm(GameTransaction transaction, Reservation reservation, String actor) throws SQLException {
+    /**
+     * Records that a reservation stays reserved after its request succeeded: an armed fake or plan. A member's joker
+     * is planned from now on ({@code planned} event); its fake ping plan or planned break is stored before.
+     */
+    public static void arm(GameTransaction transaction, GamePublisher publisher, Reservation reservation, String actor)
+            throws SQLException {
         ledger(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type(),
                 reservation.durationSeconds(), ARM, 1, reservation.requestId(), reservation.id(), actor, null);
+        if (reservation.memberId() != null) {
+            GameJokerEvents.planned(transaction, publisher, reservation, actor);
+        }
     }
 
     private static void finish(GameTransaction transaction, Reservation reservation, String status)
@@ -307,7 +314,10 @@ public final class GameJokerRepository {
         clearPlanMarkers(transaction, reservation.gameSessionId(), reservation.id());
     }
 
-    /** Uses a reserved joker: the balance's used quantity and the ledger change together. */
+    /**
+     * Uses a reserved joker: the balance's used quantity and the ledger change together. The caller reports the use
+     * with its effect's event, or with {@link GameJokerEvents#used} when the effect has none.
+     */
     public static void consume(GameTransaction transaction, Reservation reservation, String actor, String detail)
             throws SQLException {
         finish(transaction, reservation, CONSUMED);
@@ -320,17 +330,24 @@ public final class GameJokerRepository {
                 reservation.requestId(), reservation.id(), actor, detail);
     }
 
-    /** Returns a reserved joker. */
-    public static void release(GameTransaction transaction, Reservation reservation, String actor, String detail)
-            throws SQLException {
+    /**
+     * Returns a reserved joker. An armed one was planned, so it has a {@code returned} event; the end of a request
+     * that never succeeded has its {@code request} event.
+     */
+    public static void release(GameTransaction transaction, GamePublisher publisher, Reservation reservation,
+                               String actor, String detail) throws SQLException {
         finish(transaction, reservation, RELEASED);
         ledger(transaction, reservation.gameSessionId(), reservation.memberId(), reservation.type(),
                 reservation.durationSeconds(), RELEASE, 1, reservation.requestId(), reservation.id(), actor, detail);
+        if (reservation.armed()) {
+            GameJokerEvents.returned(transaction, publisher, reservation, actor, detail);
+        }
     }
 
     /**
      * Uses one joker of a type and duration directly, for an operator action. Reserved uses are never taken; without
-     * an available joker the use needs {@code overAllocate} and is recorded beyond the allocation.
+     * an available joker the use needs {@code overAllocate} and is recorded beyond the allocation. The caller reports
+     * the use, as for {@link #consume}.
      *
      * @return the consumed reservation that records the use
      */

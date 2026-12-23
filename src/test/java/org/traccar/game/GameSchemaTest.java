@@ -534,6 +534,40 @@ public abstract class GameSchemaTest {
     }
 
     @Test
+    void theLogColumnsTellTheServersRowsFromTheToolsInAnOldLog() throws Exception {
+        DataSource database = emptyDatabase();
+        GameSchemaFixture.gameBefore(database, "tc_game_session_logs-source");
+        String old = "INSERT INTO tc_game_session_logs (gamesessionid, category, occurredat, message, data)"
+                + " VALUES (?, ?, ?, ?, ?)";
+        long session;
+        long event;
+        long line;
+        try (Connection connection = database.getConnection()) {
+            session = session(connection);
+            event = insert(connection, old, session, "game", T0, "Game started", "{\"type\":\"gameStarted\"}");
+            line = insert(connection, old, session, "upload", T0, "A line", null);
+            insert(connection, old, session, "upload", T0, "A line", null);
+        }
+        GameSchemaFixture.apply(database, GameSchemaFixture.MASTER);
+        try (Connection connection = database.getConnection()) {
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_session_logs WHERE id = ?"
+                    + " AND source = 'server' AND entrykey IS NULL", event));
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_session_logs WHERE id = ?"
+                    + " AND source = 'tool' AND entrykey IS NULL", line));
+            // Rows without a key never collide; a key is unique within its session.
+            assertEquals(3, number(connection, "SELECT COUNT(*) FROM tc_game_session_logs WHERE gamesessionid = ?",
+                    session));
+            String keyed = "INSERT INTO tc_game_session_logs (gamesessionid, source, entrykey, category, occurredat,"
+                    + " message, data) VALUES (?, ?, ?, 'field', ?, 'x', '{}')";
+            insert(connection, keyed, session, "tool", "a:1", T0);
+            insert(connection, keyed, session, "tool", "A:1", T0);
+            rejected(connection, keyed, session, "tool", "a:1", T0);
+            rejected(connection, keyed, session, "other", "a:2", T0);
+            insert(connection, keyed, session(connection), "tool", "a:1", T0);
+        }
+    }
+
+    @Test
     void theDurationChangesetsResetBreakJokersAndKeepTheOtherJokers() throws Exception {
         // hunter-proximity-joker-plan.md, 9: break jokers had no duration, so they are reset; open break requests
         // are cancelled, every break row goes, references to break reservations are cleared.

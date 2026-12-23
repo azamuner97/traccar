@@ -2,6 +2,7 @@ package org.traccar.game;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import jakarta.ws.rs.WebApplicationException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -387,6 +388,16 @@ public abstract class GameTestBase {
 
     protected int group() throws SQLException {
         return (int) insert("INSERT INTO tc_groups (name) VALUES (?)", "group-" + UUID.randomUUID());
+    }
+
+    /** A valid log entry of the Tool with its own key. */
+    protected static GameLogService.LogInput entry(String category, String occurredAt, String message) {
+        return entry("key-" + UUID.randomUUID(), category, occurredAt, message);
+    }
+
+    protected static GameLogService.LogInput entry(String key, String category, String occurredAt, String message) {
+        return new GameLogService.LogInput(key, category, occurredAt, message,
+                JsonNodeFactory.instance.objectNode().put("type", "test.line").put("severity", "info"));
     }
 
     protected JsonNode json(String value) throws Exception {

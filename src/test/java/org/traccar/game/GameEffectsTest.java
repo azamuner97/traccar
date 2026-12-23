@@ -50,7 +50,7 @@ public abstract class GameEffectsTest extends GameTestBase {
                 throw new IllegalStateException("Notificator unavailable");
             }
             sent.add(userId + ":" + notificator + ":" + message);
-        });
+        }, () -> publisher);
     }
 
     @AfterEach
@@ -144,8 +144,7 @@ public abstract class GameEffectsTest extends GameTestBase {
         String id = id();
         var delivery = new GameEffectsService.Delivery(id, List.of(),
                 List.of(speedhunt(game.anna(), 1, List.of("hunters", "players"))), null, null,
-                List.of(new GameLogService.LogInput("speedhunt", T0.toString(),
-                        "Speedhunt started")), null, null);
+                List.of(entry("speedhunt", T0.toString(), "Speedhunt started")), null, null);
         long before = revision(game.session());
         var outcome = deliver(game.session(), delivery);
         assertFalse(outcome.replayed());
@@ -171,8 +170,8 @@ public abstract class GameEffectsTest extends GameTestBase {
         assertTrue(publisher.invalidations.isEmpty() && publisher.positions.isEmpty());
         assertEquals(1, state.runs(game.session()).getFirst().pings().size());
         assertEquals(1, jokers.pool(game.session()).inventories().getFirst().used());
-        assertEquals(1, number("SELECT COUNT(*) FROM tc_game_session_logs WHERE gamesessionid = ?",
-                game.session()));
+        assertEquals(1, number("SELECT COUNT(*) FROM tc_game_session_logs WHERE gamesessionid = ?"
+                + " AND source = 'tool'", game.session()));
         assertEquals(before + 1, revision(game.session()));
 
         assertStatus(409, () -> deliver(game.session(), pings(id, speedhunt(game.anna(), 1, List.of("hunters")))));

@@ -159,7 +159,7 @@ public class GameTimetableRunner implements GameExecutionRunner<GameTimetableRun
                       String reason, Set<Long> owners, boolean event) throws SQLException {
         GameTimetableRepository.setStatus(transaction, sessionId, entry.id(), GameTimetableRepository.SKIPPED,
                 reason, null);
-        Long owner = GameTimetableService.releaseFake(transaction, sessionId, entry.id(), "Server",
+        Long owner = GameTimetableService.releaseFake(transaction, publisher, sessionId, entry.id(), "Server",
                 "Its timetable ping was not sent");
         if (owner != null) {
             owners.add(owner);
@@ -200,8 +200,8 @@ public class GameTimetableRunner implements GameExecutionRunner<GameTimetableRun
                     continue;
                 }
                 if (!instruction.fakeEligible()) {
-                    Long owner = GameTimetableService.releaseFake(transaction, sessionId, entry.id(), "Server",
-                            "Its timetable ping no longer reaches the hunters");
+                    Long owner = GameTimetableService.releaseFake(transaction, publisher, sessionId, entry.id(),
+                            "Server", "Its timetable ping no longer reaches the hunters");
                     if (owner != null) {
                         owners.add(owner);
                     }
@@ -369,7 +369,7 @@ public class GameTimetableRunner implements GameExecutionRunner<GameTimetableRun
                 GameTimetableRepository.setStatus(transaction, sessionId, entry.id(), GameTimetableRepository.FAILED,
                         GameTimetableEvents.ERROR, detail);
                 Set<Long> owners = new LinkedHashSet<>();
-                Long owner = GameTimetableService.releaseFake(transaction, sessionId, entry.id(), "Server",
+                Long owner = GameTimetableService.releaseFake(transaction, publisher, sessionId, entry.id(), "Server",
                         "Its timetable ping could not be sent");
                 if (owner != null) {
                     owners.add(owner);

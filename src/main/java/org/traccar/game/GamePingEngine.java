@@ -555,7 +555,7 @@ public class GamePingEngine {
                 GameJokerRepository.consume(transaction, reservation, "Server", "Used on its timetable ping");
                 status = GameJokerRepository.CONSUMED;
             } else {
-                GameJokerRepository.release(transaction, reservation, "Server",
+                GameJokerRepository.release(transaction, publisher, reservation, "Server",
                         fakeReleaseDetail(decision, GameMemberRepository.hunters(transaction, sessionId, "hunters")));
                 status = GameJokerRepository.RELEASED;
             }
@@ -694,7 +694,7 @@ public class GamePingEngine {
         if (!chosen.jokerList().isEmpty()) {
             jokers = new ArrayList<>();
             for (GameJokerService.Use use : chosen.jokerList()) {
-                GameJokerService.UseOutcome used = GameJokerService.use(transaction, sessionId, use, applied.actor());
+                GameJokerService.UseOutcome used = GameJokerService.use(transaction, sessionId, use, applied);
                 jokers.add(used);
                 applied.jokerMembers().add(used.memberId());
             }

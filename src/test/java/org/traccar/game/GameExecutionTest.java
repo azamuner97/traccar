@@ -37,7 +37,7 @@ public abstract class GameExecutionTest extends GameTestBase {
         execution = new GameExecutionService(transactions, controller, publisher);
         state = new GameStateFixture(transactions, mapper, publisher);
         jokers = new GameJokerService(transactions, publisher);
-        logs = new GameLogService(transactions);
+        logs = new GameLogService(transactions, publisher);
         effects = effectsService();
         alice = user();
         bob = user();
@@ -212,9 +212,9 @@ public abstract class GameExecutionTest extends GameTestBase {
         assertEquals(GameState.ENDED, ended.state());
         assertEquals(GameExecutionService.GAME_STOPPED, ended.endReason());
         assertEquals(annaRevision + 1, memberRevision(anna.id()));
-        // The upload's ended event comes first, then the game's.
-        assertEquals(List.of("live:ended", "game:gameStopped"), publisher.events.stream()
-                .map(item -> item.category() + ":" + item.data().path("type").asText()).toList());
+        // The upload's ended event comes first, then the requests', then the game's.
+        assertEquals(List.of("live:ended", "request:cancelled", "request:failed", "game:gameStopped"),
+                publisher.events.stream().map(item -> item.category() + ":" + item.data().path("type").asText()).toList());
         assertEquals(GameExecutionService.GAME_STOPPED, publisher.events.getFirst().data().path("endReason")
                 .asText());
         GameEvent event = publisher.events.getLast();
@@ -376,7 +376,7 @@ public abstract class GameExecutionTest extends GameTestBase {
         assertEquals(GameState.ENDED, state.liveUploads(session).stream().filter(item -> item.id() == upload)
                 .findFirst().orElseThrow().state());
         assertEquals(GameRequest.CANCELLED, request(session, joker.id()).status());
-        assertEquals(List.of("live:ended", "game:gameStopped"), publisher.events.stream()
+        assertEquals(List.of("live:ended", "request:cancelled", "game:gameStopped"), publisher.events.stream()
                 .map(item -> item.category() + ":" + item.data().path("type").asText()).toList());
         GameEvent event = publisher.events.getLast();
         assertTrue(event.data().path("cleanup").asBoolean());
@@ -519,7 +519,7 @@ public abstract class GameExecutionTest extends GameTestBase {
     @Test
     void executionEventsAreLoggedWithDataAndCaughtUpByIdentifier() throws Exception {
         long session = session();
-        logs.append(session, List.of(new GameLogService.LogInput("upload", T0.toString(), "A Tool line")));
+        logs.append(session, List.of(entry("live", T0.toString(), "A Tool line")));
         GameEvent first = execution.testEvent(session, "Drill", alice);
         GameEvent second = execution.testEvent(session, null, alice);
         assertEquals(List.of(first, second), publisher.events);
@@ -529,7 +529,9 @@ public abstract class GameExecutionTest extends GameTestBase {
 
         var all = logs.list(session, null, 0, null, false).items();
         assertEquals(3, all.size());
-        assertNull(all.getFirst().data());
+        assertEquals(List.of("tool", "server", "server"), all.stream().map(GameLogService.LogEntry::source).toList());
+        assertNotNull(all.getFirst().key());
+        assertNull(all.getLast().key());
         var events = logs.list(session, null, 0, null, true).items();
         assertEquals(List.of(first.id(), second.id()), events.stream().map(GameLogService.LogEntry::id).toList());
         assertEquals("Drill", events.getFirst().data().path("message").asText());
@@ -545,7 +547,7 @@ public abstract class GameExecutionTest extends GameTestBase {
         }));
         assertThrows(IllegalArgumentException.class, () -> transactions.write(transaction -> {
             transaction.lockSession(session);
-            return GameLogService.event(transaction, publisher, session, "speedhunt", "Unknown",
+            return GameLogService.event(transaction, publisher, session, "field", "Unknown",
                     JsonNodeFactory.instance.objectNode());
         }));
         assertStatus(400, () -> execution.testEvent(session, "y".repeat(513), alice));

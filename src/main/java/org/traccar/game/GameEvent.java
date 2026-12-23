@@ -11,9 +11,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.util.Set;
 
 /**
- * An execution event (plan B5): a session log row with {@code data}, written by a server-initiated execution step
- * and pushed after commit to administrators only, as {@code {"gameEvents": [...]}}. Members never receive it,
- * because it can carry fake and operator coordinates. The Tool catches up from the log by {@code id}.
+ * An execution event (plan B5): a session log row of the source {@code server}, written in the transaction of the
+ * change it reports (a change of the controller lease: right after it) and pushed after commit to administrators
+ * only, as {@code {"gameEvents": [...]}}. Members never receive it, because it can carry fake and operator
+ * coordinates. The Tool catches up from the log by {@code id}.
  */
 public record GameEvent(long id, long gameSessionId, String category, String occurredAt, String message,
                         JsonNode data) {
@@ -26,7 +27,17 @@ public record GameEvent(long id, long gameSessionId, String category, String occ
     public static final String BREAK = "break";
     public static final String HUNTER_PROXIMITY = "hunterProximity";
 
-    public static final Set<String> CATEGORIES = Set.of(GAME, TIMETABLE, LIVE, RELAY, BREAK, HUNTER_PROXIMITY);
+    public static final String REQUEST = "request";
+    public static final String JOKER = "joker";
+    public static final String SPEEDHUNT = "speedhunt";
+    public static final String CATCH = "catch";
+    public static final String CONTROL = "control";
+    public static final String SETTINGS = "settings";
+    public static final String MEMBER = "member";
+    public static final String PUSH = "push";
+
+    public static final Set<String> CATEGORIES = Set.of(GAME, TIMETABLE, LIVE, RELAY, BREAK, HUNTER_PROXIMITY,
+            REQUEST, JOKER, SPEEDHUNT, CATCH, CONTROL, SETTINGS, MEMBER, PUSH);
 
     /** The largest serialized {@code data}, in UTF-8 bytes. */
     public static final int MAX_DATA = 4096;

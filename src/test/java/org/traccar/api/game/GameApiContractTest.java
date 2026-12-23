@@ -8,6 +8,8 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import org.junit.jupiter.api.Test;
+import org.traccar.game.GameEvent;
+import org.traccar.game.GameLogService;
 import org.traccar.game.GameOperation;
 import org.traccar.game.GameProximityService;
 import org.traccar.game.GameSessionService;
@@ -164,6 +166,23 @@ public class GameApiContractTest {
         assertTrue(accepted.contains("liveUploadChanged"));
         assertEquals(accepted, new TreeSet<>((List<String>) resolve(spec(),
                 "#/components/schemas/GameOperation/properties/type/enum")));
+    }
+
+    /** Every documented event category and log category is accepted, and every accepted one is documented. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theDocumentNamesEveryLogCategoryAndField() throws Exception {
+        Map<String, Object> spec = spec();
+        assertEquals(new TreeSet<>(GameEvent.CATEGORIES), new TreeSet<>((List<String>) resolve(spec,
+                "#/components/schemas/GameEvent/properties/category/enum")));
+        String input = "#/components/schemas/GameLogEntryInput/properties/";
+        assertEquals(new TreeSet<>(GameLogService.TOOL_CATEGORIES), new TreeSet<>((List<String>) resolve(spec,
+                input + "category/enum")));
+        assertEquals(new TreeSet<>(GameLogService.SEVERITIES), new TreeSet<>((List<String>) resolve(spec,
+                input + "data/properties/severity/enum")));
+        assertEquals(properties(GameLogService.LogInput.class), documented(spec, "GameLogEntryInput"));
+        assertEquals(properties(GameLogService.LogEntry.class), ((Map<String, Object>) resolve(spec,
+                "#/components/schemas/GameLogPage/properties/items/items/properties")).keySet());
     }
 
     @Test

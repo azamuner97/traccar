@@ -89,6 +89,7 @@ public final class GameOperations {
     private final Set<Long> succeededHunterProximity = new LinkedHashSet<>();
     private final Set<Long> startedHunterProximity = new LinkedHashSet<>();
     private final Set<Long> statusMembers = new TreeSet<>();
+    private final List<GameJokerRepository.Reservation> positionJokers = new ArrayList<>();
     private boolean statusChanged;
     private boolean historyChanged;
     private boolean requestsChanged;
@@ -120,6 +121,11 @@ public final class GameOperations {
     /** Who applies these operations: {@code Tool} for a delivery, {@code Server} for its own execution. */
     String actor() {
         return actor;
+    }
+
+    /** Receives the execution events of this transaction. */
+    GamePublisher publisher() {
+        return publisher;
     }
 
     // What the operations changed ---------------------------------------------------------------------------
@@ -177,6 +183,18 @@ public final class GameOperations {
     /** A one-off hunter relay delivered to the recipient with these operations: only it sees the time. */
     void relayDelivered(long recipientMemberId) {
         statusMembers.add(recipientMemberId);
+    }
+
+    /**
+     * A "Get hunter positions" joker was used: a succeeded request's, or a direct use. {@link GameEffectsService}
+     * reports those that no relay of the delivery used.
+     */
+    void positionJokerUsed(GameJokerRepository.Reservation reservation) {
+        positionJokers.add(reservation);
+    }
+
+    List<GameJokerRepository.Reservation> positionJokers() {
+        return positionJokers;
     }
 
     boolean historyChanged() {
@@ -447,6 +465,8 @@ public final class GameOperations {
         }
         long id = GameStateRepository.insertCatch(transaction, session, member.id(),
                 item.actor() == null ? actor : item.actor());
+        GameChangeEvents.caught(transaction, publisher, session, member.id(), GameChangeEvents.ADDED, id,
+                item.actor() == null ? actor : item.actor());
         visible(member.id());
         memberOut(member.id());
         result(index, item, id, null, null, null, null);
@@ -457,14 +477,14 @@ public final class GameOperations {
      * planned breaks) are released, and an active break and hunter proximity joker end; their jokers stay used.
      */
     private void memberOut(long memberId) throws Exception {
-        var settled = GameRequestRepository.cancelOpen(transaction, session, memberId, GameRequest.CANCELLED,
-                "You are out of the game");
+        var settled = GameRequestRepository.cancelOpen(transaction, publisher, session, memberId,
+                GameRequest.CANCELLED, "You are out of the game");
         if (!settled.members().isEmpty() || settled.pool()) {
             requestsChanged = true;
         }
         jokerMembers.addAll(settled.members());
         poolChanged |= settled.pool();
-        if (GameJokerService.releasePlans(transaction, session, memberId, "Its owner is out of the game")) {
+        if (GameJokerService.releasePlans(transaction, publisher, session, memberId, "Its owner is out of the game")) {
             jokerMembers.add(memberId);
         }
         Optional<GameState.Break> active = GameStateRepository.activeBreak(transaction, session, memberId);
@@ -486,6 +506,8 @@ public final class GameOperations {
         GameState.Catch active = GameStateRepository.activeCatch(transaction, session, member.id())
                 .orElseThrow(() -> GameErrors.conflict(shown + " is not caught"));
         GameStateRepository.release(transaction, session, active.id());
+        GameChangeEvents.caught(transaction, publisher, session, member.id(), GameChangeEvents.REMOVED, active.id(),
+                actor);
         visible(member.id());
         result(index, item, active.id(), null, null, null, null);
     }
@@ -530,6 +552,7 @@ public final class GameOperations {
         }
 
         Optional<GameState.Run> active = GameStateRepository.activeRun(transaction, session, target.id());
+        List<GameJokerRepository.Reservation> usedFakes = new ArrayList<>();
         long runId;
         if (active.isEmpty()) {
             if (item.number() != 1) {
@@ -539,7 +562,7 @@ public final class GameOperations {
             if (item.toHunters() == null || item.toPlayers() == null || item.toSupporters() == null) {
                 throw GameErrors.invalid("The first ping of a speedhunt names its audiences");
             }
-            runId = startRun(target, item);
+            runId = startRun(target, item, usedFakes);
         } else {
             runId = active.get().id();
             int next = GameStateRepository.lastPingNumber(transaction, session, runId) + 1;
@@ -554,9 +577,10 @@ public final class GameOperations {
         GameJokerRepository.Plan own = null;
         for (var plan : GameJokerRepository.plans(transaction, session,
                 "p.boundrunid = ? AND p.pingnumber = ? AND " + GameJokerRepository.ARMED, runId, item.number())) {
-            GameJokerRepository.consume(transaction,
-                    GameJokerRepository.reservation(transaction, session, plan.reservationId()).orElseThrow(),
-                    "Tool", "Used on the planned speedhunt ping");
+            var reservation = GameJokerRepository.reservation(transaction, session, plan.reservationId())
+                    .orElseThrow();
+            GameJokerRepository.consume(transaction, reservation, "Tool", "Used on the planned speedhunt ping");
+            usedFakes.add(reservation);
             fakes.add(new FakeOutcome(plan.reservationId(), GameJokerRepository.CONSUMED));
             jokerMembers.add(plan.memberId());
             if (plan.memberId() == target.id()) {
@@ -578,7 +602,18 @@ public final class GameOperations {
         }
         long pingId = GameStateRepository.insertPing(transaction, session, runId, item.number(), item.mode(), source,
                 item.requestId(), fakePlan);
-        if (upload != null) {
+        for (var reservation : usedFakes) {
+            // The ping's own event (or its live upload's) reports the fake it applies.
+            if (!Long.valueOf(reservation.id()).equals(fakePlan)) {
+                GameJokerEvents.used(transaction, publisher, reservation, "Tool", active.isEmpty()
+                        ? "A speedhunt started" : "Its speedhunt ping was sent");
+            }
+        }
+        if (upload == null) {
+            GameChangeEvents.speedhuntPing(transaction, publisher, session,
+                    GameStateRepository.run(transaction, session, runId).orElseThrow(), item.number(),
+                    settings().pingsPerSpeedhunt(), source, item.requestId());
+        } else {
             GameStateRepository.linkPing(transaction, session, upload.id(), pingId);
             GameStateRepository.sample(transaction, session, upload.id());
         }
@@ -589,9 +624,11 @@ public final class GameOperations {
 
     /**
      * Creates the run of a first delivered ping: uses the pool joker held for the target (by a hunter's request,
-     * open or armed) or one more pool joker, and binds every armed speedhunt fake to the run.
+     * open or armed) or one more pool joker, and binds every armed speedhunt fake to the run, which uses its joker
+     * ({@code usedFakes}).
      */
-    private long startRun(GameMember target, GameOperation.PingDelivered item) throws SQLException {
+    private long startRun(GameMember target, GameOperation.PingDelivered item,
+                          List<GameJokerRepository.Reservation> usedFakes) throws SQLException {
         GameJokerRepository.Reservation held = poolReservation(target.id(), false);
         GameJokerRepository.Reservation used;
         if (held != null) {
@@ -608,12 +645,16 @@ public final class GameOperations {
         long runId = GameStateRepository.insertRun(transaction, session, target.id(), item.toHunters(),
                 item.toPlayers(), item.toSupporters(), item.startedBy() == null ? actor : item.startedBy(),
                 requestId, used.id());
+        GameChangeEvents.speedhuntStarted(transaction, publisher, session,
+                GameStateRepository.run(transaction, session, runId).orElseThrow(), used.overAllocated(),
+                settings().pingsPerSpeedhunt());
         for (var plan : GameJokerRepository.plans(transaction, session,
                 "p.unboundmemberid IS NOT NULL AND " + GameJokerRepository.ARMED)) {
             GameJokerRepository.bind(transaction, session, plan.reservationId(), runId);
-            GameJokerRepository.consume(transaction,
-                    GameJokerRepository.reservation(transaction, session, plan.reservationId()).orElseThrow(),
-                    "Tool", "Bound to a speedhunt");
+            var reservation = GameJokerRepository.reservation(transaction, session, plan.reservationId())
+                    .orElseThrow();
+            GameJokerRepository.consume(transaction, reservation, "Tool", "Bound to a speedhunt");
+            usedFakes.add(reservation);
             fakes.add(new FakeOutcome(plan.reservationId(), BOUND));
             jokerMembers.add(plan.memberId());
         }
@@ -642,7 +683,7 @@ public final class GameOperations {
         if (GameStateRepository.activeRun(transaction, session, target.id()).isEmpty()) {
             GameJokerRepository.Reservation armed = poolReservation(target.id(), true);
             if (armed != null) {
-                GameJokerRepository.release(transaction, armed, "Tool",
+                GameJokerRepository.release(transaction, publisher, armed, "Tool",
                         item.reason() == null ? "The ping reached nobody" : item.reason());
                 fakes.add(new FakeOutcome(armed.id(), GameJokerRepository.RELEASED));
                 poolChanged = true;
@@ -673,9 +714,10 @@ public final class GameOperations {
     /** Ends a run; armed fakes planned on pings it did not reach are returned (open requests for them fail later). */
     private void endRun(GameState.Run run, String outcome, String reason) throws SQLException {
         GameStateRepository.endRun(transaction, session, run.id(), outcome, reason);
+        GameChangeEvents.speedhuntEnded(transaction, publisher, session, run, outcome, reason);
         for (var plan : GameJokerRepository.plans(transaction, session, "p.boundrunid = ? AND "
                 + GameJokerRepository.ARMED, run.id())) {
-            GameJokerRepository.release(transaction,
+            GameJokerRepository.release(transaction, publisher,
                     GameJokerRepository.reservation(transaction, session, plan.reservationId()).orElseThrow(),
                     "Tool", "The speedhunt ended before its ping");
             fakes.add(new FakeOutcome(plan.reservationId(), GameJokerRepository.RELEASED));
@@ -897,7 +939,7 @@ public final class GameOperations {
             if (armed == null) {
                 return GameLiveEvents.Ended.NONE;
             }
-            GameJokerRepository.release(transaction, armed, "Server", "The Live Ping reached nobody");
+            GameJokerRepository.release(transaction, publisher, armed, "Server", "The Live Ping reached nobody");
             fakes.add(new FakeOutcome(armed.id(), GameJokerRepository.RELEASED));
             poolChanged = true;
             return new GameLiveEvents.Ended(armed.id(), null);
@@ -957,7 +999,7 @@ public final class GameOperations {
                 + " NULL AND " + GameJokerRepository.ARMED, memberId)) {
             var entry = GameTimetableRepository.find(transaction, session, plan.timetableEntryId());
             if (entry.isPresent() && !entry.get().scheduledAt().isAfter(deadline)) {
-                GameJokerRepository.release(transaction,
+                GameJokerRepository.release(transaction, publisher,
                         GameJokerRepository.reservation(transaction, session, plan.reservationId()).orElseThrow(),
                         actor, "Its timetable ping falls inside a break");
                 fakes.add(new FakeOutcome(plan.reservationId(), GameJokerRepository.RELEASED));
@@ -1017,7 +1059,7 @@ public final class GameOperations {
         GameStateRepository.finishBreak(transaction, session, pause.id(), state);
         var reservation = GameJokerRepository.reservation(transaction, session, pause.reservationId()).orElseThrow();
         if (reservation.reserved()) {
-            GameJokerRepository.release(transaction, reservation, actor, detail);
+            GameJokerRepository.release(transaction, publisher, reservation, actor, detail);
         }
         jokerMembers.add(pause.memberId());
     }

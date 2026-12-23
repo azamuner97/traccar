@@ -20,6 +20,7 @@ import org.traccar.config.Keys;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.locks.StampedLock;
@@ -211,11 +212,12 @@ public class GameControllerService {
     }
 
     /**
-     * After a committed change of control: a new {@code epoch} returns the requests still executing under an older
-     * one to {@code approved}; then the change is announced. Failures are logged; the lease change itself is
-     * committed, and the next acquisition returns what this one could not.
+     * After a committed change of control: its events are written; a new {@code epoch} returns the requests still
+     * executing under an older one to {@code approved}; then the change is announced. Failures are logged; the
+     * lease change itself is committed, and the next acquisition returns what this one could not.
      */
-    private void changed(Long epoch) {
+    private void changed(Long epoch, List<GameChangeEvents.Control> changes) {
+        writeEvents(changes);
         if (epoch != null && requests != null) {
             try {
                 requests.returnExecuting(epoch);
@@ -227,6 +229,44 @@ public class GameControllerService {
             publisher.operators(INVALIDATION);
             watchingChanged();
         }
+    }
+
+    /**
+     * Writes the {@code control} events of a change of control while a game runs, in its session. They have their own
+     * transaction after the commit: an event needs the session lock, and a delivery holds that lock before it reads
+     * the lease row, so writing them in the lease's transaction could block both.
+     */
+    private void writeEvents(List<GameChangeEvents.Control> changes) {
+        if (publisher == null || changes.isEmpty()) {
+            return;
+        }
+        try {
+            Long session = transactions.read(transaction -> GameExecutionService.runningSession(transaction)
+                    .orElse(null));
+            if (session != null) {
+                transactions.write(transaction -> {
+                    transaction.lockSession(session);
+                    if (GameExecutionService.running(transaction, session)) {
+                        for (GameChangeEvents.Control change : changes) {
+                            GameChangeEvents.control(transaction, publisher, session, change);
+                        }
+                    }
+                    return null;
+                });
+            }
+        } catch (jakarta.ws.rs.NotFoundException deletedMeanwhile) {
+            // The session was deleted after the read.
+        } catch (Exception error) {
+            LOGGER.warn("The change of control could not be written to the session log", error);
+        }
+    }
+
+    private static GameChangeEvents.Controller controller(Row row) {
+        return new GameChangeEvents.Controller(row.epoch(), row.userLabel(), row.label());
+    }
+
+    private static GameChangeEvents.Control change(String type, Row row) {
+        return new GameChangeEvents.Control(type, controller(row), null, false);
     }
 
     /**
@@ -316,11 +356,16 @@ public class GameControllerService {
         });
     }
 
-    private Acquisition start(GameTransaction transaction, Row current, long userId, String instanceId, String label,
-                              boolean force) throws Exception {
+    /** A lease operation's answer and the events of what it changed. */
+    private record Change<T>(T result, List<GameChangeEvents.Control> events) {
+    }
+
+    private Change<Acquisition> start(GameTransaction transaction, Row current, long userId, String instanceId,
+                                      String label, boolean force) throws Exception {
         Instant now = transaction.now();
         String event = "acquired";
         String detail = null;
+        List<GameChangeEvents.Control> events = new ArrayList<>();
         if (current.active(now)) {
             if (!force) {
                 throw locked("The game is controlled by " + describe(current) + "; take over control to continue");
@@ -331,6 +376,7 @@ public class GameControllerService {
                     now);
         } else if (STATE_ACTIVE.equals(current.state())) {
             historyFor(transaction, current, "expired", null, current.expiresAt());
+            events.add(change(GameChangeEvents.EXPIRED, current));
         }
         long epoch = current.epoch() + 1;
         String user = GameMemberRepository.userLabel(transaction, userId).orElse(null);
@@ -339,7 +385,10 @@ public class GameControllerService {
                 + " WHERE id = 1", epoch, STATE_ACTIVE, userId, user, instanceId,
                 GameJokerRepository.clip(label, 128), now, now, now.plusSeconds(leaseSeconds));
         long id = history(transaction, epoch, event, userId, user, instanceId, label, detail, now);
-        return new Acquisition(lease(row(transaction, false), now), true, drift(transaction, id));
+        Row started = row(transaction, false);
+        events.add(event.equals("takeover") ? new GameChangeEvents.Control(GameChangeEvents.TAKEN_OVER,
+                controller(started), controller(current), false) : change(GameChangeEvents.ACQUIRED, started));
+        return new Change<>(new Acquisition(lease(started, now), true, drift(transaction, id)), events);
     }
 
     private static String describe(Row row) {
@@ -363,12 +412,12 @@ public class GameControllerService {
     public Acquisition acquire(long userId, String instanceId, String label, Long resumeEpoch) throws Exception {
         instanceId(instanceId);
         return exclusive(() -> {
-            Acquisition result = transactions.write(transaction -> {
+            Change<Acquisition> change = transactions.write(transaction -> {
                 Instant now = transaction.now();
                 Row current = row(transaction, true);
                 if (current.active(now) && instanceId.equals(current.instanceId())
                         && current.userId() != null && current.userId() == userId) {
-                    return new Acquisition(lease(current, now), false, List.of());
+                    return new Change<>(new Acquisition(lease(current, now), false, List.of()), List.of());
                 }
                 if (resumeEpoch != null && !current.active(now) && (current.epoch() != resumeEpoch
                         || !instanceId.equals(current.instanceId()) || current.userId() == null
@@ -378,10 +427,10 @@ public class GameControllerService {
                 }
                 return start(transaction, current, userId, instanceId, label, false);
             });
-            if (result.acquired()) {
-                changed(result.lease().epoch());
+            if (change.result().acquired()) {
+                changed(change.result().lease().epoch(), change.events());
             }
-            return result;
+            return change.result();
         });
     }
 
@@ -389,10 +438,10 @@ public class GameControllerService {
     public Acquisition takeover(long userId, String instanceId, String label) throws Exception {
         instanceId(instanceId);
         return exclusive(() -> {
-            Acquisition result = transactions.write(transaction -> start(transaction, row(transaction, true), userId,
-                    instanceId, label, true));
-            changed(result.lease().epoch());
-            return result;
+            Change<Acquisition> change = transactions.write(transaction -> start(transaction, row(transaction, true),
+                    userId, instanceId, label, true));
+            changed(change.result().lease().epoch(), change.events());
+            return change.result();
         });
     }
 
@@ -416,21 +465,21 @@ public class GameControllerService {
     /** Releases the lease if {@code epoch} still holds it; releasing an already ended lease is a no-op. */
     public Lease release(long userId, long epoch) throws Exception {
         return exclusive(() -> {
-            boolean[] released = new boolean[1];
-            Lease result = transactions.write(transaction -> {
+            Change<Lease> change = transactions.write(transaction -> {
+                List<GameChangeEvents.Control> events = List.of();
                 Instant now = transaction.now();
                 Row row = row(transaction, true);
                 if (row.active(now) && row.epoch() == epoch && row.userId() != null && row.userId() == userId) {
                     historyFor(transaction, row, "released", null, now);
                     end(transaction, "released", now);
-                    released[0] = true;
+                    events = List.of(change(GameChangeEvents.RELEASED, row));
                 }
-                return lease(row(transaction, false), now);
+                return new Change<>(lease(row(transaction, false), now), events);
             });
-            if (released[0]) {
-                changed(null);
+            if (!change.events().isEmpty()) {
+                changed(null, change.events());
             }
-            return result;
+            return change.result();
         });
     }
 
@@ -440,25 +489,27 @@ public class GameControllerService {
      */
     public boolean endAfterRestart() throws Exception {
         return exclusive(() -> {
-            boolean ended = transactions.write(transaction -> {
+            List<GameChangeEvents.Control> events = transactions.write(transaction -> {
                 Instant now = transaction.now();
                 Row row = row(transaction, true);
                 if (!STATE_ACTIVE.equals(row.state())) {
-                    return false;
+                    return List.of();
                 }
-                if (row.active(now)) {
+                boolean restart = row.active(now);
+                if (restart) {
                     historyFor(transaction, row, "serverRestart", null, now);
                     end(transaction, "restarted", now);
                 } else {
                     historyFor(transaction, row, "expired", null, row.expiresAt());
                     end(transaction, "expired", row.expiresAt());
                 }
-                return true;
+                return List.of(new GameChangeEvents.Control(GameChangeEvents.EXPIRED, controller(row), null,
+                        restart));
             });
-            if (ended) {
-                changed(null);
+            if (!events.isEmpty()) {
+                changed(null, events);
             }
-            return ended;
+            return !events.isEmpty();
         });
     }
 
@@ -477,19 +528,19 @@ public class GameControllerService {
             return false;
         }
         return exclusive(() -> {
-            boolean expired = transactions.write(transaction -> {
+            List<GameChangeEvents.Control> events = transactions.write(transaction -> {
                 Row row = row(transaction, true);
                 if (!STATE_ACTIVE.equals(row.state()) || row.active(transaction.now())) {
-                    return false;
+                    return List.of();
                 }
                 historyFor(transaction, row, "expired", null, row.expiresAt());
                 end(transaction, "expired", row.expiresAt());
-                return true;
+                return List.of(change(GameChangeEvents.EXPIRED, row));
             });
-            if (expired) {
-                changed(null);
+            if (!events.isEmpty()) {
+                changed(null, events);
             }
-            return expired;
+            return !events.isEmpty();
         });
     }
 

@@ -84,7 +84,7 @@ tags:
   - name: Game Sessions
     description: >-
       Sessions, settings, members, resource rows, documents (including the device list), timetable and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 18): each
+      (operators only). The game endpoints describe game data model 2 (game-session API version 19): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. Members are resolved from the caller's account; an account without membership gets 403 from
@@ -3977,7 +3977,7 @@ paths:
   /game-sessions/capabilities:
     get:
       operationId: getGameCapabilities
-      summary: The game-session API version (18)
+      summary: The game-session API version (19)
       tags: [Game Sessions]
       responses:
         '200':
@@ -4829,8 +4829,8 @@ paths:
         - name: events
           in: query
           description: >-
-            Only execution events (rows with data), so the Tool catches up after the last event ID it showed
-            (with after).
+            Only execution events (rows of the source server), so the Tool catches up after the last event ID it
+            showed (with after).
           schema:
             type: boolean
             default: false
@@ -4849,7 +4849,12 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: appendGameLogs
-      summary: Appends log entries
+      summary: Appends the Tool's log entries
+      description: >-
+        All entries are stored or none. An entry whose key the session's log has already, or that repeats a key of the
+        same batch, is skipped without an error, so a batch may be sent again. When at least one entry was stored,
+        operators get one invalidation of the topic game-log over /api/socket after commit. Logs of an effects
+        delivery follow the same rules.
       tags: [Game Sessions]
       requestBody:
         required: true
@@ -7035,8 +7040,9 @@ components:
     GameEvent:
       type: object
       description: >-
-        An execution event: a session log row with data, written by a server-initiated execution step. Pushed after
-        commit to administrators only over /api/socket as {"gameEvents": [GameEvent]}; members never receive it.
+        An execution event: a session log row of the source server, written in the transaction of the change it
+        reports, whoever or whatever made it (a change of control: right after it). Pushed after commit to
+        administrators only over /api/socket as {"gameEvents": [GameEvent]}; members never receive it.
       required: [id, gameSessionId, category, occurredAt, message, data]
       properties:
         id:
@@ -7045,7 +7051,8 @@ components:
           $ref: '#/components/schemas/Id'
         category:
           type: string
-          enum: [game, timetable, live, relay, break, hunterProximity]
+          enum: [game, timetable, live, relay, break, hunterProximity, request, joker, speedhunt, catch, control,
+            settings, member, push]
         occurredAt:
           $ref: '#/components/schemas/Time'
         message:
@@ -7059,11 +7066,18 @@ components:
             gameStopped have state (running or stopped), changedBy and controlled (whether the change carried the
             controller epoch); gameStopped adds endedRequests, endedLiveUploads and skippedTimetableEntries (cells
             skipped with reason stopped), and cleanup true when it ended leftovers of a game that was already
-            stopped; test has message and sentBy. timetable:
-            slotStarted, ping, slotFinished, slotMissed, execution. live (a participant's live uploads: purposes
-            speedhuntPing, manual, geofenceAuto) and relay (live hunter relays): started, sample, waitingForLocation,
-            changed (live only), ended. Every live and relay event has liveUploadId, purpose, memberId (source, or
-            relay recipient), displayName and trackerId; started adds audiences, intervalSeconds, startedAt, deadline,
+            stopped; test has message and sentBy.
+            timetable: slotStarted, ping, slotFinished, slotMissed, execution, edited. edited (since API 19: a
+            changeset of the operator) has revision, counts {added, moved, removed, cells} and changes, at most the first 20:
+            {change added or removed, scheduledAt}, {change moved, from, to} and {change cell, scheduledAt, memberId,
+            trackerId, displayName, before, after}; the cells of an added or removed row belong to that row.
+            live (a participant's live uploads: purposes
+            speedhuntPing, manual, geofenceAuto) and relay (hunter relays): started, sample, waitingForLocation,
+            changed (live only), ended, sent (relay only). sent (since API 19) is a one-off hunter relay that reached
+            its recipient; it has memberId (the recipient), trackerId, displayName, hunters (how many were relayed),
+            requestId, reservationId, jokerUsed and overAllocated. Every other live and
+            relay event has liveUploadId, purpose, memberId (source, or relay recipient), displayName and trackerId;
+            started adds audiences, intervalSeconds, startedAt, deadline,
             reason,
             requestId, pingNumber and for relays useJoker and overAllocate; sample (written when a tick's outcome
             differs from the previous tick's (status, reason or delivered audiences), or when it recorded a ping or
@@ -7098,6 +7112,50 @@ components:
             bound), startedAt, deadline, durationSeconds, requestId and reservationId (when present) and
             overAllocated; ended adds endReason. The Tool starts and stops watching the holder's distances to the
             hunters from them.
+
+            The following categories exist since API 19. In them, a person is memberId, trackerId (when bound) and
+            displayName; a value that is unknown or does not apply is left out, never null; long texts and lists are
+            shortened to the 4 KB. No event holds a password, a token or the e-mail address of an account.
+
+            request (members' requests; the person is the participant it concerns): submitted, approved, rejected,
+            cancelled, expired, failed. All have requestId, requestType, the person, requesterMemberId,
+            requesterName, approvalRequired, reason (the message its requester sees) and detail, and startsAt,
+            durationSeconds, scheduledAt, entryId and pingNumber when the request names them. A request that
+            succeeds has no event: the event of its effect names the requestId. Neither has its return to approved
+            after a change of control.
+
+            joker (jokers of a participant, or of the hunters' pool with pool true instead of the person): granted,
+            revoked, planned, returned, used. granted and revoked have joker, durationSeconds, quantity, actor and
+            reason. The others have joker, durationSeconds, reservationId, requestId, overAllocated, use (break,
+            timetable or speedhunt; left out for the hunter positions joker) and actor; planned (a member's joker
+            only) adds startsAt for a break, scheduledAt and entryId for a timetable ping, or pingNumber for a
+            speedhunt ping, with runId when it is for the running speedhunt (without runId it is for the next one);
+            returned (a planned joker came back unused) and used add reason. used is written only when no other event
+            reports the use: an immediate break, a speedhunt fake whose ping does not apply it, and a hunter positions
+            joker without a relay sent.
+
+            speedhunt (speedhunts of a participant, the person): started, ping, ended. started has runId, the person,
+            audiences, actor, requestId, overAllocated and limit; ping has runId, the person, pingNumber, limit,
+            audiences, source (real, operatorFake or jokerFake) and requestId; ended has runId, the person, outcome,
+            reason and pings (how many were sent). A live ping has its live sample instead of a ping event.
+
+            catch (a participant is out of the game or back in it): added, removed. Both have the person, catchId and
+            actor.
+
+            control (the controller lease, only while a game runs and in its session): acquired, takenOver, released,
+            expired. All have epoch, user and computer of the Tool that got or lost control; takenOver adds
+            previousUser and previousComputer. A server restart that ends a lease is expired as well, with restart true.
+
+            settings (the settings document, once the game was started since the last reset): changed. It has count and
+            changes, at most the first 20: {key (the dotted path), before, after}, values shortened to 100 characters
+            and secrets hidden.
+
+            member (the session's members, once the game was started since the last reset): added, renamed, tracker,
+            account, retired. All have the person; renamed adds before (the name), tracker adds before and after
+            (device IDs) and account adds bound. The same condition holds for timetable edited.
+
+            push (native pushes; the person is the recipient): failed, uncertain. Both have the person, subject, text
+            (at most 200 characters) and reason; uncertain is an attempt that a server restart interrupted.
     GameLiveUpload:
       type: object
       description: >-
@@ -7188,7 +7246,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 18
+          const: 19
     GameSessionSummary:
       type: object
       properties:
@@ -7835,6 +7893,13 @@ components:
             properties:
               id:
                 $ref: '#/components/schemas/Id'
+              source:
+                type: string
+                enum: [server, tool]
+                description: Who wrote the row; server rows are execution events
+              key:
+                type: [string, 'null']
+                description: The Tool's key of the entry; null on execution events
               category:
                 type: string
               occurredAt:
@@ -7843,7 +7908,9 @@ components:
                 type: string
               data:
                 type: [object, 'null']
-                description: Set on execution events only (see GameEvent)
+                description: >-
+                  An execution event's data (GameEvent) or a Tool entry's (GameLogEntryInput); null only on Tool rows
+                  written before API 19
         nextCursor:
           type: string
         hasMore:
@@ -7856,20 +7923,40 @@ components:
           type: array
           maxItems: 500
           items:
-            type: object
-            required: [category, occurredAt, message]
-            properties:
-              category:
-                type: string
-              occurredAt:
-                $ref: '#/components/schemas/Time'
-              message:
-                type: string
-                maxLength: 16384
-                description: >-
-                  At most 16384 UTF-16 code units (a character outside the Basic Multilingual Plane, such as an
-                  emoji, counts twice); a longer entry refuses the whole batch with 400. The server's own event
-                  messages are cut to the same length without splitting a character.
+            $ref: '#/components/schemas/GameLogEntryInput'
+    GameLogEntryInput:
+      type: object
+      required: [key, category, occurredAt, message, data]
+      properties:
+        key:
+          type: string
+          pattern: '^[A-Za-z0-9:._-]{1,80}$'
+          description: Names the entry within its session; case-sensitive
+        category:
+          type: string
+          enum: [field, location, distance, speed, timetable, live, speedhunt, joker, game]
+        occurredAt:
+          $ref: '#/components/schemas/Time'
+        message:
+          type: string
+          maxLength: 16384
+          description: >-
+            At most 16384 UTF-16 code units (a character outside the Basic Multilingual Plane, such as an
+            emoji, counts twice); a longer entry refuses the whole batch with 400. The server's own event
+            messages are cut to the same length without splitting a character.
+        data:
+          type: object
+          description: At most 4096 bytes of UTF-8 JSON; further fields are the Tool's own
+          required: [type, severity]
+          properties:
+            type:
+              type: string
+              minLength: 1
+              maxLength: 64
+            severity:
+              type: string
+              enum: [error, warning, info, success]
+          additionalProperties: true
     GameRequest:
       type: object
       description: >-
@@ -8398,15 +8485,9 @@ components:
                 type: [string, 'null']
         logs:
           type: [array, 'null']
+          maxItems: 500
           items:
-            type: object
-            properties:
-              category:
-                type: string
-              occurredAt:
-                $ref: '#/components/schemas/Time'
-              message:
-                type: string
+            $ref: '#/components/schemas/GameLogEntryInput'
         requests:
           type: [array, 'null']
           items:

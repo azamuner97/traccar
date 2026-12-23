@@ -96,8 +96,8 @@ public class GameResetService {
             GameNotificationService.State result = GameNotificationService.replace(transaction, publisher, sessionId,
                     notifications, resetId);
 
-            String changedBy = GameJokerRepository.clip(GameExecutionService.operatorLabel(transaction,
-                    GameControllerService.row(transaction, false), userId), 128);
+            String changedBy = GameEventData.name(GameExecutionService.operatorLabel(transaction,
+                    GameControllerService.row(transaction, false), userId));
             ObjectNode data = JsonNodeFactory.instance.objectNode();
             data.put("type", "gameReset");
             data.put("changedBy", changedBy);

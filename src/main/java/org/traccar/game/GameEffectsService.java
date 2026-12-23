@@ -261,21 +261,28 @@ public class GameEffectsService {
         }
         List<GameJokerService.UseOutcome> uses = new ArrayList<>();
         for (GameJokerService.Use use : list(delivery.jokers())) {
-            GameJokerService.UseOutcome used = GameJokerService.use(transaction, sessionId, use, "Tool");
+            GameJokerService.UseOutcome used = GameJokerService.use(transaction, sessionId, use, applied);
             uses.add(used);
             applied.jokerMembers().add(used.memberId());
         }
 
         GamePositions.Collector collector = new GamePositions.Collector();
         List<GamePingEngine.Outcome> pings = new ArrayList<>();
+        Set<Long> relayed = new LinkedHashSet<>();
         for (GamePingEngine.Intent intent : intents) {
             GamePingEngine.Outcome ping = engine.apply(transaction, sessionId, intent, GamePingEngine.Context.NONE,
                     null, applied, collector);
             if (GamePingEngine.RELAY.equals(intent.path()) && ping.deliveredAny()) {
-                recordRelay(transaction, sessionId, ping);
+                relayed.add(recordRelay(transaction, publisher, sessionId, ping));
                 applied.relayDelivered(ping.recipientMemberId());
             }
             pings.add(ping);
+        }
+        for (GameJokerRepository.Reservation used : applied.positionJokers()) {
+            // A one-off relay reports the joker it used (relay "sent"); any other use has only this event.
+            if (!relayed.contains(used.id())) {
+                GameJokerEvents.used(transaction, publisher, used, applied.actor(), null);
+            }
         }
 
         String generation = null;
@@ -325,7 +332,7 @@ public class GameEffectsService {
         }
 
         if (delivery.logs() != null && !delivery.logs().isEmpty()) {
-            GameLogService.append(transaction, sessionId, delivery.logs());
+            GameLogService.append(transaction, publisher, sessionId, delivery.logs());
         }
 
         long revision = transaction.bumpSession();
@@ -346,10 +353,10 @@ public class GameEffectsService {
     /**
      * A relay intent of a delivery is a one-off hunter relay: one that delivered leaves a {@code tc_game_relays} row
      * with the request it fulfilled or the joker reservation it used, so the recipient's last relay delivery is on
-     * the server whether a live relay or a one-off sent it.
+     * the server whether a live relay or a one-off sent it. Returns the reservation, or null without one.
      */
-    private static void recordRelay(GameTransaction transaction, long sessionId, GamePingEngine.Outcome ping)
-            throws SQLException {
+    private static Long recordRelay(GameTransaction transaction, GamePublisher publisher, long sessionId,
+                                    GamePingEngine.Outcome ping) throws SQLException {
         Long request = list(ping.requests()).stream().map(RequestOutcome::id).findFirst().orElse(null);
         Long reservation = list(ping.jokers()).stream().map(GameJokerService.UseOutcome::reservationId).findFirst()
                 .orElse(null);
@@ -359,6 +366,10 @@ public class GameEffectsService {
         }
         GameStateRepository.insertRelay(transaction, sessionId, ping.recipientMemberId(), ping.hunters().size(),
                 request, reservation);
+        GameChangeEvents.relaySent(transaction, publisher, sessionId, ping.recipientMemberId(), ping.hunters().size(),
+                request, reservation == null ? null
+                        : GameJokerRepository.reservation(transaction, sessionId, reservation).orElse(null));
+        return reservation;
     }
 
 }

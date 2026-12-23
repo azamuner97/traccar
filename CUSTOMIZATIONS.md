@@ -7,7 +7,7 @@ web app pinned by the `traccar-web` submodule.
 
 - **Server-owned sessions.** Game data model 2 stores sessions, stable member
   identities, tracker and account bindings, managed resources, and game state in
-  Traccar. The matching Tool requires game-session API version 18.
+  Traccar. The matching Tool requires game-session API version 19.
 - **Game control.** One Tool instance holds the server-wide controller lease, and
   one session can be running at a time. The server runs timetables, live uploads,
   hunter relays, and break timers even if the Tool disconnects. The Tool sends
@@ -33,6 +33,12 @@ web app pinned by the `traccar-web` submodule.
   session again: catches, speedhunts, breaks, requests, used jokers, and the
   notification history are deleted, while granted jokers, the timetable, and the
   log stay.
+- **Session log.** One log per session holds the controlling Tool's entries and
+  the server's own events: game state, timetable pings and edits, live tracking,
+  relays, breaks, requests, jokers, speedhunts, catches, control changes,
+  settings and member changes, and pushes that failed. Each server event is
+  written with the change it reports, so the log has it whatever caused it.
+  Only administrators read it; it holds no passwords and no account addresses.
 - **Alerts and proximity.** The server archives game alerts by audience and
   queues native pushes. Proximity can temporarily grant players and supporters
   read access to nearby peers' trackers and show anonymous location circles to

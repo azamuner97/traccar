@@ -172,6 +172,9 @@ public class GameMemberService {
         return transactions.write(transaction -> {
             transaction.lockSession(sessionId);
             GameMember member = plan(transaction, sessionId, validRole, number, validName);
+            if (GameChangeEvents.started(transaction, sessionId)) {
+                GameChangeEvents.memberAdded(transaction, publisher, member);
+            }
             transaction.bumpSession();
             publishStatus(transaction, sessionId);
             return member;
@@ -187,6 +190,9 @@ public class GameMemberService {
                 return member;
             }
             GameMemberRepository.setDisplayName(transaction, sessionId, memberId, validName);
+            if (GameChangeEvents.started(transaction, sessionId)) {
+                GameChangeEvents.memberRenamed(transaction, publisher, member);
+            }
             transaction.bumpSession();
             publishStatus(transaction, sessionId);
             return member(transaction, sessionId, memberId);
@@ -272,6 +278,9 @@ public class GameMemberService {
             return member;
         }
         GameMemberRepository.setUser(transaction, member.gameSessionId(), member.id(), userId);
+        if (GameChangeEvents.started(transaction, member.gameSessionId())) {
+            GameChangeEvents.memberAccount(transaction, publisher, member, userId != null);
+        }
         return bindingChanged(transaction, member);
     }
 
@@ -283,6 +292,9 @@ public class GameMemberService {
             return member;
         }
         GameMemberRepository.setTracker(transaction, member.gameSessionId(), member.id(), trackerId);
+        if (GameChangeEvents.started(transaction, member.gameSessionId())) {
+            GameChangeEvents.memberTracker(transaction, publisher, member, trackerId);
+        }
         return bindingChanged(transaction, member);
     }
 
@@ -321,6 +333,9 @@ public class GameMemberService {
             throw GameErrors.conflict("The spectator cannot be retired, because number 1 is never reused;"
                     + " unbind its account instead");
         }
+        if (GameChangeEvents.started(transaction, member.gameSessionId())) {
+            GameChangeEvents.memberRetired(transaction, publisher, member);
+        }
         endActivity(transaction, member);
         if (GameMember.hasState(member.role())) {
             GameTimetableService.memberRetired(transaction, publisher, member.gameSessionId(), member.id());
@@ -343,9 +358,11 @@ public class GameMemberService {
         var run = GameStateRepository.activeRun(transaction, sessionId, member.id());
         if (run.isPresent()) {
             GameStateRepository.endRun(transaction, sessionId, run.get().id(), GameState.TERMINATED, RETIRED);
+            GameChangeEvents.speedhuntEnded(transaction, publisher, sessionId, run.get(), GameState.TERMINATED,
+                    RETIRED);
             for (var plan : GameJokerRepository.plans(transaction, sessionId, "p.boundrunid = ? AND "
                     + GameJokerRepository.ARMED, run.get().id())) {
-                GameJokerRepository.release(transaction,
+                GameJokerRepository.release(transaction, publisher,
                         GameJokerRepository.reservation(transaction, sessionId, plan.reservationId()).orElseThrow(),
                         "Server", "The speedhunt ended when its target was retired");
                 owners.add(plan.memberId());
@@ -372,7 +389,8 @@ public class GameMemberService {
                 continue;
             }
             String status = GameRequest.EXECUTING.equals(request.status()) ? GameRequest.FAILED : GameRequest.EXPIRED;
-            var settled = GameRequestRepository.finish(transaction, request, status, RETIRED, null, false);
+            var settled = GameRequestRepository.finish(transaction, publisher, request, status, RETIRED, null,
+                    false);
             owners.addAll(settled.members());
             pool |= settled.pool();
             requests = true;

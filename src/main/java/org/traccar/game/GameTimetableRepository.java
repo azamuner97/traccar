@@ -322,7 +322,7 @@ public final class GameTimetableRepository {
     /** The ID of the session's latest execution event (any category), or 0. */
     public static long lastEventId(GameTransaction transaction, long sessionId) throws SQLException {
         return transaction.first("SELECT MAX(id) FROM tc_game_session_logs WHERE gamesessionid = ?"
-                + " AND data IS NOT NULL", rows -> rows.getLong(1), sessionId).orElse(0L);
+                + " AND source = ?", rows -> rows.getLong(1), sessionId, GameLogService.SERVER).orElse(0L);
     }
 
 }

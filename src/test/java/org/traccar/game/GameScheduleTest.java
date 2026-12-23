@@ -30,7 +30,7 @@ public abstract class GameScheduleTest extends GameTestBase {
     @Override
     protected void createServices() {
         documents = new GameDocumentService(transactions, mapper, cipher());
-        logs = new GameLogService(transactions);
+        logs = new GameLogService(transactions, publisher);
         timetables = new GameTimetableService(transactions, mapper, publisher);
         notifications = new GameNotificationService(transactions, publisher);
         proximity = new GameProximityService(transactions, publisher);
@@ -106,9 +106,9 @@ public abstract class GameScheduleTest extends GameTestBase {
     void logsAreAppendOnlyPaginatedAndFilteredByCategory() throws Exception {
         long session = session();
         logs.append(session, List.of(
-                new GameLogService.LogInput("operation", "2026-05-01T10:00:00Z", "first"),
-                new GameLogService.LogInput("speedhunt", "2026-05-01T10:00:01.250Z", "second"),
-                new GameLogService.LogInput("operation", "2026-05-01T10:00:02Z", "third")));
+                entry("game", "2026-05-01T10:00:00Z", "first"),
+                entry("speedhunt", "2026-05-01T10:00:01.250Z", "second"),
+                entry("game", "2026-05-01T10:00:02Z", "third")));
         var page = logs.list(session, null, 2, null, false);
         assertEquals(List.of("first", "second"), page.items().stream().map(GameLogService.LogEntry::message)
                 .toList());
@@ -121,9 +121,9 @@ public abstract class GameScheduleTest extends GameTestBase {
                 .map(GameLogService.LogEntry::message).toList());
         assertTrue(logs.list(session(), null, 10, null, false).items().isEmpty());
         assertStatus(400, () -> logs.append(session, List.of(
-                new GameLogService.LogInput("bad category", "2026-05-01T10:00:00Z", "x"))));
+                entry("operation", "2026-05-01T10:00:00Z", "x"))));
         assertStatus(400, () -> logs.append(session, List.of(
-                new GameLogService.LogInput("operation", "yesterday", "x"))));
+                entry("game", "yesterday", "x"))));
         assertStatus(400, () -> logs.append(session, List.of()));
         assertStatus(400, () -> logs.list(session, "abc", 10, null, false));
         assertStatus(404, () -> logs.list(-1, null, 10, null, false));
