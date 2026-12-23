@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP audit of game data model 2 (game-session API version 18) with isolated fixtures.
+"""Local MySQL/HTTP audit of game data model 2 (game-session API version 19) with isolated fixtures.
 
 Creates a temporary administrator and temporary members' accounts, exercises the game-session, controller, member,
 request, joker, timetable and status endpoints directly and, with ``--tool-source``, through Traccar Tool's model-2
@@ -28,6 +28,12 @@ NO_SPEEDHUNT_JOKER = "No speedhunt joker is left; ask the operator for more"
 
 def _iso(moment):
     return moment.isoformat().replace("+00:00", "Z")
+
+
+def log_entry(key, title):
+    """An entry of the session log as the Tool sends it."""
+    return {"key": key, "category": "field", "occurredAt": api.iso(), "message": title,
+            "data": {"type": "field.exit", "severity": "warning", "title": title}}
 
 
 def refusal(path, body, credentials=(api.EMAIL, api.PASSWORD), expected=409):
@@ -281,7 +287,7 @@ def audit_http(fixtures, user_credentials):
     """Admin-only access, revisions, encryption at rest, timetable identity by member, logs, cascading deletion."""
     api.request("GET", "/game-sessions", credentials=user_credentials, expected=403)
     api.request("GET", "/game-sessions/capabilities", credentials=user_credentials, expected=403)
-    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 18}
+    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 19}
     session_id = api.create_game_session("http", {"pings_per_speedhunt": 4})
     api.request("POST", "/game-sessions", {"name": api.PREFIX + "-http", "schemaVersion": 5, "config": {}},
                 expected=409)
@@ -341,12 +347,16 @@ def audit_http(fixtures, user_credentials):
     api.request("PUT", f"{timetable}/progress", {"entries": []}, expected=404)
 
     logs = f"/game-sessions/{session_id}/logs"
-    api.request("POST", logs, {"entries": [{"category": "operation", "occurredAt": api.iso(),
-                                       "message": "[10:00:00] audit"}]},
-                expected=204)
-    assert [item["message"] for item in api.request("GET", logs + "?category=operation")["items"]] \
-        == ["[10:00:00] audit"]
-    # The toggle above wrote a timetable execution event; events list only rows with data.
+    entry = log_entry("audit-1", "Left the playing field")
+    for _attempt in range(2):  # An entry sent again is stored once.
+        api.request("POST", logs, {"entries": [entry]}, expected=204)
+    for broken in ({**entry, "key": None}, {**entry, "key": "a b"}, {**entry, "category": "audit"},
+                   {**entry, "data": {"type": "field.exit"}}, {**entry, "data": {**entry["data"], "x": "y" * 5000}}):
+        api.request("POST", logs, {"entries": [log_entry("audit-2", "Lost"), broken]}, expected=400)
+    stored = api.request("GET", logs + "?category=field")["items"]
+    assert [(item["source"], item["key"], item["message"], item["data"]) for item in stored] \
+        == [("tool", "audit-1", entry["message"], entry["data"])], stored
+    # The toggle above wrote a timetable execution event; events list only the server's own rows.
     events = api.request("GET", logs + "?events=true")["items"]
     assert [(item["category"], item["data"]["type"], item["data"]["state"]) for item in events] \
         == [("timetable", "execution", "on")], events
@@ -496,7 +506,10 @@ def audit_controller(fixtures, user_id, user_credentials):
         acquired["drift"]
     assert any(item["event"] == "gameStopped" for item in acquired["drift"]), acquired["drift"]
     events = api.request("GET", f"/game-sessions/{session_id}/logs?events=true")["items"]
-    assert [item["data"]["type"] for item in events] == ["gameStarted", "gameStopped"], events
+    assert [item["data"]["type"] for item in events if item["category"] == "game"] \
+        == ["gameStarted", "gameStopped"], events
+    control = [item["data"]["type"] for item in events if item["category"] == "control"]
+    assert "takenOver" in control and "released" in control, events
 
     # Expiry from the stored deadline: stop renewing, wait, and the epoch is refused.
     stop, api.CONTROLLER["stop"] = api.CONTROLLER["stop"], None
@@ -1414,7 +1427,7 @@ def audit_control_changes(game):
     api.request("POST", "/game-controller/release", {}, epoch=epoch + 1)
     api.acquire_controller()
     api.request("POST", f"/game-sessions/{game.id}/effects", {"deliveryId": delivery, "logs": [
-        {"category": "audit", "occurredAt": api.iso(), "message": "lookup"}]})
+        log_entry("audit-lookup", "Lookup")]})
     assert api.request("GET", f"/game-sessions/{game.id}/effects/{delivery}")["replayed"]
     # A test event reaches the log as an execution event.
     event = api.request("POST", f"/game-sessions/{game.id}/events/test", {"message": "Audit drill"}, epoch=False)
@@ -1857,6 +1870,7 @@ def run_break_through_tool(tool_source, game, seconds):
 def audit_tool(tool_source):
     """Create, save, reload, plan members and delete a session through the Tool's repository."""
     sys.path.insert(0, tool_source)
+    from traccar_game_manager.domain.game.session_log import new_entry
     from traccar_game_manager.domain.session.document import validate_session_document
     from traccar_game_manager.domain.session.factory import default_session_template
     from traccar_game_manager.infrastructure.persistence.server_jobs import ServerJobQueue
@@ -1890,7 +1904,8 @@ def audit_tool(tool_source):
         assert sorted((item["role"], item["number"], item["displayName"]) for item in members) == [
             ("hunter", 1, "H"), ("player", 1, "Anna"), ("player", 2, "Ben")], members
         logs = ServerSessionLogStore(client, jobs, repository.session_id)
-        logs.append(name, "operation", "[10:00:00] audit")
+        entry = new_entry("field.exit", "Left the playing field", at=datetime.now(timezone.utc), key="audit-1")
+        logs.store(name, entry)
         assert jobs.flush(30), "Background writes did not finish"
         assert jobs.drain_events() == []
         reloaded = ServerSessionRepository(
@@ -1903,7 +1918,8 @@ def audit_tool(tool_source):
         stored = api.request("GET", f"/game-sessions/{session_id}")
         assert api.PASSWORD not in json.dumps(stored), "The Traccar admin password must not be stored centrally"
         logs.prefetch(name)
-        assert logs.lines(name) == ("[10:00:00] audit\n",)
+        assert [(row["source"], row["key"], row["message"], row["data"]["type"]) for row in logs.rows(name)
+                if row["source"] == "tool"] == [("tool", "audit-1", entry.title, "field.exit")], logs.rows(name)
         assert repository.delete(name)
         api.GAME_SESSION_IDS.remove(session_id)
         jobs.close(5)
@@ -1942,7 +1958,7 @@ def main(tool_source=None):
         if tool_source:
             audit_one_off_pings(tool_source, game)
             audit_tool(tool_source)
-        print("MySQL/HTTP game-session audit passed: admin-only access, API version 18 (operator break stops and length changes), the device list (stored "
+        print("MySQL/HTTP game-session audit passed: admin-only access, API version 19 (operator break stops and length changes), the device list (stored "
               "trimmed, retry, 409, 422 with every failing row, fenced while running, deleted with its session), "
               "one-off pings as "
               "intents through the Tool (manual, speedhunt static and operator fake, relay with its joker and "
