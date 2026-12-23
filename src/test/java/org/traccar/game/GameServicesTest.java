@@ -427,6 +427,65 @@ public abstract class GameServicesTest {
         assertNotNull(sessions.get(kept));
     }
 
+    /** What a game reset leaves alone: configuration, members, resources, the timetable, the log and deliveries. */
+    private static final Set<String> RESET_KEEPS = Set.of("tc_game_push_outbox", "tc_game_deliveries",
+            "tc_game_member_state", "tc_game_joker_pools", "tc_game_jokers", "tc_game_timetable_entries",
+            "tc_game_timetable_slots", "tc_game_timetable_participants", "tc_game_timetable_changes",
+            "tc_game_timetables", "tc_game_notification_state", "tc_game_proximity_state", "tc_game_mirrors",
+            "tc_game_session_groups", "tc_game_session_geofences", "tc_game_geofence_plans", "tc_game_device_lists",
+            "tc_game_session_members", "tc_game_session_credentials", "tc_game_session_logs", "tc_game_session_state",
+            "tc_game_session_settings");
+
+    @Test
+    void aResetEmptiesTheGameRecordsOfAFullyPopulatedSession() throws Exception {
+        long reset = session();
+        long other = session();
+        populate(reset);
+        populate(other);
+        execute("INSERT INTO tc_game_joker_ledger (gamesessionid, memberid, type, kind, quantity, occurredat)"
+                + " VALUES (?, NULL, 'speedhunt', 'grant', 3, ?)", reset, T0);
+        java.util.Map<String, Long> before = new java.util.HashMap<>();
+        for (String table : RESET_KEEPS) {
+            before.put(table, rows(table, reset));
+        }
+        GameResetService resets = new GameResetService(transactions,
+                new GameProximityService(transactions, GamePublisher.NONE), GamePublisher.NONE);
+        String generation = UUID.randomUUID().toString();
+
+        assertEquals(generation, resets.reset(reset, generation, user()).generation());
+
+        for (String table : GameSessionRepository.DELETE_ORDER) {
+            if (table.equals("tc_game_joker_ledger")) {
+                assertEquals(1, rows(table, reset));
+            } else if (table.equals("tc_game_session_logs")) {
+                assertEquals(before.get(table) + 1, rows(table, reset));
+            } else {
+                assertEquals(before.getOrDefault(table, 0L), rows(table, reset), table);
+            }
+            assertTrue(rows(table, other) > 0, table);
+        }
+        assertEquals(1, number("SELECT COUNT(*) FROM tc_game_joker_ledger WHERE gamesessionid = ? AND kind = 'grant'",
+                reset));
+        // Granted jokers stay and are unused again; the other session keeps its uses.
+        for (String table : List.of("tc_game_jokers", "tc_game_joker_pools")) {
+            String sum = "SELECT SUM(%s) FROM " + table + " WHERE gamesessionid = ?";
+            assertEquals(0, number(sum.formatted("used"), reset), table);
+            assertEquals(number(sum.formatted("granted"), other), number(sum.formatted("granted"), reset), table);
+            assertTrue(number(sum.formatted("used"), other) > 0, table);
+        }
+    }
+
+    /** A new session-scoped table must be sorted into what a reset deletes or keeps. */
+    @Test
+    void aResetDecidesAboutEverySessionScopedTable() {
+        Set<String> decided = new TreeSet<>(GameResetService.RESET_ORDER);
+        decided.addAll(RESET_KEEPS);
+        // Emptied by the services that own them.
+        decided.addAll(Set.of("tc_game_notifications", "tc_game_proximity_circle_members", "tc_game_proximity_circles",
+                "tc_game_proximity_grants", "tc_game_monitoring_members"));
+        assertEquals(new TreeSet<>(GameSessionRepository.DELETE_ORDER), decided);
+    }
+
     @Test
     void theDeleteOrderCoversEverySessionScopedTable() throws Exception {
         Set<String> scoped = new TreeSet<>();

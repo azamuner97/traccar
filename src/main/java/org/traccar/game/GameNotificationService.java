@@ -182,14 +182,20 @@ public class GameNotificationService {
             if (!expected.equals(state.generation())) {
                 throw GameErrors.conflict("Notification generation changed");
             }
-            transaction.update("DELETE FROM tc_game_notifications WHERE gamesessionid = ?", sessionId);
-            transaction.update("UPDATE tc_game_notification_state SET generation = ?, resetat = ?, revision = ?"
-                    + " WHERE gamesessionid = ?", replacement, transaction.now(), state.revision() + 1, sessionId);
-            transaction.bumpSession();
-            transaction.afterCommit(() -> publisher.invalidate(
-                    new GamePublisher.Invalidation(sessionId, GamePublisher.NOTIFICATIONS, null)));
-            return new State(sessionId, replacement, transaction.now(), state.revision() + 1);
+            return replace(transaction, publisher, sessionId, state, replacement);
         });
+    }
+
+    /** Deletes the history and starts the generation {@code replacement}, inside a transaction. */
+    static State replace(GameTransaction transaction, GamePublisher publisher, long sessionId, State state,
+                         String replacement) throws SQLException {
+        transaction.update("DELETE FROM tc_game_notifications WHERE gamesessionid = ?", sessionId);
+        transaction.update("UPDATE tc_game_notification_state SET generation = ?, resetat = ?, revision = ?"
+                + " WHERE gamesessionid = ?", replacement, transaction.now(), state.revision() + 1, sessionId);
+        transaction.bumpSession();
+        transaction.afterCommit(() -> publisher.invalidate(
+                new GamePublisher.Invalidation(sessionId, GamePublisher.NOTIFICATIONS, null)));
+        return new State(sessionId, replacement, transaction.now(), state.revision() + 1);
     }
 
     // Archive -----------------------------------------------------------------------------------------------

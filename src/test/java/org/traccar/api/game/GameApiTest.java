@@ -28,6 +28,7 @@ import org.traccar.game.GamePlanInvalidation;
 import org.traccar.game.GameProximityService;
 import org.traccar.game.GameRequest;
 import org.traccar.game.GameRequestService;
+import org.traccar.game.GameResetService;
 import org.traccar.game.GameSessionService;
 import org.traccar.game.GameSnapshotService;
 import org.traccar.game.GameState;
@@ -108,6 +109,7 @@ public abstract class GameApiTest extends GameTestBase {
                 new GameDeviceListService(transactions, mapper),
                 effectsService(),
                 new GameNotificationService(transactions, publisher), new GameProximityService(transactions, publisher),
+                new GameResetService(transactions, new GameProximityService(transactions, publisher), publisher),
                 new GameExecutionService(transactions, new GameControllerService(transactions, 30, 5, null,
                         publisher), publisher)));
         sessionsApi = wire(new GameSessionResource() {
@@ -266,8 +268,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(16), sessionsApi.capabilities());
-        assertEquals(16, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(17), sessionsApi.capabilities());
+        assertEquals(17, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -451,6 +453,7 @@ public abstract class GameApiTest extends GameTestBase {
                 () -> sessionsApi.get(session), () -> sessionsApi.snapshot(session),
                 () -> sessionsApi.members(session), () -> sessionsApi.jokerOverview(session),
                 () -> sessionsApi.listRequests(session, null, 0), () -> sessionsApi.timetable(session),
+                () -> sessionsApi.reset(session, new GameSessionResource.GameReset(UUID.randomUUID().toString())),
                 () -> sessionsApi.credentials(session), () -> sessionsApi.logs(session, null, 0, null, false),
                 () -> grant(session, game.anna(), GameJokerRepository.FAKE_PING, 1),
                 () -> deliver(session, List.of(), ping(game.anna(), 1)),

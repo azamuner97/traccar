@@ -29,7 +29,7 @@ public class GameSessionService {
     public static final int MAX_SETTINGS_LENGTH = 8 * 1024 * 1024;
 
     /** The game-session API version; a Tool that expects another version stops at connection to this server. */
-    public static final int API_VERSION = 16;
+    public static final int API_VERSION = 17;
     /** The operators' WebSocket invalidation of the session list. */
     public static final String SESSIONS_INVALIDATION = "game-sessions";
 

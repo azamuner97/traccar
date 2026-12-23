@@ -356,91 +356,100 @@ public class GameProximityService {
                             List<MemberInput> members) throws Exception {
         validate(grants, circles, members);
         String hash = contentHash(grants, circles, members);
-        return transactions.write(transaction -> {
-            transaction.lockSession(sessionId);
-            var state = GameProximityRepository.state(transaction, sessionId);
-            long current = state.map(GameProximityRepository.State::revision).orElse(0L);
-            boolean sameContent = state.isPresent() && hash.equals(state.get().contentHash());
-            Instant now = transaction.now();
-            if (expectedRevision != current) {
-                if (expectedRevision + 1 == current && sameContent) {
-                    return read(transaction, sessionId, now);
-                }
-                throw GameErrors.revisionConflict("Proximity", current);
-            }
-            if (sameContent) {
+        return transactions.write(transaction -> replace(transaction, sessionId, expectedRevision, hash, grants,
+                circles, members));
+    }
+
+    private Snapshot replace(GameTransaction transaction, long sessionId, long expectedRevision, String hash,
+                             List<GrantInput> grants, List<CircleInput> circles, List<MemberInput> members)
+            throws Exception {
+        transaction.lockSession(sessionId);
+        var state = GameProximityRepository.state(transaction, sessionId);
+        long current = state.map(GameProximityRepository.State::revision).orElse(0L);
+        boolean sameContent = state.isPresent() && hash.equals(state.get().contentHash());
+        Instant now = transaction.now();
+        if (expectedRevision != current) {
+            if (expectedRevision + 1 == current && sameContent) {
                 return read(transaction, sessionId, now);
             }
-            Map<Long, GameMember> participants = participants(transaction, sessionId);
-            List<GameProximityRepository.Grant> resolved = new ArrayList<>();
-            for (GrantInput grant : grants) {
-                GameMember recipient = participants.get(grant.recipientMemberId());
-                GameMember target = participants.get(grant.targetMemberId());
-                if (recipient == null || target == null) {
-                    throw GameErrors.invalid("Proximity grants are between active players and supporters");
-                }
-                if (recipient.userId() == null || target.trackerId() == null) {
-                    throw GameErrors.conflict("A proximity grant names a member without account or tracker");
-                }
-                EpisodeState episode = episodeState(grant);
-                resolved.add(new GameProximityRepository.Grant(grant.episodeId(), recipient.id(), target.id(),
-                        recipient.userId(), target.trackerId(), episode.expiresAt(), episode.phase(),
-                        episode.deadline(), episode.remainingSeconds()));
-            }
-            for (CircleInput circle : circles) {
-                if (!participants.keySet().containsAll(circle.memberIds())) {
-                    throw GameErrors.invalid("Proximity circles contain active players and supporters");
-                }
-            }
-            for (MemberInput member : members) {
-                if (!participants.containsKey(member.memberId())) {
-                    throw GameErrors.invalid("Monitoring rows name active players and supporters");
-                }
-            }
-            var projectedBefore = GameStatusService.ProximityRows.read(transaction, sessionId, now);
-            List<Circle> circlesBefore = circles(transaction, sessionId, now, participants);
-            var grantsBefore = GameProximityRepository.grants(transaction, sessionId, null);
-            Set<Long> users = new LinkedHashSet<>(GameProximityRepository.recipients(transaction, sessionId));
-            GameProximityRepository.clear(transaction, sessionId);
-            for (var grant : resolved) {
-                GameProximityRepository.insertGrant(transaction, sessionId, grant);
-                users.add(grant.userId());
-            }
-            for (CircleInput circle : circles) {
-                GameProximityRepository.insertCircle(transaction, sessionId, new GameProximityRepository.Circle(
-                        circle.id(), circle.latitude(), circle.longitude(), circle.diameterMeters(),
-                        GameTime.parse(circle.expiresAt(), "proximity expiry")), circle.memberIds());
-            }
-            for (MemberInput member : members) {
-                GameProximityRepository.insertMember(transaction, sessionId, new GameProximityRepository.Member(
-                        member.memberId(), utc(member.outsideSince(), "outsideSince"), utc(member.liveAt(), "liveAt"),
-                        member.location(), utc(member.lastFixAt(), "lastFixAt"),
-                        utc(member.expiresAt(), "monitoring expiry"), member.huntersInside(),
-                        utc(member.huntersInsideSince(), "huntersInsideSince")));
-            }
-            GameProximityRepository.putState(transaction, sessionId, current + 1, hash);
-            transaction.bumpSession();
-            if (!grantsBefore.equals(GameProximityRepository.grants(transaction, sessionId, null))) {
-                transaction.afterCommit(() -> publisher.proximityAccess(sessionId, users));
-            }
-            if (!circlesBefore.equals(circles(transaction, sessionId, now, participants))) {
-                transaction.afterCommit(() -> publisher.invalidate(
-                        new GamePublisher.Invalidation(sessionId, GamePublisher.PROXIMITY, null)));
-            }
-            statusChanged(transaction, sessionId, GameStatusService.ProximityRows.changed(projectedBefore,
-                    GameStatusService.ProximityRows.read(transaction, sessionId, now)));
+            throw GameErrors.revisionConflict("Proximity", current);
+        }
+        if (sameContent) {
             return read(transaction, sessionId, now);
-        });
+        }
+        Map<Long, GameMember> participants = participants(transaction, sessionId);
+        List<GameProximityRepository.Grant> resolved = new ArrayList<>();
+        for (GrantInput grant : grants) {
+            GameMember recipient = participants.get(grant.recipientMemberId());
+            GameMember target = participants.get(grant.targetMemberId());
+            if (recipient == null || target == null) {
+                throw GameErrors.invalid("Proximity grants are between active players and supporters");
+            }
+            if (recipient.userId() == null || target.trackerId() == null) {
+                throw GameErrors.conflict("A proximity grant names a member without account or tracker");
+            }
+            EpisodeState episode = episodeState(grant);
+            resolved.add(new GameProximityRepository.Grant(grant.episodeId(), recipient.id(), target.id(),
+                    recipient.userId(), target.trackerId(), episode.expiresAt(), episode.phase(),
+                    episode.deadline(), episode.remainingSeconds()));
+        }
+        for (CircleInput circle : circles) {
+            if (!participants.keySet().containsAll(circle.memberIds())) {
+                throw GameErrors.invalid("Proximity circles contain active players and supporters");
+            }
+        }
+        for (MemberInput member : members) {
+            if (!participants.containsKey(member.memberId())) {
+                throw GameErrors.invalid("Monitoring rows name active players and supporters");
+            }
+        }
+        var projectedBefore = GameStatusService.ProximityRows.read(transaction, sessionId, now);
+        List<Circle> circlesBefore = circles(transaction, sessionId, now, participants);
+        var grantsBefore = GameProximityRepository.grants(transaction, sessionId, null);
+        Set<Long> users = new LinkedHashSet<>(GameProximityRepository.recipients(transaction, sessionId));
+        GameProximityRepository.clear(transaction, sessionId);
+        for (var grant : resolved) {
+            GameProximityRepository.insertGrant(transaction, sessionId, grant);
+            users.add(grant.userId());
+        }
+        for (CircleInput circle : circles) {
+            GameProximityRepository.insertCircle(transaction, sessionId, new GameProximityRepository.Circle(
+                    circle.id(), circle.latitude(), circle.longitude(), circle.diameterMeters(),
+                    GameTime.parse(circle.expiresAt(), "proximity expiry")), circle.memberIds());
+        }
+        for (MemberInput member : members) {
+            GameProximityRepository.insertMember(transaction, sessionId, new GameProximityRepository.Member(
+                    member.memberId(), utc(member.outsideSince(), "outsideSince"), utc(member.liveAt(), "liveAt"),
+                    member.location(), utc(member.lastFixAt(), "lastFixAt"),
+                    utc(member.expiresAt(), "monitoring expiry"), member.huntersInside(),
+                    utc(member.huntersInsideSince(), "huntersInsideSince")));
+        }
+        GameProximityRepository.putState(transaction, sessionId, current + 1, hash);
+        transaction.bumpSession();
+        if (!grantsBefore.equals(GameProximityRepository.grants(transaction, sessionId, null))) {
+            transaction.afterCommit(() -> publisher.proximityAccess(sessionId, users));
+        }
+        if (!circlesBefore.equals(circles(transaction, sessionId, now, participants))) {
+            transaction.afterCommit(() -> publisher.invalidate(
+                    new GamePublisher.Invalidation(sessionId, GamePublisher.PROXIMITY, null)));
+        }
+        statusChanged(transaction, sessionId, GameStatusService.ProximityRows.changed(projectedBefore,
+                GameStatusService.ProximityRows.read(transaction, sessionId, now)));
+        return read(transaction, sessionId, now);
     }
 
     /** Clears the proximity content of a session with the next revision (a reset; no generation). */
     public Snapshot reset(long sessionId) throws Exception {
-        long revision = transactions.read(transaction -> {
-            GameDocumentService.sessionExists(transaction, sessionId);
-            return GameProximityRepository.state(transaction, sessionId)
-                    .map(GameProximityRepository.State::revision).orElse(0L);
-        });
-        return replace(sessionId, revision, List.of(), List.of(), List.of());
+        return transactions.write(transaction -> clear(transaction, sessionId));
+    }
+
+    /** {@link #reset} inside a transaction. */
+    Snapshot clear(GameTransaction transaction, long sessionId) throws Exception {
+        transaction.lockSession(sessionId);
+        long revision = GameProximityRepository.state(transaction, sessionId)
+                .map(GameProximityRepository.State::revision).orElse(0L);
+        return replace(transaction, sessionId, revision, contentHash(List.of(), List.of(), List.of()), List.of(),
+                List.of(), List.of());
     }
 
     /**

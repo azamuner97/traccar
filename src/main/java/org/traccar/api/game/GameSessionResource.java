@@ -30,6 +30,7 @@ import org.traccar.game.GameExecutionService;
 import org.traccar.game.GameJokerService;
 import org.traccar.game.GameLogService;
 import org.traccar.game.GameRequestService;
+import org.traccar.game.GameResetService;
 import org.traccar.game.GameResource;
 import org.traccar.game.GameResourceService;
 import org.traccar.game.GameSessionService;
@@ -45,7 +46,7 @@ import java.util.Map;
  * bindings, resource rows, documents (credentials, geofence plans, the device list) and checkpoints, the timetable,
  * logs, requests, jokers, effects deliveries and the operator snapshot.
  *
- * <p>{@code GameControllerFilter} fences writes by path: effects, {@code members/*},
+ * <p>{@code GameControllerFilter} fences writes by path: effects, the game reset, {@code members/*},
  * {@code resources/*}, {@code checkpoints/*}, {@code requests/*} and {@code jokers/*} always, and every write of the
  * running session. The game state ({@code state}) is fenced too, except a stop without an epoch while no lease is
  * active; a test event ({@code events/test}) is never fenced.
@@ -111,6 +112,10 @@ public class GameSessionResource extends GameApiResource {
     public record StateChange(String state) {
     }
 
+    /** A game reset; {@code resetId} (a UUID) becomes the new notification generation. */
+    public record GameReset(String resetId) {
+    }
+
     public record TestEvent(String message) {
     }
 
@@ -167,6 +172,9 @@ public class GameSessionResource extends GameApiResource {
 
     @Inject
     private GameExecutionService execution;
+
+    @Inject
+    private GameResetService resets;
 
     private static long expected(Long value) {
         if (value == null || value < 0) {
@@ -256,6 +264,15 @@ public class GameSessionResource extends GameApiResource {
         required(request, "State required");
         return json(execution.change(id, required(request.state(), "state is required"), getUserId(),
                 GameControllerService.parseEpoch(header)));
+    }
+
+    /** Deletes what the stopped game of the session produced, keeping granted jokers and the timetable. */
+    @POST
+    @Path("{id}/reset")
+    public JsonNode reset(@PathParam("id") long id, GameReset request) throws Exception {
+        checkOperator();
+        required(request, "Reset required");
+        return json(resets.reset(id, required(request.resetId(), "resetId is required"), getUserId()));
     }
 
     /** Writes a {@code game} test event and pushes it to administrators (for outage drills). */

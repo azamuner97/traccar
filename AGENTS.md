@@ -132,7 +132,7 @@ Game sessions and game state follow data model 2 (see `CUSTOMIZATIONS.md`):
 services and repositories in `org.traccar.game`, REST resources in
 `org.traccar.api.game`, the schema in `schema/changelog-game.xml` (the whole
 fork schema, map drawings included), and the API in `openapi.yaml`
-(game-session API version 16). Traccar Tool and the web app speak only model 2.
+(game-session API version 17). Traccar Tool and the web app speak only model 2.
 
 - The model-2 suites (`org.traccar.game`, `org.traccar.api.game`) build their
   databases from the real changelogs. They run on H2 in every build, and on

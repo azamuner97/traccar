@@ -283,6 +283,80 @@ public abstract class GameExecutionTest extends GameTestBase {
     }
 
     @Test
+    void aStoppedGameIsResetAndPlayedAgain() throws Exception {
+        long session = session("{\"pings_per_speedhunt\": 3}");
+        GameMember anna = bound(session, "player");
+        GameMember ben = bound(session, "player");
+        bound(session, "hunter");
+        jokers.change(session, new GameJokerService.Change(anna.id(), GameJokerRepository.HUNTER_POSITIONS, 2,
+                null, null), "Operator");
+        jokers.change(session, new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
+                "Operator");
+        long epoch = acquire(alice, A);
+        start(session, epoch);
+        GameOperation caught = new GameOperation.Catch(ben.id(), "Operator");
+        GameOperation firstPing = new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC, GameState.REAL, true,
+                false, false, null, null, "Operator", null);
+        deliver(session, epoch, "before-the-reset-1", List.of(caught, firstPing), null);
+        requests.submit(anna, new GameRequestService.Submission(GameRequest.HUNTER_POSITIONS, null, null, null));
+        assertEquals(1, number("SELECT used FROM tc_game_joker_pools WHERE gamesessionid = ?", session));
+        GameResetService resets = new GameResetService(transactions,
+                new GameProximityService(transactions, publisher), publisher);
+        String generation = java.util.UUID.randomUUID().toString();
+
+        // A running game is never reset.
+        assertEquals(409, conflictOf(() -> resets.reset(session, generation, alice), GameResetService.RUNNING));
+        assertEquals(1, state.catches(session).size());
+        assertStatus(400, () -> resets.reset(session, "not-a-uuid", alice));
+        assertStatus(404, () -> resets.reset(-1, generation, alice));
+        stop(session, epoch, alice);
+        long annaRevision = memberRevision(anna.id());
+        long revision = revision(session);
+        publisher.clear();
+
+        var notifications = resets.reset(session, generation, alice);
+        assertEquals(generation, notifications.generation());
+        assertEquals(revision + 1, revision(session));
+        assertEquals(annaRevision + 1, memberRevision(anna.id()));
+        assertTrue(state.catches(session).isEmpty());
+        assertTrue(state.runs(session).isEmpty());
+        assertTrue(requests.operatorList(session, false, 0).isEmpty());
+        assertFalse(execution.get(session).running());
+        // Balances equal their ledgers, which keep only what was granted.
+        assertEquals(0, number("SELECT used FROM tc_game_joker_pools WHERE gamesessionid = ?", session));
+        assertEquals(1, number("SELECT granted FROM tc_game_joker_pools WHERE gamesessionid = ?", session));
+        assertEquals(2, number("SELECT granted FROM tc_game_jokers WHERE gamesessionid = ? AND memberid = ?", session,
+                anna.id()));
+        assertEquals(List.of("grant", "grant"), jokers.ledger(session, 0).stream()
+                .map(GameJokerService.LedgerEntry::kind).toList());
+        GameEvent event = publisher.events.getLast();
+        assertEquals("gameReset", event.data().path("type").asText());
+        assertTrue(event.data().path("changedBy").asText().endsWith(" on Laptop"));
+        assertEquals(1, event.data().path("catches").asInt());
+        assertEquals(1, event.data().path("speedhunts").asInt());
+        assertEquals(1, event.data().path("usedJokers").asInt());
+        for (String topic : List.of(GamePublisher.STATUS, GamePublisher.SPEEDHUNT_HISTORY, GamePublisher.REQUESTS,
+                GamePublisher.JOKERS, GamePublisher.TIMETABLE, GamePublisher.NOTIFICATIONS)) {
+            assertFalse(publisher.topic(topic).isEmpty(), topic);
+        }
+
+        // A retry of the same reset changes nothing, also once the next game runs.
+        publisher.clear();
+        assertEquals(notifications, resets.reset(session, generation, alice));
+        assertEquals(revision + 1, revision(session));
+        assertTrue(publisher.events.isEmpty());
+
+        // The next game starts from the beginning; a delivery of the old one is not applied to it.
+        start(session, epoch);
+        assertTrue(deliver(session, epoch, "before-the-reset-1", List.of(caught, firstPing), null).replayed());
+        assertTrue(state.catches(session).isEmpty());
+        deliver(session, epoch, "after-the-reset-1", List.of(caught, firstPing), null);
+        assertEquals(1, state.catches(session).size());
+        assertEquals(1, state.runs(session).getFirst().pings().size());
+        assertEquals(1, number("SELECT used FROM tc_game_joker_pools WHERE gamesessionid = ?", session));
+    }
+
+    @Test
     void stoppingAStoppedGameEndsItsLeftovers() throws Exception {
         long session = session();
         GameMember anna = bound(session, "player");

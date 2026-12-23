@@ -143,6 +143,13 @@ public class GameExecutionService {
         return GameMemberRepository.userLabel(transaction, userId).orElse("administrator");
     }
 
+    /** Who acts with the controller lease: its account, and the Tool's label ({@code Anna on Laptop}). */
+    static String operatorLabel(GameTransaction transaction, GameControllerService.Row lease, long userId)
+            throws SQLException {
+        String who = lease.userLabel() != null ? lease.userLabel() : userLabel(transaction, userId);
+        return lease.label() != null && !lease.label().isBlank() ? who + " on " + lease.label() : who;
+    }
+
     private State apply(long sessionId, String requested, long userId, Long epoch) throws Exception {
         return transactions.write(transaction -> {
             transaction.lockSession(sessionId);
@@ -159,8 +166,7 @@ public class GameExecutionService {
             GameControllerService.Row lease = GameControllerService.row(transaction, false);
             String who = epoch != null && lease.userLabel() != null ? lease.userLabel()
                     : userLabel(transaction, userId);
-            String label = epoch != null && lease.label() != null && !lease.label().isBlank()
-                    ? who + " on " + lease.label() : who;
+            String label = epoch != null ? operatorLabel(transaction, lease, userId) : who;
             if (start) {
                 Optional<Long> other = runningSession(transaction);
                 if (other.isPresent() && other.get() != sessionId) {

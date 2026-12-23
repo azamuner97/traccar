@@ -126,7 +126,7 @@ public class GameApiFenceTest {
                 "POST " + base + "/logs",
                 "POST " + base + "/requests/9/decision", "POST " + base + "/requests/9/claim",
                 "POST " + base + "/jokers/change", "POST " + base + "/jokers/breaks", "POST " + base + "/effects",
-                "PUT " + base + "/state");
+                "POST " + base + "/reset", "PUT " + base + "/state");
     }
 
     @Test
