@@ -17,8 +17,8 @@ positions. After the gap the Tool reconnects and is expected to
   relay mirror kept receiving positions, the relay used its joker once,
 - find that the server ran Ben's planned break: it waited while the Live Ping ran, started once it ended (after
   the lease had expired) with its full 15 s and ended at its deadline, its joker used,
-- show the test event and the live, relay and break events exactly once in its upload log, from the catch-up by
-  event ID and a duplicate socket push.
+- show the test event and the live, relay and break events exactly once in its session log, from the catch-up by
+  row ID and a duplicate socket push.
 
 It also checks that ``gameEvents`` reach administrators only. Run against the full Docker profile with Python that
 has ``websocket-client`` and ``requests``, for example Traccar Tool's virtual environment::
@@ -62,6 +62,8 @@ def game_events(socket, seconds):
 
 def main(tool_source, gap):
     sys.path.insert(0, tool_source)
+    from traccar_game_manager.application.live_session.session_log import SessionLogFeed
+    from traccar_game_manager.domain.game.log_wording import WordingContext
     from traccar_game_manager.infrastructure.traccar.controller_lease import CONTROLLING, LOST, ControllerLease
     from traccar_game_manager.infrastructure.traccar.game_execution import GameExecutionGateway
     from traccar_game_manager.infrastructure.traccar.game_sessions import GameSessionApi
@@ -209,39 +211,45 @@ def main(tool_source, gap):
         assert ended["data"]["deadline"] == began["data"]["deadline"], ended
         api.effects(session_id, operations=[live_upload_ended(relay_id, "stopped")])
 
-        # The upload log: the catch-up by ID and a duplicate socket push show the test event once.
-        shown = []
+        # The session log: the catch-up by ID and a duplicate socket push show every event of the gap once.
+        feed = SessionLogFeed(lambda: WordingContext(time_zone=ZoneInfo("Europe/Zurich")))
+        applied = []
         owner = SimpleNamespace(
-            local_tz=ZoneInfo("Europe/Zurich"), root=None,
-            controller=SimpleNamespace(controller_snapshot=lease.snapshot),
-            coordinator=SimpleNamespace(show_server_log=lambda category, line, moment: None),
-            _append_main_log_line=lambda category, text, timestamp=None: shown.append(text),
+            root=None, controller=SimpleNamespace(controller_snapshot=lease.snapshot),
+            coordinator=SimpleNamespace(log_feed=feed, read_log_after=lambda row_id: tool.all_logs(session_id, row_id),
+                                        show_log_problems=lambda: None),
+            apply_execution_event=lambda event: applied.append(event["id"]),
+            record_log=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError(args)),
         )
         window = LiveGameStateController(owner)
         window.attach(gateway, gateway.state(), last_event_id=last_shown)
-        window.on_events([], reconnected=True)
+        window.on_events(pushed, reconnected=True)
         window.on_events(pushed, reconnected=False)
-        test_line = "Server test event: Outage drill (sent by " + test["data"]["sentBy"] + ")."
-        assert shown.count(test_line) == 1, shown
-        assert sum(line.startswith("Ping 1 of 1 at ") and "(Live Ping to hunters" in line for line in shown) == 1, \
-            shown
-        assert sum(line.startswith("Live ping of anna stopped at ") and line.endswith("Speedhunt is over.")
-                   for line in shown) == 1, shown
-        assert sum(line.startswith("The planned break of ben for ") and line.endswith(
-            " waits: a speedhunt is running.") for line in shown) == 1, shown
-        assert sum(line.startswith("ben is on a planned break until ") and "(0.2 min)" in line
-                   for line in shown) == 1, shown
-        assert shown.count("The break of ben ended (time is up).") == 1, shown
-        assert sum(line.startswith("\nHunter live relay enabled for ben") for line in shown) == 1, shown
-        assert sum("One Get hunter positions joker of ben used." in line for line in shown) == 1, shown
-        assert len(shown) == len(set(shown)), shown
+        entries = feed.entries()
+        # Ordered by time, not by ID; none is missing and none appears twice.
+        shown_ids, stored_ids = sorted(entry.id for entry in entries), [
+            item["id"] for item in gateway.events_after(last_shown)]  # With the end of the relay just now.
+        assert shown_ids == stored_ids, (sorted(set(stored_ids) ^ set(shown_ids)), shown_ids)
+        assert [entry.occurred_at for entry in entries] == sorted(entry.occurred_at for entry in entries), entries
+        assert applied == sorted(set(applied)) and test["id"] in applied, applied
+        shown = {entry.id: entry for entry in entries}
+        assert "Outage drill" in shown[test["id"]].title + shown[test["id"]].detail, shown[test["id"]]
+        ping = [entry for entry in entries if entry.type == "live.sample" and entry.count == 1 and entry.run]
+        assert len(ping) == 1 and ping[0].members == (members["anna"]["id"],), ping
+        assert shown[live_end["id"]].title == "Live ping ended", shown[live_end["id"]]
+        assert "speedhunt is over" in shown[live_end["id"]].detail, shown[live_end["id"]]
+        assert [shown[item["id"]].title for item in breaks] == ["Break is waiting", "Break started", "Break ended"]
+        assert "time is up" in shown[ended["id"]].detail.lower(), shown[ended["id"]]
+        relay_entries = [entry for entry in entries if entry.type.startswith("relay.")]
+        assert sum(entry.type == "relay.started" for entry in relay_entries) == 1, relay_entries
+        assert sum("one joker used" in entry.detail for entry in relay_entries) == 1, relay_entries
         print(f"Outage drill passed ({round(time.monotonic() - dropped)} s without the Tool): the game kept "
               "running, control was re-acquired automatically with a new epoch, both requests stayed open (one "
               "submitted during the gap), the hunter circle survived, the server kept running the Live Ping (ping 1 "
               f"counted from a real position sent during the gap, {len(shared)} samples to the hunters' mirror, the "
               "speedhunt completed at its deadline) and the live relay (its joker used once), Ben's planned break "
               "waited for the Live Ping, started after the lease had expired and ended at its deadline, and the "
-              "test event and the live, relay and break events written during the gap appeared in the upload log "
+              "test event and the live, relay and break events written during the gap appeared in the session log "
               "exactly once; execution events reached administrators only.")
     finally:
         fixtures.close_sockets()
