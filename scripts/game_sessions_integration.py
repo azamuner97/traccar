@@ -1606,6 +1606,7 @@ def audit_one_off_pings(tool_source, game):
     from traccar_game_manager.application.tracking.manual import ManualUploadSelection, ManualUploadService
     from traccar_game_manager.application.tracking.pings import effects as ping_effects
     from traccar_game_manager.application.tracking.pings import participant_ping, ping_outcomes
+    from traccar_game_manager.domain.game.log_wording import WordingContext, entry_from_row
     from traccar_game_manager.infrastructure.traccar.effects import EffectsDeliveryError, SessionEffects
     from traccar_game_manager.infrastructure.traccar.game_sessions import GameSessionApi
 
@@ -1617,6 +1618,11 @@ def audit_one_off_pings(tool_source, game):
     clock = SimpleNamespace(now=lambda: datetime.now(timezone.utc))
     trackers = {game.trackers[key]["id"]: game.member_id(key) for key in game.trackers}
     logs = []
+    context = WordingContext()
+
+    def record(kind, title, detail="", **_fields):
+        logs.append((kind, title, detail))
+
     sue, hunter = game.member_id("sue"), game.member_id("hunter")
     report_fix(game.trackers["sue"], 47.31, 8.31)
     report_fix(game.trackers["hunter"], 47.41, 8.41)
@@ -1626,15 +1632,15 @@ def audit_one_off_pings(tool_source, game):
         clock, lambda pings: deliveries.deliver(pings=pings), members=trackers.get,
         prepare_targets=lambda _device: {"hunters": True, "players": False, "supporters": False},
         has_any_target=lambda _device, config: any(config.values()),
-        describe_targets=lambda config: "hunters", event_sink=lambda message, _device: logs.append(message),
-        local_tz=timezone.utc, no_location_message=lambda name: f"No location for {name}")
+        record=record, wording=lambda: context)
     sue_device = {"id": game.trackers["sue"]["id"], "name": "Sue"}
     ben_device = {"id": game.trackers["ben"]["id"], "name": "Ben"}
     results = manual.upload([ManualUploadSelection(sue_device), ManualUploadSelection(ben_device, (46.71, 7.71))])
     assert [item.uploaded for item in results] == [True, True], logs
     assert api.request("GET", f"/positions?deviceId={game.mirrors['sue']['id']}")[-1]["latitude"] == 47.31
     assert api.request("GET", f"/positions?deviceId={game.mirrors['ben']['id']}")[-1]["latitude"] == 46.71
-    assert logs[0].startswith("Position of Sue uploaded to hunters at "), logs
+    assert logs == [("manual.sent", "Manual ping sent", "To hunters"),
+                    ("manual.sent", "Manual ping sent", "A chosen location (46.71000, 7.71000) to hunters")], logs
 
     # A speedhunt static ping and an operator fake: pingDelivered commits with the positions.
 
@@ -1666,11 +1672,16 @@ def audit_one_off_pings(tool_source, game):
     relay = HunterRelayActionService(
         state, clock=clock, deliver=lambda pings: deliveries.deliver(pings=pings), members=trackers.get,
         hunters=lambda: [{"id": game.trackers["hunter"]["id"], "name": "Hunter"}],
-        counters_changed=lambda _device: None, event_sink=lambda message, _device: logs.append(message),
-        no_location_message=lambda name: f"No location for {name}", local_tz=timezone.utc)
+        counters_changed=lambda _device: None, record=record, local_tz=timezone.utc)
+    logs.clear()
+    before = max(item["id"] for item in client.events_after(game.id))
     outcome = relay.relay(sue_device)
     assert (outcome.delivered, outcome.failed) == (1, 0), logs
-    assert "One Get hunter positions joker of Sue used." in logs, logs
+    # The server records what was sent, with the joker; the Tool only what was not.
+    assert logs == [], logs
+    sent = [entry_from_row(item, context) for item in client.events_after(game.id, before)]
+    assert [(item.type, item.title) for item in sent] == [("relay.sent", "Hunter positions sent")], sent
+    assert "one joker used" in sent[0].detail, sent
     assert api.request("GET", f"/positions?deviceId={relay_mirror['id']}")[-1]["latitude"] == 47.41
     assert game.inventory("sue", "hunterPositions")["used"] == 1
     records = [item for item in api.request("GET", f"/game-sessions/{game.id}/snapshot")["state"]["relays"]
@@ -1783,7 +1794,7 @@ def audit_tool_requests(tool_source, game):
 
     settings = normalize_game_settings({})
     processor = GameRequestProcessor(gateway, Actions(), settings=lambda: settings, revisions=revisions,
-                                     log=logs.append)
+                                     record=lambda *entry, **_fields: logs.append(entry))
     # A request based on an old revision is rejected automatically with the stale message.
     revision = game.revision("ben")
     stale = game.submit("hunter", {"type": "speedhuntStaticPing", "targetMemberId": member_id,
@@ -1853,7 +1864,7 @@ def run_break_through_tool(tool_source, game, seconds):
         return {member.id: member.state_revision for member in gateway.members()}
 
     processor = GameRequestProcessor(gateway, Actions(), settings=lambda: settings, revisions=revisions,
-                                     log=logs.append)
+                                     record=lambda *entry, **_fields: logs.append(entry))
     processor.sync(gateway.list_open())
     awaiting = processor.awaiting()
     assert [item["type"] for item in awaiting] == ["jokerBreak"], (awaiting, logs)

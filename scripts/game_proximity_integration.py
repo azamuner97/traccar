@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import sys
 from threading import Thread
 import time
+from types import SimpleNamespace
 import urllib.parse
 
 import game_notification_integration as api
@@ -269,7 +270,9 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source, 
     sys.path.insert(0, tool_source)
     import requests
     from traccar_game_manager.application.live_session.operations import LiveSessionOperations
+    from traccar_game_manager.application.live_session.session_log import SessionLogFeed
     from traccar_game_manager.application.monitoring.service import MonitoringService
+    from traccar_game_manager.domain.game.log_wording import WordingContext
     from traccar_game_manager.domain.session.factory import default_session_template
     from traccar_game_manager.infrastructure.platform.notification_worker import OrderedNotificationWorker
     from traccar_game_manager.infrastructure.traccar.client import TraccarClient
@@ -287,7 +290,7 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source, 
     client = TraccarClient(api.BASE, api.UPLOAD, api.EMAIL, api.PASSWORD, transport=api.FencedRequests())
     client.effects = SessionEffects(sessions, session_id)
     client.game_state = ServerGameStateRepository(sessions, session_id)
-    warnings, events, checkpoints = [], [], []
+    events, checkpoints = [], []
 
     class Clock:
         value = datetime.now(timezone.utc)
@@ -318,8 +321,9 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source, 
     window.devices = [devices[key] for key in ("first", "second")]
     window.live_operations = LiveSessionOperations(client, client, client, mutation_log=lambda _message: None)
     window.game_state = client.game_state.load()
-    window._safe_monitoring_log = warnings.append
-    window._log_participant_proximity_event = lambda _event: None
+    context = WordingContext(names={member["id"]: key for key, member in members.items()})
+    feed = SessionLogFeed(lambda: context)
+    window.coordinator = SimpleNamespace(log_feed=feed, log_context=lambda: context, record=feed.add)
     worker = window._notification_worker = OrderedNotificationWorker()
 
     def drain():
@@ -328,6 +332,7 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source, 
             assert time.monotonic() < deadline, "Tool notification worker did not drain"
             time.sleep(0.05)
         worker.flush_warnings()
+        warnings = [entry for entry in feed.entries() if entry.type == "tool.problem"]
         assert not warnings, f"Tool notification delivery warnings: {warnings}"
 
     def receive(kind, payload):
@@ -339,6 +344,7 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source, 
     clock = Clock()
     service = MonitoringService(client, clock, ManualScheduler(), event_sink=receive,
                                 persist=checkpoints.append, stream_enabled=False, thread_factory=Thread)
+    window.monitoring_service = service
     trackers = [devices[key]["id"] for key in ("first", "second")]
     service.configure(participant_ids=trackers, roles={tracker: "player" for tracker in trackers},
                       participant_proximity={"player_player": True, "distance_m": 100.0,
@@ -411,6 +417,10 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source, 
         assert int(api.sql(f"SELECT COUNT(*) FROM tc_game_push_outbox WHERE gamesessionid={session_id}")) \
             == count, "Circle refresh repeated a sharing-start notification"
         assert len([event for event in events if event["transition"] == "consequence"]) == 1
+        # The session log names both once for each step.
+        pair = tuple(sorted((first_member, second_member)))
+        steps = [(entry.type, tuple(sorted(entry.members))) for entry in feed.entries()]
+        assert steps == [("pair.close", pair), ("pair.circle", pair)], feed.entries()
         # Ten minutes without a position: both players' GPS is stale, published as member rows.
         clock.value += timedelta(minutes=10)
         service.tick()

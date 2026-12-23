@@ -30,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1012,6 +1013,7 @@ class ToolWatch:
         from traccar_game_manager.application.monitoring.models import HunterProximityWatch
         from traccar_game_manager.application.monitoring.service import MonitoringService
         from traccar_game_manager.domain.game.jokers import active_hunter_proximity_jokers, hunter_proximity_jokers
+        from traccar_game_manager.domain.game.log_wording import WordingContext
         from traccar_game_manager.domain.monitoring.hunter_proximity import WatchedJoker
         from traccar_game_manager.domain.monitoring.rules import distance_meters
         from traccar_game_manager.infrastructure.platform.runtime import SystemClock
@@ -1019,6 +1021,7 @@ class ToolWatch:
         from traccar_game_manager.infrastructure.traccar.effects import SessionEffects
         from traccar_game_manager.infrastructure.traccar.game_state import ServerGameStateRepository
         from traccar_game_manager.application.live_session.proximity import ProximityPublicationService
+        from traccar_game_manager.ui.live_session.monitoring_log import MonitoringLog
 
         self.notifications = notifications
         self.watch_type, self.watched_type = HunterProximityWatch, WatchedJoker
@@ -1029,6 +1032,13 @@ class ToolWatch:
         self.holder, self.hunter = trackers["player"], trackers["hunter"]
         self.tracker_of = {members[key]["id"]: trackers[key]["id"] for key in trackers}
         self.received, self.published, self.warnings, self.log = [], [], [], []
+        # What the Tool's window writes into the session log about each alert.
+        self.monitoring_log = MonitoringLog(
+            SimpleNamespace(record_log=lambda kind, title, detail="", **_fields: self.log.append((kind, title, detail)),
+                            coordinator=SimpleNamespace(
+                                log_context=lambda: WordingContext(groups=HUNTER_GROUP_NAMES))),
+            SimpleNamespace(_monitoring_device_for_id=lambda tracker: ({"id": tracker, "name": "Mia"}, "player"),
+                            _participant_caught=lambda _tracker: False))
         transport = FencedRequests()
         self.client = TraccarClient(BASE, UPLOAD, EMAIL, PASSWORD, transport=transport)
         self.client.effects = SessionEffects(tool_api_client(tool_source), session_id,
@@ -1100,9 +1110,7 @@ class ToolWatch:
         notifications = self.notifications
         transition, enter = event["transition"], event["transition"] == "enter"
         assert event["holder"] == self.holder["id"], event
-        self.log.append(notifications.hunter_proximity_log_text(
-            transition, HUNTER_GROUP_NAMES, "Mia", radius_m=event["radius_m"], count=event["count"],
-            already=event["already"]))
+        self.monitoring_log.hunter_proximity_alert(event)
         alert = notifications.create_game_alert(
             notifications.ALERT_TYPE_HUNTER_PROXIMITY_ENTER if enter else notifications.ALERT_TYPE_HUNTER_PROXIMITY_CLEAR,
             notifications.ALERT_AUDIENCE_USER,
@@ -1175,7 +1183,8 @@ class ToolWatch:
                    " AND subject='Hunter proximity' ORDER BY id DESC LIMIT 1").split("\t")
         assert int(push[0]) == self.player_member and push[1] == self.published[-1][2], push
         assert push[1].endswith("] 1 Tschugger within 150 m of you."), push
-        assert self.log[-1] == "Hunter proximity joker alert for Mia: 1 Tschugger within 150 m", self.log
+        assert self.log[-1] == ("hunter.close", "1 Tschugger within 150 m", "Alert of the Tschugger proximity joker"), \
+            self.log
         wait_for_invalidation(sockets["player"], "game-notifications")
         assert "game-notifications" not in invalidations(sockets["hunter"], 0.5), "an alert for the holder leaked"
         archived = {item["id"]: item for item in page(self.session_id, credentials["player"], limit=100)["items"]}
@@ -1208,7 +1217,8 @@ class ToolWatch:
             "] No Tschugger within 150 m any more."), clear
         assert [item[0] for item in self.published] == ["enter", "clear"], self.published
         assert len({item[1] for item in self.published}) == 2, "an alert ID is never reused"
-        assert self.log[-1] == "Hunter proximity joker alert for Mia: no Tschugger within 150 m any more", self.log
+        assert self.log[-1] == ("hunter.close", "No Tschugger within 150 m any more",
+                                "Alert of the Tschugger proximity joker"), self.log
         assert not self.warnings, self.warnings
 
         # Back inside within 30 s of the entry alert: it waits (no second push); leaving again sends nothing.

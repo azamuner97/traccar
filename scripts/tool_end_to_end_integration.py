@@ -290,7 +290,7 @@ def timetable_flow(connection, name, session_id, tmp):
 
     from traccar_game_manager.app.live_session import create_timetable_document
     from traccar_game_manager.application.grid_documents import CONFLICT, SAVED
-    from traccar_game_manager.domain.game.execution_events import describe
+    from traccar_game_manager.domain.game.log_wording import WordingContext, entry_from_row
 
     zone = ZoneInfo("UTC")
 
@@ -377,21 +377,21 @@ def timetable_flow(connection, name, session_id, tmp):
     assert not result.unmatched, result
     assert not editor.dirty(), (result, editor.status())
 
-    # The toggle writes timetable events the upload log shows in the Tool's wording; leave it off and empty.
+    # The toggle writes timetable events the session log shows in the Tool's wording; leave it off and empty.
     timetable = connection.timetable_for(name)
     after = max((item["id"] for item in connection.api.events_after(session_id)), default=None)
     timetable.set_execution(True)
     timetable.set_execution(False)
     events = [item for item in connection.api.events_after(session_id, after) if item["category"] == "timetable"]
-    shown = [describe(item, time_zone=zone).strip() for item in events]
-    assert [line.split(" (")[0] for line in shown] == ["Automated upload started", "Automated upload stopped"], shown
+    shown = [entry_from_row(item, WordingContext(time_zone=zone)).title for item in events]
+    assert shown == ["Timetable switched on", "Timetable switched off"], shown
     editor.apply_load(editor.load_task()())
     editor.delete_rows([row.key for row in editor.draft.rows])
     assert save(editor).kind == SAVED
     print("Tool timetable editor passed: participants and generated rows saved as one changeset with canonical "
           "cells, a row frozen on the server while the Tool's clock lagged left out with the rest saved, a "
           "conflict reloaded and re-applied with the change that no longer applies listed, an Excel export that "
-          "imports onto the same slots, and the execution toggle's events in the upload log's wording.")
+          "imports onto the same slots, and the execution toggle's events in the session log's wording.")
 
 
 def game_flow(connection, clients, session, name, session_id, accounts, profile, tmp):
@@ -436,7 +436,7 @@ def game_flow(connection, clients, session, name, session_id, accounts, profile,
     # A Live Ping: a live upload the server runs; its first delivered sample is ping 1 of a new run (a pool
     # joker). The Tool only starts and stops it, with the intents its live window builds.
     from traccar_game_manager.application.tracking.live_uploads import live_upload_ended, live_upload_started
-    from traccar_game_manager.domain.game.execution_events import describe
+    from traccar_game_manager.domain.game.log_wording import WordingContext, entry_from_row
     requests.change_jokers(None, "speedhunt", 2, "audit")
     after = connection.api.events_after(session_id, None)
     last_event = after[-1]["id"] if after else None
@@ -459,10 +459,10 @@ def game_flow(connection, clients, session, name, session_id, accounts, profile,
     shared = api.request("GET", f"/devices?uniqueId={hunters_mirror}")[0]
     assert api.request("GET", f"/positions?id={shared['positionId']}")[0]["latitude"] == 47.37, shared
     zone = ZoneInfo(session.get("local_tz") or "UTC")
-    lines = [describe(item, time_zone=zone).strip() for item in connection.api.events_after(session_id, last_event)
-             if item["category"] == "live"]
-    assert lines[0].startswith("Live Ping started for"), lines
-    assert any(line.startswith("Ping 1") and "(Live Ping to hunters" in line for line in lines), lines
+    shown = [entry_from_row(item, WordingContext(time_zone=zone))
+             for item in connection.api.events_after(session_id, last_event) if item["category"] == "live"]
+    assert (shown[0].title, shown[0].members) == ("Live ping started", (anna.id,)), shown
+    assert any(entry.count == 1 and "live ping to hunters" in entry.detail.lower() for entry in shown), shown
     for credentials in (ben_view, accounts[("player", 1)]):
         speedhunt = api.request("GET", "/game-status", credentials=credentials)["status"]["speedhunt"]
         assert speedhunt["active"] and speedhunt["pingCount"] == 1, speedhunt
@@ -552,7 +552,7 @@ def game_flow(connection, clients, session, name, session_id, accounts, profile,
         other.close(5)
     print("Tool game flow passed: catch and release by member, a Live Ping the server runs (started with the "
           "Tool's intent, ping 1 delivered by the server's first sample of a real position, starting a run with a "
-          "pool joker, its live events in the upload log's wording) and its history, manual live tracking with the "
+          "pool joker, its live events in the session log's wording) and its history, manual live tracking with the "
           "reason for hunters only, a "
           "hunter relay using the participant's joker, a server restart (control lost%s, re-acquired "
           "automatically with a new epoch, game still running, game state unchanged), and a controller handover "
