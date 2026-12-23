@@ -76,7 +76,7 @@ def audit_status_projection(session_id, endpoint, members, credentials, sockets)
 
     def row(member_id, expires, outside=None, live_at=None, location=None, last_fix=None):
         return {"memberId": member_id, "outsideSince": outside, "liveAt": live_at, "location": location,
-                "lastFixAt": last_fix, "expiresAt": expires}
+                "lastFixAt": last_fix, "expiresAt": expires, "huntersInside": None, "huntersInsideSince": None}
 
     def relisted(rows, expires):
         return [{**item, "expiresAt": expires} for item in rows]
