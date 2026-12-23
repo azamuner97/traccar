@@ -145,18 +145,21 @@ public final class GameStatus {
     /**
      * The member's own hunter proximity joker (hunter-proximity-joker-plan.md §5.5): {@code {"active": false}} when
      * none is on. An active one runs from {@code startedAt} until {@code endsAt} with the session's alert radius;
-     * {@code watching} is true only while the game runs, a Tool controls it and the member's own GPS is neither
-     * stale nor missing, otherwise {@code pausedReason} says why ({@code gameStopped}, {@code noController},
+     * {@code watching} is true only while the game runs, a Tool controls it and the member's own location is not
+     * missing, otherwise {@code pausedReason} says why ({@code gameStopped}, {@code noController},
      * {@code ownGps}, checked in that order). While it is watched and the member's unexpired monitoring row counts
      * them, {@code huntersInside} is the number of hunters inside the alert radius, and {@code huntersInsideSince}
-     * (only while above 0) when that count last went above 0 (§15.2); never which hunters or how far.
+     * (only while above 0) when that count last went above 0 (§15.2); never which hunters or how far. While it is
+     * watched, {@code outdated} says that the result may be wrong because of an old location: {@code own} (the
+     * member's), {@code hunters} or {@code both}; null while all are fresh.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record HunterProximity(boolean active, String startedAt, String endsAt, Integer radiusMeters,
                                   Boolean watching, String pausedReason, Integer huntersInside,
-                                  String huntersInsideSince) {
+                                  String huntersInsideSince, String outdated) {
 
-        static final HunterProximity NONE = new HunterProximity(false, null, null, null, null, null, null, null);
+        static final HunterProximity NONE =
+                new HunterProximity(false, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -218,12 +221,13 @@ public final class GameStatus {
 
     /**
      * A participant's hunter proximity joker that is on, for spectators: whether the Tool watches the distances now,
-     * and the hunters inside under the same rules as {@link HunterProximity}. Never in {@link Participant}, which
-     * hunters receive too.
+     * and the hunters inside and {@code outdated} under the same rules as {@link HunterProximity}. Never in
+     * {@link Participant}, which hunters receive too.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record MemberHunterProximity(long memberId, String startedAt, String endsAt, Integer radiusMeters,
-                                        boolean watching, Integer huntersInside, String huntersInsideSince) {
+                                        boolean watching, Integer huntersInside, String huntersInsideSince,
+                                        String outdated) {
     }
 
     /** {@code hunterProximity} lists the participants' hunter proximity jokers that are on (empty when none). */

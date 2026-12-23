@@ -744,20 +744,23 @@ public abstract class GameSchemaTest {
             long two = player(connection, session, 3);
             long member = player(connection, session, 4);
             String row = "INSERT INTO tc_game_monitoring_members (gamesessionid, memberid, outsidesince, location,"
-                    + " expiresat, huntersinside, huntersinsidesince) VALUES (?, ?, ?, ?, ?, ?, ?)";
+                    + " expiresat, huntersinside, huntersinsidesince, huntersoutdated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
             // A count alone is something to say (a watched holder inside the playing field), 0 included.
-            insert(connection, row, session, none, T0, null, T0, null, null);
-            insert(connection, row, session, zero, null, null, T0, 0, null);
-            insert(connection, row, session, two, null, "stale", T0, 2, T0.minusSeconds(10));
+            insert(connection, row, session, none, T0, null, T0, null, null, null);
+            insert(connection, row, session, zero, null, null, T0, 0, null, false);
+            insert(connection, row, session, two, null, "stale", T0, 2, T0.minusSeconds(10), true);
             // Since when exactly while hunters are inside; 0 to 1000 of them.
-            rejected(connection, row, session, member, null, null, T0, 1, null);
-            rejected(connection, row, session, member, null, null, T0, 0, T0);
-            rejected(connection, row, session, member, T0, null, T0, null, T0);
-            rejected(connection, row, session, member, null, null, T0, -1, null);
-            rejected(connection, row, session, member, null, null, T0, 1001, T0);
+            rejected(connection, row, session, member, null, null, T0, 1, null, false);
+            rejected(connection, row, session, member, null, null, T0, 0, T0, false);
+            rejected(connection, row, session, member, T0, null, T0, null, T0, null);
+            rejected(connection, row, session, member, null, null, T0, -1, null, false);
+            rejected(connection, row, session, member, null, null, T0, 1001, T0, false);
             // Still something to say.
-            rejected(connection, row, session, member, null, null, T0, null, null);
-            insert(connection, row, session, member, null, null, T0, 1000, T0);
+            rejected(connection, row, session, member, null, null, T0, null, null, null);
+            // Whether a hunter's location is old exactly with a count.
+            rejected(connection, row, session, member, null, null, T0, 0, null, null);
+            rejected(connection, row, session, member, null, "stale", T0, null, null, false);
+            insert(connection, row, session, member, null, null, T0, 1000, T0, false);
             assertEquals(4, number(connection, "SELECT COUNT(*) FROM tc_game_monitoring_members"
                     + " WHERE gamesessionid = ?", session));
         }

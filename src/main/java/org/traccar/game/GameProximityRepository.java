@@ -46,10 +46,11 @@ public final class GameProximityRepository {
     /**
      * A member outside the playing field ({@code outsideSince}), without a fresh fix ({@code location}), or with the
      * hunters inside their hunter proximity joker's alert radius ({@code huntersInside}, above 0 since
-     * {@code huntersInsideSince}).
+     * {@code huntersInsideSince}; {@code huntersOutdated} with that count when a hunter's location is old).
      */
     public record Member(long memberId, Instant outsideSince, Instant liveAt, String location, Instant lastFixAt,
-                         Instant expiresAt, Integer huntersInside, Instant huntersInsideSince) {
+                         Instant expiresAt, Integer huntersInside, Instant huntersInsideSince,
+                         Boolean huntersOutdated) {
 
         /** Whether the row says something about the playing field or the GPS, not only the hunters inside. */
         public boolean monitored() {
@@ -77,6 +78,11 @@ public final class GameProximityRepository {
 
     private static Integer intOrNull(ResultSet rows, String column) throws SQLException {
         int value = rows.getInt(column);
+        return rows.wasNull() ? null : value;
+    }
+
+    private static Boolean booleanOrNull(ResultSet rows, String column) throws SQLException {
+        boolean value = rows.getBoolean(column);
         return rows.wasNull() ? null : value;
     }
 
@@ -116,12 +122,14 @@ public final class GameProximityRepository {
     public static List<Member> members(GameTransaction transaction, long sessionId, Instant now)
             throws SQLException {
         return transaction.list("SELECT memberid, outsidesince, liveat, location, lastfixat, expiresat, huntersinside,"
-                + " huntersinsidesince FROM tc_game_monitoring_members WHERE gamesessionid = ? AND expiresat > ?"
+                + " huntersinsidesince, huntersoutdated FROM tc_game_monitoring_members"
+                + " WHERE gamesessionid = ? AND expiresat > ?"
                 + " ORDER BY memberid",
                 rows -> new Member(rows.getLong("memberid"), GameTime.get(rows, "outsidesince"),
                         GameTime.get(rows, "liveat"), rows.getString("location"), GameTime.get(rows, "lastfixat"),
                         GameTime.get(rows, "expiresat"), intOrNull(rows, "huntersinside"),
-                        GameTime.get(rows, "huntersinsidesince")), sessionId, now);
+                        GameTime.get(rows, "huntersinsidesince"), booleanOrNull(rows, "huntersoutdated")),
+                sessionId, now);
     }
 
     /** Deletes the grants, circles and monitoring rows of a session. */
@@ -142,10 +150,10 @@ public final class GameProximityRepository {
 
     public static void insertMember(GameTransaction transaction, long sessionId, Member member) throws SQLException {
         transaction.update("INSERT INTO tc_game_monitoring_members (gamesessionid, memberid, outsidesince, liveat,"
-                + " location, lastfixat, expiresat, huntersinside, huntersinsidesince)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", sessionId, member.memberId(), member.outsideSince(),
+                + " location, lastfixat, expiresat, huntersinside, huntersinsidesince, huntersoutdated)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sessionId, member.memberId(), member.outsideSince(),
                 member.liveAt(), member.location(), member.lastFixAt(), member.expiresAt(), member.huntersInside(),
-                member.huntersInsideSince());
+                member.huntersInsideSince(), member.huntersOutdated());
     }
 
     public static void insertCircle(GameTransaction transaction, long sessionId, Circle circle, List<Long> members)

@@ -50,7 +50,10 @@ public class GameProximityService {
 
     /** A close pair counting down to its circle at {@code deadline}. */
     public static final String CLOSE = "close";
-    /** A close pair whose countdown waits for fresh fixes with {@code remainingSeconds} left. */
+    /**
+     * A close pair whose countdown waits with {@code remainingSeconds} left: paused by the operator, or a member
+     * without a location.
+     */
     public static final String PAUSED = "paused";
     /** A close pair past its countdown: a circle shows it unless a break protects it. */
     public static final String OVERDUE = "overdue";
@@ -58,7 +61,7 @@ public class GameProximityService {
     public static final String SEPARATING = "separating";
     public static final Set<String> PHASES = Set.of(CLOSE, PAUSED, OVERDUE, SEPARATING);
 
-    /** Monitoring locations: a last fix older than the Tool's limit, or no fix at all. */
+    /** Monitoring locations: a last known location older than the Tool's limit, or none that counts. */
     public static final String STALE = "stale";
     public static final String MISSING = "missing";
     public static final Set<String> LOCATIONS = Set.of(STALE, MISSING);
@@ -82,10 +85,12 @@ public class GameProximityService {
      * the GPS state {@code location} ({@code stale} or {@code missing}, null while fresh) with the last fix time,
      * and for a holder whose hunter proximity joker the Tool watches the hunters inside its alert radius
      * ({@code huntersInside}, 0-{@value #MAX_HUNTERS_INSIDE}) and since when that count is above 0
-     * ({@code huntersInsideSince}, required exactly then).
+     * ({@code huntersInsideSince}, required exactly then), and whether a hunter's location behind that count is old
+     * ({@code huntersOutdated}, required exactly with a count).
      */
     public record MemberInput(long memberId, String outsideSince, String liveAt, String location, String lastFixAt,
-                              String expiresAt, Integer huntersInside, String huntersInsideSince) {
+                              String expiresAt, Integer huntersInside, String huntersInsideSince,
+                              Boolean huntersOutdated) {
     }
 
     public record CircleInput(String id, double latitude, double longitude, double diameterMeters, String expiresAt,
@@ -108,7 +113,8 @@ public class GameProximityService {
 
     /** A monitoring row as operators see it. */
     public record Member(long memberId, Instant outsideSince, Instant liveAt, String location, Instant lastFixAt,
-                         Instant expiresAt, Integer huntersInside, Instant huntersInsideSince) {
+                         Instant expiresAt, Integer huntersInside, Instant huntersInsideSince,
+                         Boolean huntersOutdated) {
     }
 
     public record Snapshot(long revision, List<Grant> grants, List<Circle> circles, List<Member> members) {
@@ -224,6 +230,9 @@ public class GameProximityService {
             if ((inside != null && inside > 0) != (insideSince != null)) {
                 throw GameErrors.invalid("huntersInsideSince is required while hunters are inside, and only then");
             }
+            if ((inside != null) != (member.huntersOutdated() != null)) {
+                throw GameErrors.invalid("huntersOutdated is required with huntersInside, and only then");
+            }
             if (member.location() != null && !LOCATIONS.contains(member.location())) {
                 throw GameErrors.invalid("A monitoring location is stale or missing");
             }
@@ -255,7 +264,8 @@ public class GameProximityService {
         for (MemberInput member : members) {
             lines.add("m|" + member.memberId() + "|" + millis(member.outsideSince()) + "|" + millis(member.liveAt())
                     + "|" + member.location() + "|" + millis(member.lastFixAt()) + "|" + millis(member.expiresAt())
-                    + "|" + member.huntersInside() + "|" + millis(member.huntersInsideSince()));
+                    + "|" + member.huntersInside() + "|" + millis(member.huntersInsideSince())
+                    + "|" + member.huntersOutdated());
         }
         for (CircleInput circle : circles) {
             lines.add("c|" + circle.id() + "|" + Double.doubleToLongBits(circle.latitude()) + "|"
@@ -307,7 +317,8 @@ public class GameProximityService {
         List<Member> members = new ArrayList<>();
         for (var member : GameProximityRepository.members(transaction, sessionId, now)) {
             members.add(new Member(member.memberId(), member.outsideSince(), member.liveAt(), member.location(),
-                    member.lastFixAt(), member.expiresAt(), member.huntersInside(), member.huntersInsideSince()));
+                    member.lastFixAt(), member.expiresAt(), member.huntersInside(), member.huntersInsideSince(),
+                    member.huntersOutdated()));
         }
         return new Snapshot(revision, grants, circles(transaction, sessionId, now, participants(transaction,
                 sessionId)), members);
@@ -422,7 +433,7 @@ public class GameProximityService {
                     member.memberId(), utc(member.outsideSince(), "outsideSince"), utc(member.liveAt(), "liveAt"),
                     member.location(), utc(member.lastFixAt(), "lastFixAt"),
                     utc(member.expiresAt(), "monitoring expiry"), member.huntersInside(),
-                    utc(member.huntersInsideSince(), "huntersInsideSince")));
+                    utc(member.huntersInsideSince(), "huntersInsideSince"), member.huntersOutdated()));
         }
         GameProximityRepository.putState(transaction, sessionId, current + 1, hash);
         transaction.bumpSession();

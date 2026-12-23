@@ -347,6 +347,38 @@ public abstract class GameScheduleTest extends GameTestBase {
     }
 
     @Test
+    void gpsSilentReachesPlayersSupportersAndHuntersAboutTheirOwnTracker() throws Exception {
+        long session = session();
+        GameMember anna = plan(session, "player", "Anna");
+        GameMember sue = plan(session, "supporter", "Sue");
+        GameMember hunter = plan(session, "hunter", "Hugo");
+        GameMember spectator = plan(session, "spectator");
+        String generation = notifications.initialize(session).generation();
+        for (GameMember member : List.of(anna, sue, hunter)) {
+            String id = "gps-" + member.id() + "-1767268800";
+            assertTrue(notifications.create(session, generation,
+                    alert(id, "gpsSilent", "user", member.id(), member.id())).created());
+            // The same silence again is not archived twice.
+            assertFalse(notifications.create(session, generation,
+                    alert(id, "gpsSilent", "user", member.id(), member.id())).created());
+            assertEquals(List.of(id), notifications.list(session, null, null, 100, member).items().stream()
+                    .map(GameNotificationService.Entry::id).toList(), member.label());
+        }
+        List<GameNotificationService.Alert> invalid = List.of(
+                alert("a", "gpsSilent", "user", spectator.id(), spectator.id()),
+                alert("b", "gpsSilent", "user", anna.id(), sue.id()),
+                alert("c", "gpsSilent", "session", null, null),
+                alert("d", "gpsSilent", "hunters", null, null),
+                alert("e", "gpsSilent", "nonHunters", null, null),
+                alert("f", "gpsSilent", "livePlayer", sue.id(), anna.id()),
+                alert("g", "gpsSilent", "liveHunter", hunter.id(), anna.id()));
+        for (var item : invalid) {
+            assertStatus(400, () -> notifications.create(session, generation, item));
+        }
+        assertEquals(3, notifications.list(session, null, null, 100, null).items().size());
+    }
+
+    @Test
     void aResetDeletesTheSessionsHistory() throws Exception {
         long session = session();
         var state = notifications.initialize(session);
@@ -500,9 +532,9 @@ public abstract class GameScheduleTest extends GameTestBase {
         GameMember ben = bound(session, "supporter");
         String expires = clock.instant().plusSeconds(120).toString();
         var rows = List.of(new GameProximityService.MemberInput(anna.id(), null, null, GameProximityService.STALE,
-                clock.instant().minusSeconds(600).toString(), expires, null, null),
+                clock.instant().minusSeconds(600).toString(), expires, null, null, null),
                 new GameProximityService.MemberInput(ben.id(), clock.instant().toString(), null, null, null, expires,
-                        null, null));
+                        null, null, null));
         proximity.replace(session, 0, List.of(), List.of(), rows);
 
         members.bindTracker(session, anna.id(), device());

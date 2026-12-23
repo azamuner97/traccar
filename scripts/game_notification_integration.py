@@ -847,25 +847,36 @@ def audit_hunter_proximity(fixtures, tool_source=None):
     since = iso(seconds=-30)
     for socket in sockets.values():
         drain(socket)
-    publish_rows([row(huntersInside=2, huntersInsideSince=since)])
+    publish_rows([row(huntersInside=2, huntersInsideSince=since, huntersOutdated=False)])
     wait_for_invalidation(sockets["player"], "game-status")
     assert "game-status" not in invalidations(sockets["hunter"], 0.5), "hunters were told about the count"
     for view in (holder_view(), spectator_view()):
-        assert view["watching"] is True and view["huntersInside"] == 2, view
+        assert view["watching"] is True and view["huntersInside"] == 2 and "outdated" not in view, view
         assert abs((moment(view["huntersInsideSince"]) - moment(since)).total_seconds()) < 1, view
     assert "huntersInside" not in json.dumps(status("hunter")), "hunters never see the count"
     assert "huntersInside" not in json.dumps(request("GET", "/game-jokers", credentials=credentials["hunter"]))
     # A row that only counts is no monitoring state.
     assert "monitoring" not in status("player") and status("spectator")["monitoring"] == [], status("player")
-    publish_rows([row(huntersInside=3, huntersInsideSince=iso(seconds=-5))])
+    publish_rows([row(huntersInside=3, huntersInsideSince=iso(seconds=-5), huntersOutdated=False)])
     assert holder_view()["huntersInside"] == 3
-    publish_rows([row(huntersInside=0)])
+    # Old locations keep the joker watching and say that the result may be wrong; a missing one pauses it.
+    for location, hunters_old, outdated in (("stale", False, "own"), (None, True, "hunters"), ("stale", True, "both")):
+        publish_rows([row(location=location, huntersInside=0, huntersOutdated=hunters_old)])
+        for view in (holder_view(), spectator_view()):
+            assert view["watching"] is True and view["outdated"] == outdated, view
+        assert "outdated" not in json.dumps(status("hunter")), "hunters never see old locations"
+    publish_rows([row(location="missing", huntersInside=0, huntersOutdated=True)])
+    assert holder_view()["pausedReason"] == "ownGps" and "outdated" not in holder_view(), holder_view()
+    assert spectator_view()["watching"] is False and "outdated" not in spectator_view()
+    publish_rows([row(huntersInside=0, huntersOutdated=False)])
     assert holder_view()["huntersInside"] == 0 and "huntersInsideSince" not in holder_view(), holder_view()
     assert spectator_view()["huntersInside"] == 0 and "huntersInsideSince" not in spectator_view()
     # Invalid rows are refused, and the published row stays.
-    for bad in ({"huntersInside": 1001, "huntersInsideSince": since}, {"huntersInside": -1},
-                {"huntersInside": 2}, {"huntersInside": 0, "huntersInsideSince": since},
-                {"huntersInside": None, "huntersInsideSince": since}, {}):
+    for bad in ({"huntersInside": 1001, "huntersInsideSince": since, "huntersOutdated": False},
+                {"huntersInside": -1, "huntersOutdated": False}, {"huntersInside": 2, "huntersOutdated": False},
+                {"huntersInside": 0, "huntersInsideSince": since, "huntersOutdated": False},
+                {"huntersInside": None, "huntersInsideSince": since}, {"huntersInside": 0},
+                {"location": "stale", "huntersOutdated": False}, {}):
         publish_rows([row(**bad)], expected=400)
     assert holder_view()["huntersInside"] == 0
     publish_rows([])

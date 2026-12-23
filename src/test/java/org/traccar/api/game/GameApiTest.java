@@ -268,8 +268,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(17), sessionsApi.capabilities());
-        assertEquals(17, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(18), sessionsApi.capabilities());
+        assertEquals(18, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -687,10 +687,17 @@ public abstract class GameApiTest extends GameTestBase {
                 hunters(game.anna(), lease, null, since), hunters(game.anna(), lease, 1, "2026-01-15T12:59:00+01:00"))) {
             assertCode(400, () -> publish(session, 0, List.of(), List.of(invalid)));
         }
+        for (var invalid : List.of(
+                new GameProximityService.MemberInput(game.anna().id(), null, null, null, null, lease, 0, null, null),
+                new GameProximityService.MemberInput(game.anna().id(), null, null, GameProximityService.STALE, null,
+                        lease, null, null, false))) {
+            assertCode(400, () -> publish(session, 0, List.of(), List.of(invalid)));
+        }
         JsonNode stored = publish(session, 0, List.of(), List.of(hunters(game.anna(), lease, 2, since)));
         JsonNode storedRow = stored.get("members").get(0);
         assertEquals(2, storedRow.get("huntersInside").asInt());
         assertEquals(since, storedRow.get("huntersInsideSince").asText());
+        assertFalse(storedRow.get("huntersOutdated").asBoolean(true));
         as(game.anna());
         JsonNode inside = statusApi.status().path("status");
         assertEquals(json("{\"active\": true, \"startedAt\": \"" + T0 + "\", \"endsAt\": \""
@@ -706,8 +713,21 @@ public abstract class GameApiTest extends GameTestBase {
         assertEquals(0, watched.get("monitoring").size());
         as(game.hunter());
         assertFalse(statusApi.status().toString().contains("hunters"));
+        // Old locations of the holder and a hunter: still watched, with the warning for holder and spectators.
         asOperator();
-        publish(session, 1, List.of(), List.of(hunters(game.anna(), lease, 0, null)));
+        JsonNode old = publish(session, 1, List.of(), List.of(new GameProximityService.MemberInput(game.anna().id(),
+                null, null, GameProximityService.STALE, since, lease, 0, null, true)));
+        assertTrue(old.get("members").get(0).get("huntersOutdated").asBoolean());
+        as(game.anna());
+        assertEquals(json("{\"active\": true, \"startedAt\": \"" + T0 + "\", \"endsAt\": \""
+                + T0.plusSeconds(900) + "\", \"radiusMeters\": 150, \"watching\": true, \"huntersInside\": 0,"
+                + " \"outdated\": \"both\"}"), statusApi.status().path("status").get("hunterProximity"));
+        as(game.spectator());
+        assertEquals("both", statusApi.status().path("status").get("hunterProximity").get(0).get("outdated").asText());
+        as(game.hunter());
+        assertFalse(statusApi.status().toString().contains("outdated"));
+        asOperator();
+        publish(session, 2, List.of(), List.of(hunters(game.anna(), lease, 0, null)));
         as(game.anna());
         assertEquals(json("{\"active\": true, \"startedAt\": \"" + T0 + "\", \"endsAt\": \""
                 + T0.plusSeconds(900) + "\", \"radiusMeters\": 150, \"watching\": true, \"huntersInside\": 0}"),
@@ -999,13 +1019,14 @@ public abstract class GameApiTest extends GameTestBase {
     private static GameProximityService.MemberInput row(GameMember member, String outsideSince, String liveAt,
                                                         String location, String lastFixAt, String expires) {
         return new GameProximityService.MemberInput(member.id(), outsideSince, liveAt, location, lastFixAt,
-                expires, null, null);
+                expires, null, null, null);
     }
 
     /** A monitoring row that only counts the hunters inside a hunter proximity joker's alert radius. */
     private static GameProximityService.MemberInput hunters(GameMember member, String expires, Integer inside,
                                                             String since) {
-        return new GameProximityService.MemberInput(member.id(), null, null, null, null, expires, inside, since);
+        return new GameProximityService.MemberInput(member.id(), null, null, null, null, expires, inside, since,
+                inside == null ? null : false);
     }
 
     private JsonNode publish(long session, long revision, List<GameProximityService.GrantInput> grants,

@@ -7,7 +7,7 @@ web app pinned by the `traccar-web` submodule.
 
 - **Server-owned sessions.** Game data model 2 stores sessions, stable member
   identities, tracker and account bindings, managed resources, and game state in
-  Traccar. The matching Tool requires game-session API version 17.
+  Traccar. The matching Tool requires game-session API version 18.
 - **Game control.** One Tool instance holds the server-wide controller lease, and
   one session can be running at a time. The server runs timetables, live uploads,
   hunter relays, and break timers even if the Tool disconnects. The Tool sends
@@ -25,7 +25,8 @@ web app pinned by the `traccar-web` submodule.
 - **Hunter proximity joker.** Players and supporters can use it, by request or
   through an operator. While it is on, the controlling Tool alerts its holder
   (in-app and push) when hunters come within the session's alert radius,
-  without saying who or where. The server starts it now and ends it at its
+  without saying who or where. It uses the last known locations, and the Game
+  page says when the result may be wrong because one is old. The server starts it now and ends it at its
   deadline, when its holder is caught or retired, or when an operator stops it.
   Its holder, operators and spectators see it; hunters never do.
 - **Game reset.** The controlling Tool can reset a stopped game to play the same
@@ -37,7 +38,8 @@ web app pinned by the `traccar-web` submodule.
   read access to nearby peers' trackers and show anonymous location circles to
   hunters and spectators. The Tool also publishes each proximity episode's
   phase and deadline and each participant's monitoring state (outside the
-  playing field, stale or missing GPS) under short leases.
+  playing field, stale or missing GPS) under short leases. A participant whose
+  location has not arrived for a while can get a push about it.
 - **Drawings.** Drawing access follows session membership. Players, supporters,
   and hunters can opt into sharing within their role. Spectators have read-only
   access to their session's drawings.

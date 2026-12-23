@@ -85,7 +85,8 @@ public class GameStatusService {
 
         /** What a participant's projection shows of these rows; {@code names} label the other members. */
         record Projected(List<GameStatus.ProximityEpisode> proximity, boolean exposed,
-                         GameStatus.Monitoring monitoring, Integer huntersInside, Instant huntersInsideSince) {
+                         GameStatus.Monitoring monitoring, Integer huntersInside, Instant huntersInsideSince,
+                         boolean huntersOutdated) {
         }
 
         static ProximityRows read(GameTransaction transaction, long session, Instant now) throws SQLException {
@@ -127,7 +128,8 @@ public class GameStatusService {
             GameProximityRepository.Member member = members.get(memberId);
             return new Projected(episodes(memberId, Map.of()), exposed.contains(memberId), monitoring(memberId),
                     member == null ? null : member.huntersInside(),
-                    member == null ? null : member.huntersInsideSince());
+                    member == null ? null : member.huntersInsideSince(),
+                    member != null && Boolean.TRUE.equals(member.huntersOutdated()));
         }
 
         /** The participants these rows concern. */
@@ -301,7 +303,7 @@ public class GameStatusService {
         /**
          * Why the Tool does not watch the distances of a member's hunter proximity joker now, or null while it does:
          * {@code gameStopped}, {@code noController} (no unexpired lease) or {@code ownGps} (the member's monitoring
-         * row reports stale or missing GPS), checked in that order.
+         * row reports a missing location), checked in that order. A stale location keeps being watched.
          */
         private String hunterProximityPaused(long memberId) {
             if (!active) {
@@ -311,8 +313,7 @@ public class GameStatusService {
                 return "noController";
             }
             GameProximityRepository.Member member = proximity.members().get(memberId);
-            if (member != null && member.location() != null
-                    && GameProximityService.LOCATIONS.contains(member.location())) {
+            if (member != null && GameProximityService.MISSING.equals(member.location())) {
                 return "ownGps";
             }
             return null;
@@ -328,7 +329,23 @@ public class GameStatusService {
             Integer inside = paused == null ? huntersInside(memberId) : null;
             return new GameStatus.HunterProximity(true, GameTime.text(row.startedAt()), GameTime.text(row.deadline()),
                     settings.hunterProximityRadiusMeters(), paused == null, paused, inside,
-                    huntersInsideSince(memberId, inside));
+                    huntersInsideSince(memberId, inside), paused == null ? outdated(memberId) : null);
+        }
+
+        /**
+         * Which old locations a watched joker's result relies on, from the member's unexpired monitoring row:
+         * {@code own} (the row says stale), {@code hunters} or {@code both}; null when all are fresh.
+         */
+        private String outdated(long memberId) {
+            GameProximityRepository.Member member = proximity.members().get(memberId);
+            if (member == null) {
+                return null;
+            }
+            boolean own = GameProximityService.STALE.equals(member.location());
+            if (Boolean.TRUE.equals(member.huntersOutdated())) {
+                return own ? "both" : "hunters";
+            }
+            return own ? "own" : null;
         }
 
         /**
@@ -497,7 +514,7 @@ public class GameStatusService {
                     Integer inside = watching ? huntersInside(member.id()) : null;
                     jokers.add(new GameStatus.MemberHunterProximity(member.id(), GameTime.text(row.startedAt()),
                             GameTime.text(row.deadline()), settings.hunterProximityRadiusMeters(), watching, inside,
-                            huntersInsideSince(member.id(), inside)));
+                            huntersInsideSince(member.id(), inside), watching ? outdated(member.id()) : null));
                 }
             }
             jokers.sort(Comparator.comparingLong(GameStatus.MemberHunterProximity::memberId));

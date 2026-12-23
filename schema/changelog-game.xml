@@ -1951,4 +1951,24 @@
     </sql>
   </changeSet>
 
+  <!--
+    Whether a hunter's location behind the hunters-inside count is old (silent-gps-plan.md 2.5): published exactly
+    with the count. The rows are two-minute leases, so those without the flag are dropped before the constraint.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_monitoring_members-huntersoutdated-clear">
+    <delete tableName="tc_game_monitoring_members" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_monitoring_members-huntersoutdated">
+    <addColumn tableName="tc_game_monitoring_members">
+      <column name="huntersoutdated" type="BOOLEAN" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_monitoring_outdated">
+    <sql>
+      ALTER TABLE tc_game_monitoring_members ADD CONSTRAINT ck_gm_monitoring_outdated
+        CHECK ((huntersinside IS NULL AND huntersoutdated IS NULL)
+          OR (huntersinside IS NOT NULL AND huntersoutdated IS NOT NULL))
+    </sql>
+  </changeSet>
+
 </databaseChangeLog>

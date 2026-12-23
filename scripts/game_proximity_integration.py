@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP proximity audit of game data model 2 (game-session API version 17) with isolated fixtures.
+"""Local MySQL/HTTP proximity audit of game data model 2 (game-session API version 18) with isolated fixtures.
 
 Grants are temporary read-only access between members of one session (by member, resolved to the recipient's
 account and the target's tracker), each with its episode's phase and deadline; circles are anonymous for hunters and
@@ -46,7 +46,7 @@ def announced(sockets):
 
 
 def audit_status_projection(session_id, endpoint, members, credentials, sockets):
-    """API version 17: grant phases and deadlines, members' monitoring rows and the status fields per role.
+    """API version 18: grant phases and deadlines, members' monitoring rows and the status fields per role.
 
     Players and supporters read their own episodes, circle and monitoring row and the live uploads they send or
     receive; hunters get none of it (the same projection and hash, no invalidation); spectators get everyone's.
@@ -76,7 +76,8 @@ def audit_status_projection(session_id, endpoint, members, credentials, sockets)
 
     def row(member_id, expires, outside=None, live_at=None, location=None, last_fix=None):
         return {"memberId": member_id, "outsideSince": outside, "liveAt": live_at, "location": location,
-                "lastFixAt": last_fix, "expiresAt": expires, "huntersInside": None, "huntersInsideSince": None}
+                "lastFixAt": last_fix, "expiresAt": expires, "huntersInside": None, "huntersInsideSince": None,
+                "huntersOutdated": None}
 
     def relisted(rows, expires):
         return [{**item, "expiresAt": expires} for item in rows]

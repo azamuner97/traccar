@@ -84,7 +84,7 @@ tags:
   - name: Game Sessions
     description: >-
       Sessions, settings, members, resource rows, documents (including the device list), timetable and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 17): each
+      (operators only). The game endpoints describe game data model 2 (game-session API version 18): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. Members are resolved from the caller's account; an account without membership gets 403 from
@@ -3977,7 +3977,7 @@ paths:
   /game-sessions/capabilities:
     get:
       operationId: getGameCapabilities
-      summary: The game-session API version (17)
+      summary: The game-session API version (18)
       tags: [Game Sessions]
       responses:
         '200':
@@ -7188,7 +7188,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 17
+          const: 18
     GameSessionSummary:
       type: object
       properties:
@@ -9024,12 +9024,16 @@ components:
         The caller's own hunter proximity joker, always present: {"active": false} while none is on (the other
         properties left out). An active one runs from startedAt until endsAt with the session's alert radius.
         watching is true only while the game runs, a Tool holds an unexpired controller lease and the caller's own
-        monitoring row reports neither stale nor missing GPS; otherwise pausedReason says why, checked in this order:
-        gameStopped, noController, ownGps. pausedReason is left out while watching. The deadline is absolute: time
-        passes while it is paused. huntersInside (how many hunters are inside the alert radius) and
+        monitoring row does not report a missing location; otherwise pausedReason says why, checked in this order:
+        gameStopped, noController, ownGps (a stale location keeps being watched, see outdated). pausedReason is left
+        out while watching. The deadline is absolute: time passes while it is paused. huntersInside (how many
+        hunters are inside the alert radius) and
         huntersInsideSince (when that count last went from 0 to more than 0, only while it is above 0) are present
         only while the joker is active, watching is true and the caller's unexpired monitoring row carries a count
         (GameProximityMemberInput.huntersInside); left out otherwise. They never say which hunters or how far.
+        outdated says that the result may be wrong because it relies on an old location: own (the caller's
+        monitoring row reports stale), hunters (the row's huntersOutdated is true) or both; left out while
+        everything is fresh and whenever watching is not true. It changes without an alert.
       required: [active]
       properties:
         active:
@@ -9053,12 +9057,20 @@ components:
           maximum: 1000
         huntersInsideSince:
           $ref: '#/components/schemas/Time'
+        outdated:
+          $ref: '#/components/schemas/GameHunterProximityOutdated'
+    GameHunterProximityOutdated:
+      type: string
+      description: >-
+        The old locations a watched hunter proximity joker relies on: the holder's own, at least one hunter's, or
+        both
+      enum: [own, hunters, both]
     GameMemberHunterProximity:
       type: object
       additionalProperties: false
       description: >-
-        A participant's hunter proximity joker that is on, for spectators; watching, huntersInside and
-        huntersInsideSince as in GameHunterProximityStatus. Hunters never receive it.
+        A participant's hunter proximity joker that is on, for spectators; watching, huntersInside,
+        huntersInsideSince and outdated as in GameHunterProximityStatus. Hunters never receive it.
       required: [memberId, startedAt, endsAt, watching]
       properties:
         memberId:
@@ -9079,6 +9091,8 @@ components:
           maximum: 1000
         huntersInsideSince:
           $ref: '#/components/schemas/Time'
+        outdated:
+          $ref: '#/components/schemas/GameHunterProximityOutdated'
     GameOwnLive:
       type: object
       description: >-
@@ -9135,7 +9149,8 @@ components:
     GameProximityPhase:
       type: string
       description: >-
-        `close`: the circle appears at `deadline`; `paused`: the countdown is frozen with `remainingSeconds` left;
+        `close`: the circle appears at `deadline`; `paused`: the countdown is frozen with `remainingSeconds` left
+        (the operator paused a participant, or one has no location; an old location does not pause it);
         `overdue`: the circle is due; `separating`: shared access ends at `deadline`
       enum: [close, paused, overdue, separating]
     GameProximityEpisode:
@@ -9170,10 +9185,14 @@ components:
         location:
           type: string
           enum: [stale, missing]
-          description: The GPS state; left out while fresh
+          description: >-
+            The GPS state, left out while fresh: stale, the last known location is older than the Tool's limit but
+            still counts; missing, there is no location that counts
         lastFixAt:
           $ref: '#/components/schemas/Time'
-          description: The last fix time of a stale location
+          description: >-
+            The time of the last known location: stale has one, missing only when that location is from before the
+            start of the running game
     GameMemberMonitoring:
       allOf:
         - type: object
@@ -9400,13 +9419,16 @@ components:
         Audiences: session (speedhunt, playerCaught, notificationTest; no members), hunters or nonHunters
         (speedhunt; participantProximityConsequence to hunters only), user (geofenceExit, liveTrackingStarted,
         liveTrackingStopped, liveTrackingTargetsChanged, participantProximityEnter, participantProximityExit,
-        participantProximityConsequence, hunterProximityEnter, hunterProximityClear; recipientMemberId equals
-        sourceMemberId and is a player, supporter or hunter, for hunterProximityEnter and hunterProximityClear a
-        player or supporter: the hunter proximity joker's holder) and liveHunter, livePlayer, liveSupporter or
+        participantProximityConsequence, hunterProximityEnter, hunterProximityClear, gpsSilent; recipientMemberId
+        equals sourceMemberId and is a player, supporter or hunter, for hunterProximityEnter and
+        hunterProximityClear a player or supporter: the hunter proximity joker's holder) and liveHunter,
+        livePlayer, liveSupporter or
         liveSpectator (livePingReceived, livePingEnded, livePingTargetsChanged; the recipient's role audience). Other
         combinations answer 400. hunterProximityEnter tells the holder that hunters came within the alert radius and
         how many, never who, where or how far; the Tool pushes it (subject "Hunter proximity").
-        hunterProximityClear (no push) tells that none is inside any more.
+        hunterProximityClear (no push) tells that none is inside any more. gpsSilent tells a player, supporter or
+        hunter that no location has arrived from their own tracker for a while; the Tool pushes it, also during a
+        break.
       properties:
         id:
           type: string
@@ -9552,9 +9574,12 @@ components:
         the GPS state `location` with the last fix time (only with a location), and/or for a holder whose hunter
         proximity joker the Tool watches the hunters inside its alert radius (`huntersInside`, 0-1000) with
         `huntersInsideSince`, when that count last went from 0 to more than 0: required (non-null) when
-        `huntersInside` is above 0, null or absent when it is 0 or null (400 otherwise). A row says at least one of
+        `huntersInside` is above 0, null or absent when it is 0 or null (400 otherwise). `huntersOutdated` says
+        whether that count relies on an old location of a hunter: required (non-null) with `huntersInside`, null or
+        absent without it (400 otherwise). A row says at least one of
         these (outside, location or a count). A row that only counts hunters is no monitoring state: it is left out
-        of GameMonitoring and the spectators' monitoring list. A change of only the count or its time is announced
+        of GameMonitoring and the spectators' monitoring list. A change of only the count, its time or
+        `huntersOutdated` is announced
         like any monitoring change (game-status to the member and the spectators, never hunters). Times are UTC
         (`...Z`).
       properties:
@@ -9571,6 +9596,9 @@ components:
         location:
           type: [string, 'null']
           enum: [stale, missing, null]
+          description: >-
+            stale, the last known location counts (or the game is stopped) but is older than the limit; missing, no
+            usable location, or only one from before the start of the running game
         lastFixAt:
           oneOf:
             - $ref: '#/components/schemas/Time'
@@ -9585,6 +9613,8 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
+        huntersOutdated:
+          type: [boolean, 'null']
     GameProximityCircleInput:
       type: object
       required: [id, latitude, longitude, diameterMeters, expiresAt, memberIds]

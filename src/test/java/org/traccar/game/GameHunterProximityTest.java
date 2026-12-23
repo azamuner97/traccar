@@ -481,7 +481,7 @@ public abstract class GameHunterProximityTest extends GameTestBase {
     // Status ------------------------------------------------------------------------------------------------
 
     @Test
-    void watchingPausesForAStoppedGameAMissingControllerAndOwnGps() throws Exception {
+    void watchingPausesForAStoppedGameAMissingControllerAndAMissingLocation() throws Exception {
         Game game = game();
         GameMember anna = game.anna();
         GameStatus.HunterProximity none = own(anna);
@@ -504,14 +504,19 @@ public abstract class GameHunterProximityTest extends GameTestBase {
         assertTrue(watched.watching());
         assertEquals(150, watched.radiusMeters());
 
+        // An old location keeps being watched; only a missing one pauses.
         monitoring(game, anna, GameProximityService.STALE);
-        assertEquals("ownGps", own(anna).pausedReason());
-        assertFalse(own(anna).watching());
+        assertTrue(own(anna).watching());
+        assertNull(own(anna).pausedReason());
+        assertEquals("own", own(anna).outdated());
         monitoring(game, anna, GameProximityService.MISSING);
         assertEquals("ownGps", own(anna).pausedReason());
+        assertFalse(own(anna).watching());
+        assertNull(own(anna).outdated());
         monitoring(game, anna, null);
         assertTrue(own(anna).watching());
-        monitoring(game, anna, GameProximityService.STALE);
+        assertNull(own(anna).outdated());
+        monitoring(game, anna, GameProximityService.MISSING);
         noLease();
         assertEquals("noController", own(anna).pausedReason());
         assertFalse(((GameStatus.SpectatorView) status.status(game.spectator().userId()).status())
@@ -583,8 +588,14 @@ public abstract class GameHunterProximityTest extends GameTestBase {
     /** A monitoring row of {@code member} until {@code expires} that counts the hunters inside, and nothing else. */
     private static GameProximityService.MemberInput inside(GameMember member, Instant expires, Integer count,
                                                            Instant since) {
-        return new GameProximityService.MemberInput(member.id(), null, null, null, null, expires.toString(), count,
-                since == null ? null : since.toString());
+        return row(member, null, expires, count, since, count == null ? null : false);
+    }
+
+    /** A watched holder's row: the location state, the count and whether a hunter's location is old. */
+    private static GameProximityService.MemberInput row(GameMember member, String location, Instant expires,
+                                                        Integer count, Instant since, Boolean huntersOutdated) {
+        return new GameProximityService.MemberInput(member.id(), null, null, location, null, expires.toString(),
+                count, since == null ? null : since.toString(), huntersOutdated);
     }
 
     /** Publishes the monitoring rows as the Tool's next proximity revision. */
@@ -609,16 +620,41 @@ public abstract class GameHunterProximityTest extends GameTestBase {
             assertStatus(400, () -> publish(game, invalid));
         }
         assertStatus(400, () -> publish(game, new GameProximityService.MemberInput(game.anna().id(), null, null, null,
-                null, lease.toString(), 1, "2026-01-15T12:59:00+01:00")));
+                null, lease.toString(), 1, "2026-01-15T12:59:00+01:00", false)));
+        // huntersOutdated belongs to a count: required with one, refused without.
+        for (var invalid : List.of(row(game.anna(), null, lease, 0, null, null),
+                row(game.anna(), null, lease, 2, since, null),
+                row(game.anna(), GameProximityService.STALE, lease, null, null, false),
+                row(game.anna(), GameProximityService.STALE, lease, null, null, true))) {
+            assertStatus(400, () -> publish(game, invalid));
+        }
         // Neither outside nor a location state, but a count: a watched holder inside the playing field.
         publish(game, inside(game.anna(), lease, 0, null), inside(game.ben(), lease, 1000, since),
                 new GameProximityService.MemberInput(game.sue().id(), T0.toString(), null, null, null,
-                        lease.toString(), null, null));
+                        lease.toString(), null, null, null));
         var rows = new GameProximityService(transactions, publisher).snapshot(game.session()).members();
         assertEquals(List.of(0, 1000), rows.stream().filter(row -> row.huntersInside() != null)
                 .map(GameProximityService.Member::huntersInside).toList());
         assertEquals(since, rows.stream().filter(row -> row.memberId() == game.ben().id()).findFirst().orElseThrow()
                 .huntersInsideSince());
+        assertEquals(java.util.Arrays.asList(false, false, null),
+                rows.stream().map(GameProximityService.Member::huntersOutdated).toList());
+        // The flag is part of the content: the same rows change nothing, a changed flag is a new revision.
+        GameProximityService proximity = new GameProximityService(transactions, publisher);
+        long revision = proximity.snapshot(game.session()).revision();
+        var same = List.of(inside(game.ben(), lease, 1, since));
+        var flagged = List.of(row(game.ben(), null, lease, 1, since, true));
+        assertEquals(revision + 1, proximity.replace(game.session(), revision, List.of(), List.of(), same)
+                .revision());
+        assertEquals(revision + 1, proximity.replace(game.session(), revision + 1, List.of(), List.of(), same)
+                .revision());
+        assertEquals(revision + 2, proximity.replace(game.session(), revision + 1, List.of(), List.of(), flagged)
+                .revision());
+        assertStatus(409, () -> proximity.replace(game.session(), revision + 1, List.of(), List.of(), same));
+        assertTrue(proximity.snapshot(game.session()).members().getFirst().huntersOutdated());
+        publish(game, inside(game.ben(), lease, 1, since),
+                new GameProximityService.MemberInput(game.sue().id(), T0.toString(), null, null, null,
+                        lease.toString(), null, null, null));
         // A row that only counts hunters is no monitoring state.
         assertNull(((GameStatus.PlayerView) status.status(game.anna().userId()).status()).monitoring());
         assertEquals(List.of(game.sue().id()), spectator(game).monitoring().stream()
@@ -641,7 +677,7 @@ public abstract class GameHunterProximityTest extends GameTestBase {
         // No row, or a row without a count: left out.
         assertNull(own(anna).huntersInside());
         publish(game, new GameProximityService.MemberInput(anna.id(), T0.toString(), null, null, null,
-                lease.toString(), null, null));
+                lease.toString(), null, null, null));
         assertNull(own(anna).huntersInside());
         assertFalse(JSON.writeValueAsString(own(anna)).contains("hunters"));
 
@@ -692,6 +728,60 @@ public abstract class GameHunterProximityTest extends GameTestBase {
         assertTrue(own(anna).watching());
         assertNull(own(anna).huntersInside());
         assertNull(spectator(game).hunterProximity().getFirst().huntersInside());
+        // The purge runs across sessions: leave nothing behind.
+        new GameProximityService(transactions, publisher).reset(game.session());
+    }
+
+    @Test
+    void outdatedNamesTheOldLocationsOfAWatchedJoker() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        byRequest(game, anna);
+        GameStatus.Status hunterBefore = status.status(game.hunter().userId());
+        Instant lease = T0.plusSeconds(120);
+        publish(game, row(anna, null, lease, 0, null, false));
+        assertNull(own(anna).outdated());
+        assertNull(spectator(game).hunterProximity().getFirst().outdated());
+        assertFalse(JSON.writeValueAsString(own(anna)).contains("outdated"));
+        assertFalse(JSON.writeValueAsString(spectator(game).hunterProximity()).contains("outdated"));
+
+        // Each change reaches the holder and the spectators, never hunters; a hunter's old location alone too.
+        record Case(String location, boolean hunters, String outdated) {
+        }
+        for (var item : List.of(new Case(null, true, "hunters"), new Case(GameProximityService.STALE, true, "both"),
+                new Case(GameProximityService.STALE, false, "own"), new Case(null, false, null))) {
+            publisher.clear();
+            publish(game, row(anna, item.location(), lease, 0, null, item.hunters()));
+            assertEquals(Set.of(anna.id(), game.spectator().id()), statusRecipients());
+            assertTrue(own(anna).watching());
+            assertEquals(0, own(anna).huntersInside());
+            assertEquals(item.outdated(), own(anna).outdated());
+            assertEquals(item.outdated(), spectator(game).hunterProximity().getFirst().outdated());
+        }
+
+        // A holder's row without a count still says that their own location is old.
+        publish(game, row(anna, GameProximityService.STALE, lease, null, null, null));
+        assertEquals("own", own(anna).outdated());
+
+        // Paused: left out, whatever the row says.
+        publish(game, row(anna, GameProximityService.STALE, lease, 1, T0, true));
+        noLease();
+        assertNull(own(anna).outdated());
+        assertNull(spectator(game).hunterProximity().getFirst().outdated());
+        lease(game.session(), EPOCH);
+        assertEquals("both", own(anna).outdated());
+        publish(game, row(anna, GameProximityService.MISSING, lease, 0, null, true));
+        assertEquals("ownGps", own(anna).pausedReason());
+        assertNull(own(anna).outdated());
+        assertNull(spectator(game).hunterProximity().getFirst().outdated());
+
+        // Hunters never see any of it.
+        publish(game, row(anna, GameProximityService.STALE, lease, 1, T0, true));
+        GameStatus.Status hunterAfter = status.status(game.hunter().userId());
+        assertEquals(hunterBefore.hash(), hunterAfter.hash());
+        assertFalse(JSON.writeValueAsString(hunterAfter).contains("outdated"));
+        // Others without the joker have no warning either.
+        assertNull(own(game.ben()).outdated());
         // The purge runs across sessions: leave nothing behind.
         new GameProximityService(transactions, publisher).reset(game.session());
     }
