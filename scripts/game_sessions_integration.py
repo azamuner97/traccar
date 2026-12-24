@@ -89,6 +89,7 @@ class Game:
         self.id = api.create_game_session(label, settings)
         self.label = label
         self.members, self.users, self.credentials, self.trackers, self.mirrors = {}, {}, {}, {}, {}
+        self.relay_mirrors = {}
         for key, role, name in roster:
             self.add(key, role, name)
 
@@ -107,6 +108,14 @@ class Game:
             self.mirrors[key] = mirror
         self.members[key], self.users[key], self.credentials[key] = member, user, credentials
         return member
+
+    def relay_mirror(self, key):
+        """The device that shows a player or supporter the hunter's position; made when first needed."""
+        if key not in self.relay_mirrors:
+            mirror = self.fixtures.device(f"{api.PREFIX}-hunter-to-{key}", attributes={"traccarToolMirror": True})
+            api.add_mirror(self.id, mirror["id"], self.member_id("hunter"), destination_member_id=self.member_id(key))
+            self.relay_mirrors[key] = mirror
+        return self.relay_mirrors[key]
 
     def member_id(self, key):
         return self.members[key]["id"]
@@ -621,8 +630,7 @@ def audit_jokers(game):
 
     # The Tool fulfils it with a relay intent carrying the request's completion: the server reads each hunter's
     # latest position and writes it with its own fix time; the request succeeds in the same transaction.
-    relay = game.fixtures.device(api.PREFIX + "-hunter-to-anna", attributes={"traccarToolMirror": True})
-    api.add_mirror(game.id, relay["id"], game.member_id("hunter"), destination_member_id=game.member_id("anna"))
+    relay = game.relay_mirror("anna")
     game.claim(request["id"])
     fix_time = (datetime.now(timezone.utc) - timedelta(minutes=3)).replace(microsecond=0)
     report_fix(game.trackers["hunter"], 47.3, 8.6, fix_time)
@@ -1258,9 +1266,8 @@ def audit_live_uploads(game):
     """The server runs live uploads and relays: a manual live upload and a live hunter relay keep running while no
     Tool holds the lease, the relay uses its joker with its first tick that delivers, hunters keep seeing the live
     share, each step is a live or relay execution event the Tool catches up on, and the stops end them."""
-    anna, ben, hunter = game.member_id("anna"), game.member_id("ben"), game.member_id("hunter")
-    relay_mirror = game.fixtures.device(api.PREFIX + "-hunter-to-ben", attributes={"traccarToolMirror": True})
-    api.add_mirror(game.id, relay_mirror["id"], hunter, destination_member_id=ben)
+    anna, ben = game.member_id("anna"), game.member_id("ben")
+    relay_mirror = game.relay_mirror("ben")
     game.change("ben", "hunterPositions", 1)
     used = game.inventory("ben", "hunterPositions")["used"]
     last = api.request("GET", f"/game-sessions/{game.id}/timetable")["execution"]["lastEventId"] or 0
@@ -1667,8 +1674,7 @@ def audit_one_off_pings(tool_source, game):
     game.end_run("sue")
 
     # A one-off relay through the Tool's relay service: one joker, used with the delivery, and a server record.
-    relay_mirror = game.fixtures.device(api.PREFIX + "-hunter-to-sue", attributes={"traccarToolMirror": True})
-    api.add_mirror(game.id, relay_mirror["id"], hunter, destination_member_id=sue)
+    relay_mirror = game.relay_mirror("sue")
     game.change("sue", "hunterPositions", 1)
     state = HunterRelayRuntimeState()
     relay = HunterRelayActionService(
@@ -1691,9 +1697,8 @@ def audit_one_off_pings(tool_source, game):
     assert len(records) == 1 and records[0]["reservationId"] and records[0]["hunters"] == 1, records
 
     # A group hunter ping Sue asked for: her own group by default, then both participant groups.
-    ben = game.member_id("ben")
-    ben_mirror = game.fixtures.device(api.PREFIX + "-hunter-to-ben", attributes={"traccarToolMirror": True})
-    api.add_mirror(game.id, ben_mirror["id"], hunter, destination_member_id=ben)
+    ben, others = game.member_id("ben"), ("anna", "ben")
+    mirrors = {key: game.relay_mirror(key)["id"] for key in ("sue", *others)}
     game.change("sue", "groupHunterPing", 2)
     assert game.own_jokers("sue")["groupHunterPingRecipients"] == "ownGroup"
 
@@ -1708,15 +1713,21 @@ def audit_one_off_pings(tool_source, game):
         return outcome, {item["recipientMemberId"] for item in api.request(
             "GET", f"/game-sessions/{game.id}/snapshot")["state"]["relays"] if item["requestId"] == asked["id"]}
 
+    def shown(key):
+        """The hunter's latitude as a participant sees it, if any arrived."""
+        positions = api.request("GET", f"/positions?deviceId={mirrors[key]}")
+        return positions[-1]["latitude"] if positions else None
+
     outcome, reached = group_ping(47.415)
     assert outcome.status == "sent" and reached == {sue}, (outcome, reached)
     assert game.inventory("sue", "groupHunterPing")["used"] == 1
-    assert not api.request("GET", f"/positions?deviceId={ben_mirror['id']}"), "Ben is in the other group"
+    assert shown("sue") == 47.415
+    assert all(shown(key) != 47.415 for key in others), "Anna and Ben are in the other group"
     rules = api.request("GET", f"/game-sessions/{game.id}")["settings"]["settings"]["game_settings"]
     api.config(game.id, {**rules, "group_hunter_ping_recipients": "bothGroups"})
     outcome, reached = group_ping(47.418)
-    assert outcome.status == "sent" and reached == {sue, ben}, (outcome, reached)
-    assert api.request("GET", f"/positions?deviceId={ben_mirror['id']}")[-1]["latitude"] == 47.418
+    assert outcome.status == "sent" and reached == {sue, *map(game.member_id, others)}, (outcome, reached)
+    assert {shown(key) for key in mirrors} == {47.418}
     assert game.inventory("sue", "groupHunterPing")["used"] == 2
 
     # Ben, whom Sue's group ping reached, is told by an alert with a push that Sue used the joker; nobody else is.
@@ -1733,9 +1744,9 @@ def audit_one_off_pings(tool_source, game):
     assert delivered["alerts"] == [{"alertId": alert["id"], "created": True}], delivered
     assert [(item["memberId"], item["status"]) for item in delivered["pushes"]] == [(ben, "queued")], delivered
     for key in ("ben", "sue", "hunter"):
-        shown = [item["message"] for item in api.page(game.id, game.credentials[key], limit=100)["items"]
-                 if item["type"] == "hunterPositionsReceived"]
-        assert shown == ([alert["message"]] if key == "ben" else []), (key, shown)
+        messages = [item["message"] for item in api.page(game.id, game.credentials[key], limit=100)["items"]
+                    if item["type"] == "hunterPositionsReceived"]
+        assert messages == ([alert["message"]] if key == "ben" else []), (key, messages)
     game.effects(expected=400, notifications={"generation": generation, "alerts": [told(hunter)]})
 
     # A lost answer: the delivery committed, its response never arrived, and control changed meanwhile. The Tool
