@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 @Singleton
@@ -91,8 +92,13 @@ public class NotificatorTraccar extends Notificator {
     @Override
     public CompletableFuture<Void> sendAsync(
             User user, NotificationMessage shortMessage, Event event, Position position) {
+        return sendExcept(user, shortMessage, Set.of()).thenApply(skipped -> null);
+    }
+
+    /** Sends to the user's phones except those with an {@code excluded} token; answers how many it left out. */
+    public CompletableFuture<Integer> sendExcept(User user, NotificationMessage shortMessage, Set<String> excluded) {
         if (!user.hasAttribute("notificationTokens")) {
-            return CompletableFuture.completedFuture(null);
+            return CompletableFuture.completedFuture(0);
         }
 
         NotificationObject item = new NotificationObject();
@@ -100,8 +106,14 @@ public class NotificatorTraccar extends Notificator {
         item.body = shortMessage.digest();
         item.sound = "default";
 
-        String[] tokenArray = user.getString("notificationTokens").split("[, ]");
-        List<String> registrationTokens = new ArrayList<>(Arrays.asList(tokenArray));
+        List<String> registrationTokens = new ArrayList<>(
+                Arrays.asList(user.getString("notificationTokens").split("[, ]")));
+        String[] tokenArray = registrationTokens.stream()
+                .filter(token -> !excluded.contains(token)).toArray(String[]::new);
+        int skipped = registrationTokens.size() - tokenArray.length;
+        if (tokenArray.length == 0) {
+            return CompletableFuture.completedFuture(skipped);
+        }
 
         Message message = new Message();
         message.type = "manager";
@@ -121,7 +133,7 @@ public class NotificatorTraccar extends Notificator {
                     String errorCode = error.getString("code");
                     if (errorCode.equals("messaging/invalid-argument")
                             || errorCode.equals("messaging/registration-token-not-registered")) {
-                        failedTokens.add(registrationTokens.get(i));
+                        failedTokens.add(tokenArray[i]);
                     }
                     LOGGER.warn("Push user {} error - {}", user.getId(), error.getString("message"));
                 }
@@ -142,7 +154,7 @@ public class NotificatorTraccar extends Notificator {
                     LOGGER.warn("Notification token cleanup error", e);
                 }
             }
-        });
+        }).thenApply(done -> skipped);
     }
 
 }

@@ -601,6 +601,11 @@ public class ConnectionManager implements BroadcastInterface {
         set.add(listener);
     }
 
+    /** Whether the user has an open app or browser page: a WebSocket connection. */
+    public synchronized boolean connected(long userId) {
+        return listeners.containsKey(userId);
+    }
+
     public synchronized void removeListener(long userId, UpdateListener listener) {
         var set = listeners.get(userId);
         set.remove(listener);

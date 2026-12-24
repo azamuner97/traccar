@@ -11,6 +11,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -29,8 +32,9 @@ public abstract class GameEffectsTest extends GameTestBase {
     private GameJokerService jokers;
     private GameStateFixture state;
     private GameNotificationService notifications;
-    private final List<String> sent = new ArrayList<>();
+    private final List<String> sent = new CopyOnWriteArrayList<>();
     private final List<Long> failing = new ArrayList<>();
+    private final Set<Long> connected = ConcurrentHashMap.newKeySet();
     private GamePushOutbox outbox;
 
     @Override
@@ -45,20 +49,60 @@ public abstract class GameEffectsTest extends GameTestBase {
         jokers = new GameJokerService(transactions, publisher);
         state = new GameStateFixture(transactions, mapper, publisher);
         notifications = new GameNotificationService(transactions, publisher);
-        outbox = new GamePushOutbox(transactions, (userId, notificator, subject, message) -> {
-            if (failing.contains(userId)) {
-                throw new IllegalStateException("Notificator unavailable");
-            }
-            sent.add(userId + ":" + notificator + ":" + message);
-        }, () -> publisher);
+        outbox = outbox(Duration.ofHours(1));
     }
 
     @AfterEach
-    void resetClock() {
+    void reset() {
         clock.set(T0);
+        sent.clear();
+        failing.clear();
+        connected.clear();
     }
 
     // Helpers -----------------------------------------------------------------------------------------------
+
+    /** An outbox whose pushes wait this long for a connected app; every account has the phones "one" and "two". */
+    private GamePushOutbox outbox(Duration wait) {
+        return new GamePushOutbox(transactions, new GamePushOutbox.Sender() {
+            @Override
+            public int send(long userId, String notificator, String subject, String message, Set<String> shownOn) {
+                if (failing.contains(userId)) {
+                    throw new IllegalStateException("Notificator unavailable");
+                }
+                List<String> phones = Stream.of("one", "two").filter(phone -> !shownOn.contains(phone)).toList();
+                sent.add(userId + ":" + notificator + ":" + message + (shownOn.isEmpty() ? "" : phones));
+                return 2 - phones.size();
+            }
+
+            @Override
+            public boolean connected(long userId) {
+                return connected.contains(userId);
+            }
+        }, () -> publisher, wait);
+    }
+
+    /** Queues an alert of a member with its push, and answers the push's row. */
+    private long alertPush(Game game, GameMember member, String alertId) throws Exception {
+        String generation = notifications.initialize(game.session()).generation();
+        var alert = new GameNotificationService.Alert(alertId, "geofenceExit", "user", T0.toString(), "UTC", alertId,
+                member.id(), member.id());
+        return deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null,
+                new GameEffectsService.NotificationInput(generation, List.of(alert)),
+                List.of(new GameEffectsService.PushInput(member.id(), null, alertId, null, alertId)), null, null,
+                null)).pushes().getFirst().id();
+    }
+
+    private String pushStatus(long row) throws Exception {
+        return text("SELECT status FROM tc_game_push_outbox WHERE id = ?", row);
+    }
+
+    private void awaitSent(long row) throws Exception {
+        for (int i = 0; i < 200 && !GamePushOutbox.SENT.equals(pushStatus(row)); i++) {
+            Thread.sleep(25);
+        }
+        assertEquals(GamePushOutbox.SENT, pushStatus(row));
+    }
 
     /** A running session whose players and supporters have mirrors to hunters and players. */
     private record Game(long session, GameMember anna, GameMember ben, GameMember hunter, long annaToHunters,
@@ -628,6 +672,51 @@ public abstract class GameEffectsTest extends GameTestBase {
                 new GameEffectsService.NotificationInput(UUID.randomUUID().toString(), List.of(alert)), null, null,
                 null, null)));
         assertEquals(List.of(), reconcile(game.session()));
+    }
+
+    @Test
+    void aPushLeavesOutThePhoneWhoseAppShowsItsAlert() throws Exception {
+        Game game = game();
+        long anna = game.anna().userId();
+        long ben = game.ben().userId();
+        long first = alertPush(game, game.anna(), "shown-1");
+        long second = alertPush(game, game.ben(), "shown-1b");
+        // Only the account's own report of this very alert counts, and only for the phone that sent it.
+        outbox.shown(ben, "shown-1", "one");
+        outbox.shown(anna, "shown-1", "one");
+        outbox.shown(ben, "another", "one");
+        assertEquals(2, outbox.sendQueued());
+        assertEquals(List.of(anna + ":traccar:shown-1[two]", ben + ":traccar:shown-1b"), sent);
+        assertEquals("Not pushed to 1 phone(s) whose open app already showed the alert",
+                text("SELECT detail FROM tc_game_push_outbox WHERE id = ?", first));
+        assertNull(text("SELECT detail FROM tc_game_push_outbox WHERE id = ?", second));
+        assertEquals(GamePushOutbox.SENT, pushStatus(first));
+    }
+
+    @Test
+    void onlyAnAlertsPushToAConnectedAccountWaits() throws Exception {
+        Game game = game();
+        connected.add(game.anna().userId().longValue());
+        long waiting = alertPush(game, game.anna(), "wait-1");
+        long plain = deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null, null,
+                List.of(new GameEffectsService.PushInput(game.anna().id(), null, "No alert", null, null)), null, null,
+                null)).pushes().getFirst().id();
+        long offline = alertPush(game, game.ben(), "wait-2");
+        outbox.dispatch(List.of(waiting, plain, offline));
+        awaitSent(offline);
+        awaitSent(plain);
+        assertEquals(GamePushOutbox.QUEUED, pushStatus(waiting));
+
+        // The report arrives while the push waits; without one, the push goes to every phone after the wait.
+        GamePushOutbox shortly = outbox(Duration.ofMillis(300));
+        long unreported = alertPush(game, game.anna(), "wait-3");
+        shortly.dispatch(List.of(waiting, unreported));
+        shortly.shown(game.anna().userId(), "wait-1", "one");
+        shortly.shown(game.anna().userId(), "wait-1", "two");
+        awaitSent(waiting);
+        awaitSent(unreported);
+        assertEquals(List.of(game.anna().userId() + ":traccar:wait-1[]",
+                game.anna().userId() + ":traccar:wait-3"), sent.subList(2, sent.size()));
     }
 
     @Test

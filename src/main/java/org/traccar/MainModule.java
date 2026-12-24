@@ -103,6 +103,7 @@ import org.traccar.helper.WebHelper;
 import org.traccar.mail.LogMailManager;
 import org.traccar.mail.MailManager;
 import org.traccar.mail.SmtpMailManager;
+import org.traccar.session.ConnectionManager;
 import org.traccar.session.cache.CacheManager;
 import org.traccar.sms.HttpSmsClient;
 import org.traccar.sms.SmsManager;
@@ -148,8 +149,9 @@ public class MainModule extends AbstractModule {
 
     @Singleton
     @Provides
-    public static GamePushOutbox.Sender provideGamePushSender(Storage storage, NotificatorManager notificators) {
-        return GamePushOutbox.traccarSender(storage, notificators);
+    public static GamePushOutbox.Sender provideGamePushSender(
+            Storage storage, NotificatorManager notificators, ConnectionManager connectionManager) {
+        return GamePushOutbox.traccarSender(storage, notificators, connectionManager);
     }
 
     @Singleton

@@ -382,7 +382,7 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source, 
         assert len(activations) == 1 and set(activations[0]["newly_exposed_members"]) == set(trackers)
         episode = activations[0]["episode_id"]
         sharing_ids = {f"{episode}-sharing-{tracker}" for tracker in trackers}
-        message = ("Your approximate location is now being shared with hunters and spectators "
+        message = ("Your approximate location is now being shared with hunters "
                    "because you remained too close to another participant. Please move apart.")
         for key in credentials:
             history = api.page(session_id, credentials[key])["items"]
@@ -576,7 +576,7 @@ def main(tool_source=None, skip_restart=False):
             personal = {**payload, "alert": {
                 "id": "sharing-" + key, "type": "participantProximityConsequence", "audience": "user",
                 "occurredAt": occurred, "timeZone": "UTC",
-                "message": "Your approximate location is now being shared with hunters and spectators "
+                "message": "Your approximate location is now being shared with hunters "
                            "because you remained too close to another participant. Please move apart.",
                 "recipientMemberId": members[key]["id"], "sourceMemberId": members[key]["id"]}}
             assert api.request("POST", "/game-notifications", personal)["created"]

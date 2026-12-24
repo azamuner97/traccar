@@ -2004,4 +2004,11 @@
       constraintName="uq_gm_logs_entrykey" />
   </changeSet>
 
+  <!-- The alert a push belongs to: a phone whose open app already shows that alert gets no push of it. -->
+  <changeSet author="traccar-tool" id="tc_game_push_outbox-alertid">
+    <addColumn tableName="tc_game_push_outbox">
+      <column name="alertid" type="VARCHAR(64)" />
+    </addColumn>
+  </changeSet>
+
 </databaseChangeLog>

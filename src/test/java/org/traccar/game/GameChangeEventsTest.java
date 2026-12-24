@@ -127,10 +127,11 @@ abstract class GameChangeEventsTest extends GameTestBase {
         timetables = new GameTimetableService(transactions, mapper, publisher);
         effects = effectsService();
         logs = new GameLogService(transactions, publisher);
-        outbox = new GamePushOutbox(transactions, (userId, notificator, subject, message) -> {
+        outbox = new GamePushOutbox(transactions, (userId, notificator, subject, message, shownOn) -> {
             if (pushError != null) {
                 throw new IllegalStateException(pushError);
             }
+            return 0;
         }, () -> publisher);
         alice = (int) insert("INSERT INTO tc_users (name, email) VALUES (?, ?)", "Alice",
                 "alice-" + UUID.randomUUID() + "@example.test");

@@ -198,13 +198,14 @@ public class GameApiFenceTest {
     @Test
     void notificationAndProximityWritesAreAlwaysFencedAndMemberRequestsNever() throws Exception {
         for (String write : List.of("POST game-notifications", "POST game-notifications/session/6",
-                "POST game-notifications/session/6/reset", "PUT game-proximity/session/6",
-                "POST game-proximity/session/6/reset")) {
+                "POST game-notifications/session/6/reset", "PUT game-notifications/shown",
+                "PUT game-proximity/session/6", "POST game-proximity/session/6/reset")) {
             assertTrue(fenced(write), write);
         }
         for (String write : List.of("POST game-requests", "POST game-requests/9/cancel",
                 "POST game-jokers/reservations/4/cancel", "POST game-sessions/6/events/test",
-                "POST game-controller/release", "GET game-sessions/5/snapshot", "GET game-status")) {
+                "POST game-controller/release", "GET game-sessions/5/snapshot", "GET game-status",
+                "POST game-notifications/shown")) {
             assertFalse(fenced(write), write);
         }
     }

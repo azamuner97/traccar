@@ -26,6 +26,7 @@ import org.traccar.game.GameOperation;
 import org.traccar.game.GamePingEngine;
 import org.traccar.game.GamePlanInvalidation;
 import org.traccar.game.GameProximityService;
+import org.traccar.game.GamePushOutbox;
 import org.traccar.game.GameRequest;
 import org.traccar.game.GameRequestService;
 import org.traccar.game.GameResetService;
@@ -56,6 +57,8 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -93,6 +96,7 @@ public abstract class GameApiTest extends GameTestBase {
     private GameNotificationResource notificationsApi;
     private GameProximityResource proximityApi;
     private GameTimetableService timetables;
+    private final GamePushOutbox outbox = mock(GamePushOutbox.class);
 
     @Override
     protected Set<GameBindingHook> hooks() {
@@ -107,7 +111,7 @@ public abstract class GameApiTest extends GameTestBase {
                 timetables = new GameTimetableService(transactions, mapper, publisher),
                 new GameDocumentService(transactions, mapper, cipher()), new GameLogService(transactions, publisher),
                 new GameDeviceListService(transactions, mapper),
-                effectsService(),
+                effectsService(), outbox,
                 new GameNotificationService(transactions, publisher), new GameProximityService(transactions, publisher),
                 new GameResetService(transactions, new GameProximityService(transactions, publisher), publisher),
                 new GameExecutionService(transactions, new GameControllerService(transactions, 30, 5, null,
@@ -598,7 +602,8 @@ public abstract class GameApiTest extends GameTestBase {
         caller = user();
         for (Executable call : List.<Executable>of(statusApi::status, statusApi::speedhunt,
                 statusApi::speedhuntHistory, () -> requestsApi.list(0), jokersApi::own, timetableApi::timetable,
-                () -> notificationsApi.list(null, null, null, 0), proximityApi::circles, proximityApi::access)) {
+                () -> notificationsApi.list(null, null, null, 0), proximityApi::circles, proximityApi::access,
+                () -> notificationsApi.shown(new GameNotificationResource.ShownRequest("alert", "phone")))) {
             assertCode(403, call);
         }
     }
@@ -926,6 +931,23 @@ public abstract class GameApiTest extends GameTestBase {
         assertCode(403, () -> jokersApi.cancel(annaReservation));
         assertEquals(1, timetableApi.timetable().size());
         assertEquals(game.anna().id(), timetableApi.timetable().get(0).get("memberId").asLong());
+    }
+
+    @Test
+    void aMemberReportsTheAlertTheirOwnPhoneShows() throws Exception {
+        Game game = game();
+        as(game.anna());
+        notificationsApi.shown(new GameNotificationResource.ShownRequest("exit-anna", "phone:1_a-b"));
+        verify(outbox).shown(game.anna().userId(), "exit-anna", "phone:1_a-b");
+        for (var request : new GameNotificationResource.ShownRequest[] {null,
+                new GameNotificationResource.ShownRequest(null, "phone"),
+                new GameNotificationResource.ShownRequest("alert", null),
+                new GameNotificationResource.ShownRequest("not an id", "phone"),
+                new GameNotificationResource.ShownRequest("alert", " "),
+                new GameNotificationResource.ShownRequest("alert", "one,two")}) {
+            assertCode(400, () -> notificationsApi.shown(request));
+        }
+        verifyNoMoreInteractions(outbox);
     }
 
     @Test

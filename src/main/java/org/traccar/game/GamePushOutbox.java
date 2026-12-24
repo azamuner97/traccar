@@ -6,6 +6,8 @@
  */
 package org.traccar.game;
 
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import jakarta.inject.Singleton;
@@ -15,6 +17,8 @@ import org.slf4j.LoggerFactory;
 import org.traccar.model.User;
 import org.traccar.notification.NotificationMessage;
 import org.traccar.notification.NotificatorManager;
+import org.traccar.notificators.NotificatorTraccar;
+import org.traccar.session.ConnectionManager;
 import org.traccar.storage.Storage;
 import org.traccar.storage.query.Columns;
 import org.traccar.storage.query.Condition;
@@ -22,9 +26,13 @@ import org.traccar.storage.query.Request;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Sends the pushes that effects deliveries queue (tc_game_push_outbox), after their commit, one attempt per
@@ -33,6 +41,10 @@ import java.util.concurrent.Executors;
  * {@code uncertain} and are never retried, because a repeated push could reach the recipient twice. A repeated
  * delivery ID never queues its pushes again ({@link GameEffectsService}). A push that failed or became uncertain has a
  * {@code push} event in the transaction that records it.
+ *
+ * <p>The phone app shows a push that arrives while it is open as a bar of its own, below the banner with the same
+ * text. The open app therefore reports the alerts it shows ({@link #shown}), and an alert's push waits a moment for
+ * that report and leaves the reporting phone out. Without a report the push goes to every phone, so none is lost.
  */
 @Singleton
 public class GamePushOutbox {
@@ -48,60 +60,130 @@ public class GamePushOutbox {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(GamePushOutbox.class);
 
-    /** Delivers one push; throws when the notificator reports a failure. */
+    /** How long a push waits for an open app to report its alert ({@link #shown}). */
+    private static final Duration WAIT = Duration.ofSeconds(3);
+
+    /** Delivers pushes to an account's phones. */
     @FunctionalInterface
     public interface Sender {
-        void send(long userId, String notificator, String subject, String message) throws Exception;
+        /**
+         * Delivers one push to the account's phones except those whose push token is in {@code shownOn}; answers how
+         * many it left out and throws when the notificator reports a failure.
+         */
+        int send(long userId, String notificator, String subject, String message, Set<String> shownOn)
+                throws Exception;
+
+        /** Whether an app of the account may be open: one is connected. */
+        default boolean connected(long userId) {
+            return false;
+        }
+    }
+
+    private record ShownAlert(long userId, String alertId) {
     }
 
     private record Row(long id, long gameSessionId, Long recipientMemberId, String recipientLabel, Long userId,
-                       String notificator, String subject, String message) {
+                       String notificator, String subject, String message, String alertId) {
     }
 
     private static final String ROWS = "SELECT id, gamesessionid, recipientmemberid, recipientlabel, userid,"
-            + " notificator, subject, message FROM tc_game_push_outbox";
+            + " notificator, subject, message, alertid FROM tc_game_push_outbox";
 
     private final GameTransactions transactions;
     private final Sender sender;
     private final Provider<GamePublisher> publisher;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
+    private final Duration wait;
+    private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "game-push-outbox-2");
         thread.setDaemon(true);
         return thread;
     });
+    /** The phones (push tokens) on whose screen an alert was, for as long as its push may still wait. */
+    private final Cache<ShownAlert, Set<String>> shown = CacheBuilder.newBuilder()
+            .expireAfterWrite(Duration.ofMinutes(1)).maximumSize(10_000).build();
 
     /** The publisher comes from a provider, because the server's publisher dispatches this outbox. */
     @Inject
     public GamePushOutbox(GameTransactions transactions, Sender sender, Provider<GamePublisher> publisher) {
+        this(transactions, sender, publisher, WAIT);
+    }
+
+    GamePushOutbox(
+            GameTransactions transactions, Sender sender, Provider<GamePublisher> publisher, Duration wait) {
         this.transactions = transactions;
         this.sender = sender;
         this.publisher = publisher;
+        this.wait = wait;
     }
 
     private static Row row(ResultSet rows) throws SQLException {
         return new Row(rows.getLong("id"), rows.getLong("gamesessionid"),
                 GameTransaction.longOrNull(rows, "recipientmemberid"), rows.getString("recipientlabel"),
                 GameTransaction.longOrNull(rows, "userid"), rows.getString("notificator"), rows.getString("subject"),
-                rows.getString("message"));
+                rows.getString("message"), rows.getString("alertid"));
     }
 
     /** The sender of the server: the recipient account's notificator, refusing deleted or disabled accounts. */
-    public static Sender traccarSender(Storage storage, NotificatorManager notificators) {
-        return (userId, notificator, subject, message) -> {
-            User user = storage.getObject(User.class, new Request(
-                    new Columns.All(), new Condition.Equals("id", userId)));
-            if (user == null || user.getTemporary() || user.getDisabled()) {
-                throw new IllegalStateException("The recipient account no longer exists or is disabled");
+    public static Sender traccarSender(Storage storage, NotificatorManager notificators,
+                                       ConnectionManager connections) {
+        return new Sender() {
+            @Override
+            public int send(long userId, String notificator, String subject, String message, Set<String> shownOn)
+                    throws Exception {
+                User user = storage.getObject(User.class, new Request(
+                        new Columns.All(), new Condition.Equals("id", userId)));
+                if (user == null || user.getTemporary() || user.getDisabled()) {
+                    throw new IllegalStateException("The recipient account no longer exists or is disabled");
+                }
+                var push = new NotificationMessage(subject, message, message, true);
+                var target = notificators.getNotificator(notificator);
+                if (target instanceof NotificatorTraccar phones) {
+                    return phones.sendExcept(user, push, shownOn).get();
+                }
+                target.sendAsync(user, push, null, null).get();
+                return 0;
             }
-            notificators.getNotificator(notificator).sendAsync(
-                    user, new NotificationMessage(subject, message, message, true), null, null).get();
+
+            @Override
+            public boolean connected(long userId) {
+                return connections.connected(userId);
+            }
         };
     }
 
-    /** Sends the given queued pushes in the background, in order. */
+    /**
+     * An app shows this alert on the phone with this push token: a push of the alert that still waits leaves that
+     * phone out, because the phone app would show the same text a second time. The account's other phones get it.
+     */
+    public void shown(long userId, String alertId, String token) {
+        shown.asMap().computeIfAbsent(new ShownAlert(userId, alertId), key -> ConcurrentHashMap.newKeySet())
+                .add(token);
+    }
+
+    /**
+     * Sends the given queued pushes in the background, in order. An alert's push to an account with a connected app
+     * waits {@link #WAIT}, so that an open app can report the alert first; every other push goes at once.
+     */
     public void dispatch(List<Long> ids) {
         if (!ids.isEmpty()) {
-            executor.submit(() -> ids.forEach(this::attempt));
+            executor.submit(() -> ids.forEach(id -> {
+                if (mayBeShown(id)) {
+                    executor.schedule(() -> attempt(id), wait.toMillis(), TimeUnit.MILLISECONDS);
+                } else {
+                    attempt(id);
+                }
+            }));
+        }
+    }
+
+    private boolean mayBeShown(long id) {
+        try {
+            return transactions.read(transaction -> transaction.first(ROWS + " WHERE id = ?", GamePushOutbox::row, id))
+                    .filter(row -> row.alertId() != null && row.userId() != null && sender.connected(row.userId()))
+                    .isPresent();
+        } catch (Exception error) {
+            LOGGER.warn("Game push {} could not be read; it does not wait", id, error);
+            return false;
         }
     }
 
@@ -200,7 +282,13 @@ public class GamePushOutbox {
             if (row.userId() == null) {
                 throw new IllegalStateException("The recipient account was deleted");
             }
-            sender.send(row.userId(), row.notificator(), row.subject(), row.message());
+            Set<String> shownOn = row.alertId() == null ? null
+                    : shown.getIfPresent(new ShownAlert(row.userId(), row.alertId()));
+            int skipped = sender.send(row.userId(), row.notificator(), row.subject(), row.message(),
+                    shownOn == null ? Set.of() : Set.copyOf(shownOn));
+            if (skipped > 0) {
+                detail = "Not pushed to " + skipped + " phone(s) whose open app already showed the alert";
+            }
         } catch (Exception error) {
             Throwable cause = error.getCause() != null ? error.getCause() : error;
             status = FAILED;

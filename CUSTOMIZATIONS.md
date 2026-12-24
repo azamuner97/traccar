@@ -40,7 +40,9 @@ web app pinned by the `traccar-web` submodule.
   written with the change it reports, so the log has it whatever caused it.
   Only administrators read it; it holds no passwords and no account addresses.
 - **Alerts and proximity.** The server archives game alerts by audience and
-  queues native pushes. Proximity can temporarily grant players and supporters
+  queues native pushes. A phone whose open app already shows an alert gets no
+  push of it; for that, a push waits 3 seconds while an app or browser of the
+  account is connected. Proximity can temporarily grant players and supporters
   read access to nearby peers' trackers and show anonymous location circles to
   hunters and spectators. The Tool also publishes each proximity episode's
   phase and deadline and each participant's monitoring state (outside the

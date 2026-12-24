@@ -321,12 +321,12 @@ public class GameEffectsService {
                 continue;
             }
             long id = transaction.insert("INSERT INTO tc_game_push_outbox (deliveryrowid, gamesessionid,"
-                    + " recipientmemberid, userid, recipientlabel, notificator, subject, message, status, createdat)"
-                    + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rowId, sessionId, member.get().id(),
+                    + " recipientmemberid, userid, recipientlabel, notificator, subject, message, alertid, status,"
+                    + " createdat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rowId, sessionId, member.get().id(),
                     member.get().userId(), member.get().displayName(),
                     push.notificator() == null ? "traccar" : push.notificator(),
-                    push.subject() == null ? "" : push.subject(), push.message(), GamePushOutbox.QUEUED,
-                    transaction.now());
+                    push.subject() == null ? "" : push.subject(), push.message(), push.alertId(),
+                    GamePushOutbox.QUEUED, transaction.now());
             queued.add(id);
             pushes.add(new PushOutcome(id, member.get().id(), GamePushOutbox.QUEUED, null));
         }

@@ -5689,6 +5689,39 @@ paths:
           $ref: '#/components/responses/Conflict'
         '423':
           $ref: '#/components/responses/Locked'
+  /game-notifications/shown:
+    post:
+      operationId: reportShownGameNotification
+      summary: The member's phone app shows this alert; the alert's push leaves that phone out
+      description: >-
+        For members, never fenced. The phone app shows a push that arrives while it is open as a bar of its own,
+        with the text of the web app's banner. The web app therefore reports the alerts it shows there. An alert's
+        push to an account with an open connection waits 3 seconds for the report; every other push goes at once.
+        The report concerns only the caller's own pushes and only the phone with this push token. Too late, or about
+        an unknown alert, it changes nothing.
+      tags: [Game Notifications]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [alertId, token]
+              properties:
+                alertId:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{1,64}$'
+                token:
+                  type: string
+                  description: The push token this phone registered
+                  maxLength: 4096
+      responses:
+        '204':
+          description: Noted
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/NoMembership'
   /game-notifications/session/{id}:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
