@@ -20,7 +20,9 @@ web app pinned by the `traccar-web` submodule.
   latest position once: one to its holder only, the group hunter ping to its
   holder and the others of the holder's group, or of both participant groups
   (session setting `group_hunter_ping_recipients`). Caught people get nothing;
-  a joker is used only if at least one position reached someone.
+  a joker is used only if at least one position reached someone. Everyone the
+  group hunter ping reached, except its holder, gets an alert with a push that
+  names the holder.
 - **Joker durations.** Break and hunter proximity jokers get their duration
   when they are granted, prefilled from the session's default; a participant can
   hold jokers of the same type with different durations, and a break lasts its

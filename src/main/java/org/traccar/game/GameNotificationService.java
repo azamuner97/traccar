@@ -31,8 +31,8 @@ import java.util.UUID;
  * <p>Audiences: {@code session} alerts reach every member, {@code hunters}/{@code nonHunters} a role
  * group (spectators count as hunters), {@code user} alerts one player, supporter or hunter about their own tracker
  * ({@code gpsSilent}: no location from it for a while; {@code playingFieldChanged}: its geofence is new, changed or
- * gone; hunter proximity alerts only a player or supporter), and live-recipient alerts one recipient about another
- * participant whose positions they receive.
+ * gone; hunter proximity alerts and {@code hunterPositionsReceived} only a player or supporter), and live-recipient
+ * alerts one recipient about another participant whose positions they receive.
  */
 @Singleton
 public class GameNotificationService {
@@ -40,13 +40,17 @@ public class GameNotificationService {
     /** Hunter proximity joker alerts: to its holder, a player or supporter (hunter-proximity-joker-plan.md §5.6). */
     public static final String HUNTER_PROXIMITY_ENTER = "hunterProximityEnter";
     public static final String HUNTER_PROXIMITY_CLEAR = "hunterProximityClear";
-    private static final Set<String> HUNTER_PROXIMITY_TYPES = Set.of(HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR);
+    /** To each player or supporter a group hunter ping reached, except its holder; the message names the holder. */
+    public static final String HUNTER_POSITIONS_RECEIVED = "hunterPositionsReceived";
+    private static final Set<String> PARTICIPANT_TYPES = Set.of(
+            HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED);
 
     private static final Set<String> SESSION_TYPES = Set.of("speedhunt", "playerCaught", "notificationTest");
     private static final Set<String> TARGETED_TYPES = Set.of(
             "geofenceExit", "liveTrackingStarted", "liveTrackingStopped", "liveTrackingTargetsChanged",
             "participantProximityEnter", "participantProximityExit", "participantProximityConsequence",
-            HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, "gpsSilent", "playingFieldChanged");
+            HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED, "gpsSilent",
+            "playingFieldChanged");
     private static final Set<String> LIVE_RECIPIENT_TYPES = Set.of(
             "livePingReceived", "livePingEnded", "livePingTargetsChanged");
     private static final Map<String, String> LIVE_AUDIENCES = Map.of(
@@ -265,8 +269,8 @@ public class GameNotificationService {
                 if (GameMember.SPECTATOR.equals(recipient.role())) {
                     throw GameErrors.invalid("Targeted notifications reach players, supporters and hunters");
                 }
-                if (HUNTER_PROXIMITY_TYPES.contains(alert.type()) && !GameMember.hasState(recipient.role())) {
-                    throw GameErrors.invalid("Hunter proximity alerts reach players and supporters");
+                if (PARTICIPANT_TYPES.contains(alert.type()) && !GameMember.hasState(recipient.role())) {
+                    throw GameErrors.invalid("Alerts about hunters reach players and supporters");
                 }
             } else if (!liveRecipientAudience(recipient.role()).equals(alert.audience())
                     || !GameMember.hasState(source.role())) {

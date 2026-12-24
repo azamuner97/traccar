@@ -402,6 +402,35 @@ public abstract class GameScheduleTest extends GameTestBase {
     }
 
     @Test
+    void hunterPositionsReceivedReachesPlayersAndSupportersOnly() throws Exception {
+        long session = session();
+        GameMember anna = plan(session, "player", "Anna");
+        GameMember sue = plan(session, "supporter", "Sue");
+        GameMember hunter = plan(session, "hunter", "Hugo");
+        GameMember spectator = plan(session, "spectator");
+        String generation = notifications.initialize(session).generation();
+        for (GameMember member : List.of(anna, sue)) {
+            String id = "group-ping-7-" + member.id();
+            assertTrue(notifications.create(session, generation,
+                    alert(id, "hunterPositionsReceived", "user", member.id(), member.id())).created());
+            // The same group ping is told once.
+            assertFalse(notifications.create(session, generation,
+                    alert(id, "hunterPositionsReceived", "user", member.id(), member.id())).created());
+            assertEquals(List.of(id), notifications.list(session, null, null, 100, member).items().stream()
+                    .map(GameNotificationService.Entry::id).toList(), member.label());
+        }
+        for (var item : List.of(
+                alert("a", "hunterPositionsReceived", "user", hunter.id(), hunter.id()),
+                alert("b", "hunterPositionsReceived", "user", spectator.id(), spectator.id()),
+                alert("c", "hunterPositionsReceived", "user", anna.id(), sue.id()),
+                alert("d", "hunterPositionsReceived", "nonHunters", null, null),
+                alert("e", "hunterPositionsReceived", "session", null, null))) {
+            assertStatus(400, () -> notifications.create(session, generation, item));
+        }
+        assertEquals(List.of(), notifications.list(session, null, null, 100, hunter).items());
+    }
+
+    @Test
     void aResetDeletesTheSessionsHistory() throws Exception {
         long session = session();
         var state = notifications.initialize(session);

@@ -1603,6 +1603,8 @@ def audit_one_off_pings(tool_source, game):
     import requests
     from traccar_game_manager.application.game_actions.relay import (
         HunterRelayActionService, HunterRelayRuntimeState)
+    from traccar_game_manager.application.live_session.notifications import (
+        create_game_alert, hunter_positions_received_message)
     from traccar_game_manager.application.tracking.manual import ManualUploadSelection, ManualUploadService
     from traccar_game_manager.application.tracking.pings import effects as ping_effects
     from traccar_game_manager.application.tracking.pings import participant_ping, ping_outcomes
@@ -1716,6 +1718,25 @@ def audit_one_off_pings(tool_source, game):
     assert outcome.status == "sent" and reached == {sue, ben}, (outcome, reached)
     assert api.request("GET", f"/positions?deviceId={ben_mirror['id']}")[-1]["latitude"] == 47.418
     assert game.inventory("sue", "groupHunterPing")["used"] == 2
+
+    # Ben, whom Sue's group ping reached, is told by an alert with a push that Sue used the joker; nobody else is.
+    message = hunter_positions_received_message("Sue", {})
+    generation = api.request("POST", f"/game-notifications/session/{game.id}", {})["generation"]
+
+    def told(member_id):
+        return create_game_alert("hunterPositionsReceived", "user", message, alert_id=f"group-ping-audit-{member_id}",
+                                 recipient_member_id=member_id, source_member_id=member_id)
+
+    alert = told(ben)
+    delivered = game.effects(notifications={"generation": generation, "alerts": [alert]}, pushes=[
+        {"memberId": ben, "subject": "Hunter positions", "message": alert["message"], "alertId": alert["id"]}])
+    assert delivered["alerts"] == [{"alertId": alert["id"], "created": True}], delivered
+    assert [(item["memberId"], item["status"]) for item in delivered["pushes"]] == [(ben, "queued")], delivered
+    for key in ("ben", "sue", "hunter"):
+        shown = [item["message"] for item in api.page(game.id, game.credentials[key], limit=100)["items"]
+                 if item["type"] == "hunterPositionsReceived"]
+        assert shown == ([alert["message"]] if key == "ben" else []), (key, shown)
+    game.effects(expected=400, notifications={"generation": generation, "alerts": [told(hunter)]})
 
     # A lost answer: the delivery committed, its response never arrived, and control changed meanwhile. The Tool
     # looks it up under the new epoch and never sends it again.

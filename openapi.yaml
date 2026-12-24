@@ -9563,8 +9563,9 @@ components:
         (speedhunt; participantProximityConsequence to hunters only), user (geofenceExit, liveTrackingStarted,
         liveTrackingStopped, liveTrackingTargetsChanged, participantProximityEnter, participantProximityExit,
         participantProximityConsequence, hunterProximityEnter, hunterProximityClear, gpsSilent,
-        playingFieldChanged; recipientMemberId equals sourceMemberId and is a player, supporter or hunter, for
-        hunterProximityEnter and hunterProximityClear a player or supporter: the hunter proximity joker's holder) and liveHunter,
+        playingFieldChanged, hunterPositionsReceived; recipientMemberId equals sourceMemberId and is a player,
+        supporter or hunter, for hunterPositionsReceived a player or supporter, for hunterProximityEnter and
+        hunterProximityClear a player or supporter: the hunter proximity joker's holder) and liveHunter,
         livePlayer, liveSupporter or
         liveSpectator (livePingReceived, livePingEnded, livePingTargetsChanged; the recipient's role audience). Other
         combinations answer 400. hunterProximityEnter tells the holder that hunters came within the alert radius and
@@ -9573,7 +9574,9 @@ components:
         hunter that no location has arrived from their own tracker for a while; the Tool pushes it, also during a
         break. playingFieldChanged tells a player, supporter or hunter that the playing field (geofence) of their own
         tracker is new, has another boundary or was removed while the game runs; the Tool pushes it (subject
-        "Playing field").
+        "Playing field"). hunterPositionsReceived tells each player or supporter a group hunter ping reached, except
+        the holder of its joker, that they received the hunters' positions and who used the joker; the Tool pushes it
+        (subject "Hunter positions").
       properties:
         id:
           type: string
