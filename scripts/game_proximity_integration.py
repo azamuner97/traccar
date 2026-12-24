@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP proximity audit of game data model 2 (game-session API version 19) with isolated fixtures.
+"""Local MySQL/HTTP proximity audit of game data model 2 (game-session API version 20) with isolated fixtures.
 
 Grants are temporary read-only access between members of one session (by member, resolved to the recipient's
 account and the target's tracker), each with its episode's phase and deadline; circles are anonymous for hunters and
@@ -47,7 +47,7 @@ def announced(sockets):
 
 
 def audit_status_projection(session_id, endpoint, members, credentials, sockets):
-    """API version 19: grant phases and deadlines, members' monitoring rows and the status fields per role.
+    """API version 20: grant phases and deadlines, members' monitoring rows and the status fields per role.
 
     Players and supporters read their own episodes, circle and monitoring row and the live uploads they send or
     receive; hunters get none of it (the same projection and hash, no invalidation); spectators get everyone's.

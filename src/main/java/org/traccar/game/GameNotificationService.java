@@ -30,8 +30,9 @@ import java.util.UUID;
  *
  * <p>Audiences: {@code session} alerts reach every member, {@code hunters}/{@code nonHunters} a role
  * group (spectators count as hunters), {@code user} alerts one player, supporter or hunter about their own tracker
- * ({@code gpsSilent}: no location from it for a while; hunter proximity alerts only a player or supporter), and
- * live-recipient alerts one recipient about another participant whose positions they receive.
+ * ({@code gpsSilent}: no location from it for a while; {@code playingFieldChanged}: its geofence is new, changed or
+ * gone; hunter proximity alerts only a player or supporter), and live-recipient alerts one recipient about another
+ * participant whose positions they receive.
  */
 @Singleton
 public class GameNotificationService {
@@ -45,7 +46,7 @@ public class GameNotificationService {
     private static final Set<String> TARGETED_TYPES = Set.of(
             "geofenceExit", "liveTrackingStarted", "liveTrackingStopped", "liveTrackingTargetsChanged",
             "participantProximityEnter", "participantProximityExit", "participantProximityConsequence",
-            HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, "gpsSilent");
+            HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, "gpsSilent", "playingFieldChanged");
     private static final Set<String> LIVE_RECIPIENT_TYPES = Set.of(
             "livePingReceived", "livePingEnded", "livePingTargetsChanged");
     private static final Map<String, String> LIVE_AUDIENCES = Map.of(

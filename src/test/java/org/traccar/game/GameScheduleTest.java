@@ -379,6 +379,29 @@ public abstract class GameScheduleTest extends GameTestBase {
     }
 
     @Test
+    void playingFieldChangedReachesPlayersSupportersAndHuntersAboutTheirOwnTracker() throws Exception {
+        long session = session();
+        GameMember anna = plan(session, "player", "Anna");
+        GameMember sue = plan(session, "supporter", "Sue");
+        GameMember hunter = plan(session, "hunter", "Hugo");
+        GameMember spectator = plan(session, "spectator");
+        String generation = notifications.initialize(session).generation();
+        for (GameMember member : List.of(anna, sue, hunter)) {
+            String id = "field-" + member.id();
+            assertTrue(notifications.create(session, generation,
+                    alert(id, "playingFieldChanged", "user", member.id(), member.id())).created());
+            assertEquals(List.of(id), notifications.list(session, null, null, 100, member).items().stream()
+                    .map(GameNotificationService.Entry::id).toList(), member.label());
+        }
+        for (var item : List.of(
+                alert("a", "playingFieldChanged", "user", spectator.id(), spectator.id()),
+                alert("b", "playingFieldChanged", "user", anna.id(), sue.id()),
+                alert("c", "playingFieldChanged", "session", null, null))) {
+            assertStatus(400, () -> notifications.create(session, generation, item));
+        }
+    }
+
+    @Test
     void aResetDeletesTheSessionsHistory() throws Exception {
         long session = session();
         var state = notifications.initialize(session);

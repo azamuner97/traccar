@@ -7246,7 +7246,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 19
+          const: 20
     GameSessionSummary:
       type: object
       properties:
@@ -9500,16 +9500,18 @@ components:
         Audiences: session (speedhunt, playerCaught, notificationTest; no members), hunters or nonHunters
         (speedhunt; participantProximityConsequence to hunters only), user (geofenceExit, liveTrackingStarted,
         liveTrackingStopped, liveTrackingTargetsChanged, participantProximityEnter, participantProximityExit,
-        participantProximityConsequence, hunterProximityEnter, hunterProximityClear, gpsSilent; recipientMemberId
-        equals sourceMemberId and is a player, supporter or hunter, for hunterProximityEnter and
-        hunterProximityClear a player or supporter: the hunter proximity joker's holder) and liveHunter,
+        participantProximityConsequence, hunterProximityEnter, hunterProximityClear, gpsSilent,
+        playingFieldChanged; recipientMemberId equals sourceMemberId and is a player, supporter or hunter, for
+        hunterProximityEnter and hunterProximityClear a player or supporter: the hunter proximity joker's holder) and liveHunter,
         livePlayer, liveSupporter or
         liveSpectator (livePingReceived, livePingEnded, livePingTargetsChanged; the recipient's role audience). Other
         combinations answer 400. hunterProximityEnter tells the holder that hunters came within the alert radius and
         how many, never who, where or how far; the Tool pushes it (subject "Hunter proximity").
         hunterProximityClear (no push) tells that none is inside any more. gpsSilent tells a player, supporter or
         hunter that no location has arrived from their own tracker for a while; the Tool pushes it, also during a
-        break.
+        break. playingFieldChanged tells a player, supporter or hunter that the playing field (geofence) of their own
+        tracker is new, has another boundary or was removed while the game runs; the Tool pushes it (subject
+        "Playing field").
       properties:
         id:
           type: string

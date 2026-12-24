@@ -268,8 +268,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(19), sessionsApi.capabilities());
-        assertEquals(19, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(20), sessionsApi.capabilities());
+        assertEquals(20, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
