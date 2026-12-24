@@ -33,6 +33,10 @@ import java.util.TreeSet;
  * <p>Timed jokers ({@link #TIMED_TYPES}) have a duration, fixed when they are granted: their inventories, reservations
  * and ledger entries are kept per type and duration (whole seconds, 1 to {@value #MAX_DURATION_SECONDS}). Other
  * types and the pool store duration 0 ({@link #UNTIMED}).
+ *
+ * <p>The limit jokers of transport and buildings ({@link GameTransport#TYPES}) are rows of the member inventories and
+ * the ledger too, in the unit of their limit, but not of {@link #MEMBER_TYPES}: they are only granted and revoked, and
+ * {@link GameTransportCounter} calculates what is left of them.
  */
 public final class GameJokerRepository {
 

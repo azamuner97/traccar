@@ -31,6 +31,8 @@ public interface GamePublisher {
     String TIMETABLE = "game-timetable";
     String NOTIFICATIONS = "game-notifications";
     String PROXIMITY = "game-proximity";
+    /** Rides and building visits: private to their member, the spectators and the operators, never the hunters. */
+    String TRANSPORT = "game-transport";
     /** Entries of the Tool were added to the session log ({@link #operators}). */
     String LOG = "game-log";
 

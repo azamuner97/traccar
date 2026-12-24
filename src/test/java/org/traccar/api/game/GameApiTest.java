@@ -37,6 +37,7 @@ import org.traccar.game.GameState;
 import org.traccar.game.GameStatusService;
 import org.traccar.game.GameTestBase;
 import org.traccar.game.GameTimetableService;
+import org.traccar.game.GameTransportService;
 import org.traccar.model.Device;
 import org.traccar.model.User;
 import org.traccar.storage.Storage;
@@ -96,6 +97,7 @@ public abstract class GameApiTest extends GameTestBase {
     private GameTimetableResource timetableApi;
     private GameNotificationResource notificationsApi;
     private GameProximityResource proximityApi;
+    private GameTransportResource transportApi;
     private GameTimetableService timetables;
     private final GamePushOutbox outbox = mock(GamePushOutbox.class);
 
@@ -114,6 +116,7 @@ public abstract class GameApiTest extends GameTestBase {
                 new GameDeviceListService(transactions, mapper),
                 effectsService(), outbox,
                 new GameNotificationService(transactions, publisher), new GameProximityService(transactions, publisher),
+                new GameTransportService(transactions, publisher),
                 new GameResetService(transactions, new GameProximityService(transactions, publisher), publisher),
                 new GameExecutionService(transactions, new GameControllerService(transactions, 30, 5, null,
                         publisher), publisher)));
@@ -148,6 +151,12 @@ public abstract class GameApiTest extends GameTestBase {
             }
         });
         notificationsApi = wire(new GameNotificationResource() {
+            @Override
+            protected long getUserId() {
+                return caller;
+            }
+        });
+        transportApi = wire(new GameTransportResource() {
             @Override
             protected long getUserId() {
                 return caller;
@@ -265,16 +274,16 @@ public abstract class GameApiTest extends GameTestBase {
     }
 
     private JsonNode grant(long session, GameMember member, String type, int quantity) throws Exception {
-        return sessionsApi.changeJokers(session, new GameJokerService.Change(member == null ? null : member.id(),
-                type, quantity, null, "test"));
+        return (JsonNode) sessionsApi.changeJokers(session, new GameJokerService.Change(
+                member == null ? null : member.id(), type, quantity, null, "test")).getEntity();
     }
 
     // Operators ---------------------------------------------------------------------------------------------
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(21), sessionsApi.capabilities());
-        assertEquals(21, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(22), sessionsApi.capabilities());
+        assertEquals(22, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -291,8 +300,8 @@ public abstract class GameApiTest extends GameTestBase {
                 new GameSessionResource.DocumentUpdate(0L, 5, json("{}"))));
         assertCode(400, () -> sessionsApi.updateSettings(session,
                 new GameSessionResource.DocumentUpdate(null, 5, json("{}"))));
-        JsonNode updated = sessionsApi.updateSettings(session, new GameSessionResource.DocumentUpdate(1L, 6,
-                json("{\"game_settings\": {}}")));
+        JsonNode updated = (JsonNode) sessionsApi.updateSettings(session, new GameSessionResource.DocumentUpdate(1L, 6,
+                json("{\"game_settings\": {}}"))).getEntity();
         assertEquals(2, updated.path("settings").path("revision").asLong());
         assertEquals(6, updated.path("settings").path("schemaVersion").asInt());
 
@@ -1251,6 +1260,131 @@ public abstract class GameApiTest extends GameTestBase {
         publisher.clear();
         assertEquals(3, proximityApi.reset(session).get("revision").asLong());
         assertTrue(publisher.invalidations.isEmpty());
+    }
+
+    // Transport and buildings -------------------------------------------------------------------------------
+
+    private static JsonNode body(Response response) {
+        assertEquals(200, response.getStatus());
+        return (JsonNode) response.getEntity();
+    }
+
+    /** The JSON of a refusal, with its codes checked. */
+    private static JsonNode refusal(Response response, String... codes) {
+        assertEquals(422, response.getStatus());
+        assertEquals("application/json", response.getMediaType().toString());
+        JsonNode body = (JsonNode) response.getEntity();
+        assertEquals(List.of(codes), body.get("errors").findValuesAsText("code"));
+        assertEquals(body.get("errors").get(0).get("message"), body.get("message"));
+        return body;
+    }
+
+    private Response enterTransport(String type, Integer stations, GameTransportService.LeaveFirst leave)
+            throws Exception {
+        return transportApi.enter(new GameTransportService.Enter(type, stations, null, null,
+                UUID.randomUUID().toString().replace("-", ""), leave));
+    }
+
+    @Test
+    void transportAnswersEachRoleAsDocumented() throws Exception {
+        long session = session("{\"transport\": {\"publicTransport\": {\"active\": true, \"limit\": \"stations\","
+                + " \"player_amount\": 6}, \"building\": {\"active\": true, \"limit\": \"minutes\","
+                + " \"player_amount\": 30, \"player_visit_amount\": 15, \"on_exceeded\": \"automatic\"}}}");
+        lease(session, EPOCH);
+        clock.advance(Duration.ofMinutes(10));
+        GameMember anna = members.bindTracker(session, members.bindAccount(session,
+                plan(session, "player", "Anna").id(), user()).id(), device());
+        GameMember carl = members.bindAccount(session, plan(session, "supporter", "Carl").id(), user());
+        GameMember hunter = bound(session, "hunter");
+        GameMember spectator = bound(session, "spectator");
+        publisher.clear();
+
+        JsonNode granted = body(sessionsApi.changeJokers(session, new GameJokerService.Change(anna.id(),
+                "publicTransport", 3, null, "Lost their way")));
+        assertEquals(json("{\"memberId\": " + anna.id() + ", \"type\": \"publicTransport\", \"unit\": \"stations\","
+                + " \"limit\": 6, \"granted\": 3, \"allowed\": 9, \"used\": 0, \"left\": 9, \"available\": 3,"
+                + " \"grantable\": true}"), json(granted.toString()));
+
+        as(anna);
+        JsonNode ride = body(enterTransport("publicTransport", 4, null));
+        long rideId = ride.get("entryId").asLong();
+        clock.advance(Duration.ofSeconds(150));
+        long visitId = body(enterTransport("building", null, new GameTransportService.LeaveFirst(rideId, 7)))
+                .get("entryId").asLong();
+        clock.advance(Duration.ofMinutes(5));
+        JsonNode own = transportApi.own();
+        String first = "{\"id\": " + rideId + ", \"memberId\": " + anna.id() + ", \"type\": \"publicTransport\","
+                + " \"enteredAt\": \"2026-01-15T12:10:00Z\", \"leftAt\": \"2026-01-15T12:12:30Z\", \"stations\": 7,"
+                + " \"countedSeconds\": 150, \"timeLimitAt\": null, \"overFrom\": null, \"createdBy\": \"member\","
+                + " \"changedBy\": \"Anna\", \"changedAt\": \"2026-01-15T12:12:30Z\", \"revision\": 2}";
+        String second = "{\"id\": " + visitId + ", \"memberId\": " + anna.id() + ", \"type\": \"building\","
+                + " \"enteredAt\": \"2026-01-15T12:12:30Z\", \"leftAt\": null, \"stations\": null,"
+                + " \"countedSeconds\": 300, \"timeLimitAt\": \"2026-01-15T12:27:30Z\", \"overFrom\": null,"
+                + " \"createdBy\": \"member\", \"changedBy\": null, \"changedAt\": null, \"revision\": 1}";
+        String totals = "{\"memberId\": " + anna.id() + ", \"type\": \"publicTransport\", \"unit\": \"stations\","
+                + " \"limit\": 6, \"jokers\": 3, \"allowed\": 9, \"used\": 7, \"left\": 2, \"visitLimit\": null,"
+                + " \"over\": false, \"rides\": 1, \"stations\": 7, \"missingStations\": 0,"
+                + " \"countedSeconds\": 150}, {\"memberId\": " + anna.id() + ", \"type\": \"building\","
+                + " \"unit\": \"minutes\", \"limit\": 1800, \"jokers\": 0, \"allowed\": 1800, \"used\": 300,"
+                + " \"left\": 1500, \"visitLimit\": 900, \"over\": false, \"rides\": 1, \"stations\": 0,"
+                + " \"missingStations\": 0, \"countedSeconds\": 300}";
+        String types = "[{\"type\": \"publicTransport\", \"unit\": \"stations\", \"onExceeded\": \"operator\"},"
+                + " {\"type\": \"building\", \"unit\": \"minutes\", \"onExceeded\": \"automatic\"}]";
+        String person = "{\"memberId\": " + anna.id() + ", \"name\": \"Anna\", \"role\": \"player\","
+                + " \"number\": 1, \"totals\": [" + totals + "], \"entries\": [" + first + ", " + second + "]}";
+        assertEquals(json("{\"gameSessionId\": " + session + ", \"memberId\": " + anna.id() + ","
+                + " \"role\": \"player\", \"serverTime\": \"2026-01-15T12:17:30Z\", \"running\": true,"
+                + " \"types\": " + types + ", \"members\": [" + person + "]}"), json(own.toString()));
+
+        JsonNode refused = refusal(enterTransport("publicTransport", 1, null), "openEntry");
+        assertEquals(json(second), json(refused.get("errors").get(0).get("entry").toString()));
+        assertFalse(refusal(enterTransport("taxi", null, null), "inactive").get("errors").get(0).has("entry"));
+
+        as(spectator);
+        JsonNode everyone = transportApi.own();
+        assertEquals("spectator", everyone.get("role").asText());
+        assertEquals(json(person), json(everyone.get("members").get(0).toString()));
+        assertEquals(carl.id(), everyone.get("members").get(1).get("memberId").asLong());
+        assertEquals(2, everyone.get("members").size());
+        assertCode(403, () -> enterTransport("building", null, null));
+        assertCode(403, () -> sessionsApi.transport(session));
+        as(hunter);
+        assertCode(403, () -> transportApi.own());
+        assertCode(403, () -> enterTransport("building", null, null));
+
+        asOperator();
+        JsonNode overview = sessionsApi.transport(session);
+        assertEquals("[{\"startedAt\":\"2026-01-15T12:00:00Z\",\"stoppedAt\":null}]",
+                overview.get("runPeriods").toString());
+        assertEquals(json("[" + first + ", " + second + "]"), json(overview.get("entries").toString()));
+        assertEquals(4, overview.get("totals").size());
+        assertEquals(overview, ((JsonNode) sessionsApi.snapshot(session).getEntity()).get("transport"));
+
+        // An operator adds, corrects and deletes, with a preview first.
+        String entered = "2026-01-15T12:01:00Z";
+        JsonNode preview = body(sessionsApi.previewTransport(session, new GameTransportService.PreviewInput(null,
+                anna.id(), "publicTransport", entered, "2026-01-15T12:05:00Z", 4, null)));
+        assertTrue(preview.get("totals").get(0).get("over").asBoolean());
+        assertFalse(preview.get("asks").asBoolean());
+        long added = body(sessionsApi.addTransport(session, new GameTransportService.Add(anna.id(), "publicTransport",
+                entered, "2026-01-15T12:05:00Z", 4, "key-1"))).get("entryId").asLong();
+        body(sessionsApi.editTransport(session, added, new GameTransportService.Edit(1L, "publicTransport", entered,
+                "2026-01-15T12:06:00Z", 1)));
+        JsonNode outdated = refusal(sessionsApi.editTransport(session, added, new GameTransportService.Edit(1L,
+                "publicTransport", entered, "2026-01-15T12:07:00Z", 1)), "changed");
+        assertEquals(2, outdated.get("errors").get(0).get("entry").get("revision").asInt());
+        refusal(sessionsApi.deleteTransport(session, added, 1L), "changed");
+        assertEquals(2, body(sessionsApi.deleteTransport(session, added, 2L)).get("entries").size());
+        assertCode(404, () -> sessionsApi.deleteTransport(session, added, 2L));
+
+        // The refusals of jokers and settings have the same shape.
+        refusal(sessionsApi.changeJokers(session, new GameJokerService.Change(carl.id(), "building", 1, null, null)),
+                "noLimit");
+        refusal(sessionsApi.updateSettings(session, new GameSessionResource.DocumentUpdate(1L, 1,
+                json("{\"game_settings\": {}}"))), "limitInUse", "limitInUse");
+        as(anna);
+        body(transportApi.leave(visitId, new GameTransportService.Leave(null, null)));
+        body(transportApi.stations(rideId, new GameTransportService.Stations(2)));
     }
 
 }

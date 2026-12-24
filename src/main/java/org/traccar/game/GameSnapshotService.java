@@ -41,7 +41,8 @@ public class GameSnapshotService {
 
     /**
      * {@code game} is the session's game state (running or stopped). {@code requests} are the open requests;
-     * {@code fakePlans} the plans of reserved fake ping jokers (planned breaks are break rows of {@code state}).
+     * {@code fakePlans} the plans of reserved fake ping jokers (planned breaks are break rows of {@code state});
+     * {@code transport} the rides and building visits.
      */
     public record Snapshot(long gameSessionId, long revision, Instant readAt, GameExecutionService.State game,
                            GameSessionService.Session session, List<GameMember> members, Resources resources,
@@ -49,7 +50,8 @@ public class GameSnapshotService {
                            List<GameJokerRepository.Plan> fakePlans, GameTimetableService.Timetable timetable,
                            GameDocumentService.Document geofencePlans,
                            List<GameDocumentService.Checkpoint> checkpoints,
-                           GameNotificationService.State notifications, GameProximityService.Snapshot proximity) {
+                           GameNotificationService.State notifications, GameProximityService.Snapshot proximity,
+                           GameTransportService.Overview transport) {
     }
 
     private final GameTransactions transactions;
@@ -89,7 +91,8 @@ public class GameSnapshotService {
                     GameDocumentService.geofencePlans(transaction, objectMapper, sessionId),
                     GameDocumentService.checkpoints(transaction, objectMapper, sessionId),
                     GameNotificationService.state(transaction, sessionId).orElse(null),
-                    GameProximityService.read(transaction, sessionId, transaction.now()));
+                    GameProximityService.read(transaction, sessionId, transaction.now()),
+                    GameTransportService.overview(transaction, sessionId));
         });
     }
 

@@ -29,7 +29,7 @@ public class GameSessionService {
     public static final int MAX_SETTINGS_LENGTH = 8 * 1024 * 1024;
 
     /** The game-session API version; a Tool that expects another version stops at connection to this server. */
-    public static final int API_VERSION = 21;
+    public static final int API_VERSION = 22;
     /** The operators' WebSocket invalidation of the session list. */
     public static final String SESSIONS_INVALIDATION = "game-sessions";
 
@@ -148,7 +148,8 @@ public class GameSessionService {
     /**
      * Replaces the settings based on the revision they were loaded with. A retry of the update that already
      * succeeded answers the current state. Clearing the alert radius answers 409 while a member holds, has reserved
-     * or has on a hunter proximity joker.
+     * or has on a hunter proximity joker. Changing what a transport or building limit counts is refused while the
+     * limit is in use ({@link GameTransport.Refused}).
      */
     public Session updateSettings(long id, long expectedRevision, int schemaVersion, JsonNode settings)
             throws Exception {
@@ -169,10 +170,14 @@ public class GameSessionService {
                     && GameJokerService.hunterProximityInUse(transaction, id)) {
                 throw GameErrors.conflict(GameJokerService.RADIUS_IN_USE);
             }
+            GameTransport.Settings previous = GameSettings.of(current.settings().settings()).transport();
+            GameTransport.Settings transport = GameSettings.of(settings).transport();
+            GameTransportService.checkSettings(transaction, id, previous, transport);
             GameSessionRepository.updateSettings(transaction, id, revision + 1, schemaVersion, serialized);
             if (GameChangeEvents.started(transaction, id)) {
                 GameChangeEvents.settingsChanged(transaction, publisher, id, current.settings().settings(), settings);
             }
+            GameTransportService.settingsChanged(transaction, publisher, id, previous, transport);
             transaction.bumpSession();
             // The settings hold the limits and rules that members' status shows.
             transaction.afterCommit(() -> publisher.invalidate(

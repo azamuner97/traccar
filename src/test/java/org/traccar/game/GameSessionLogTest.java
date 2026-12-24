@@ -145,14 +145,15 @@ abstract class GameSessionLogTest extends GameTestBase {
         }
         logs.append(session, List.of(input("k".repeat(80), data().put("type", "t".repeat(64)))));
         logs.append(session, List.of(input("AZaz09:._-")));
-        assertEquals(15, keys(session).size());
+        int accepted = GameLogService.TOOL_CATEGORIES.size() + GameLogService.SEVERITIES.size() + 2;
+        assertEquals(accepted, keys(session).size());
         List<GameLogService.LogInput> full = new ArrayList<>();
         for (int i = 0; i < GameLogService.MAX_BATCH; i++) {
             full.add(input("full:" + i));
         }
         logs.append(session, full);
         logs.append(session, full);
-        assertEquals(15 + GameLogService.MAX_BATCH, keys(session).size());
+        assertEquals(accepted + GameLogService.MAX_BATCH, keys(session).size());
     }
 
     @Test

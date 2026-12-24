@@ -40,6 +40,8 @@ import java.util.Set;
  * ({@link #startHunterProximity}), and ends at its deadline, with a catch or retirement, or when an operator stops
  * it ({@link #stopHunterProximity}); a used joker is never returned. Its holder, the operators and the spectators
  * see it; the hunters never do.</li>
+ * <li>Limit jokers extend a limit of transport and buildings ({@link #changeLimit}): they are granted and taken back,
+ * never requested, reserved or used, and appear in no inventory.</li>
  * </ul>
  */
 @Singleton
@@ -112,10 +114,11 @@ public class GameJokerService {
 
     /**
      * {@code hunterProximity}: the active hunter proximity jokers and those that ended in the last hour, newest
-     * first.
+     * first; {@code transport}: the limit jokers of transport and buildings, which are no inventories.
      */
     public record Overview(List<Inventory> inventories, List<Reservation> reservations,
-                           List<Reservation> boundFakes, List<HunterProximity> hunterProximity) {
+                           List<Reservation> boundFakes, List<HunterProximity> hunterProximity,
+                           List<GameTransport.JokerRow> transport) {
     }
 
     /**
@@ -402,6 +405,7 @@ public class GameJokerService {
             }
         }
         holders.addAll(transaction.list("SELECT DISTINCT memberid FROM tc_game_jokers WHERE gamesessionid = ?"
+                + " AND type IN ('" + String.join("', '", GameJokerRepository.MEMBER_TYPES) + "')"
                 + " ORDER BY memberid", rows -> rows.getLong(1), sessionId));
         List<Inventory> inventories = inventories(transaction, sessionId, List.copyOf(holders));
         for (String type : GameJokerRepository.POOL_TYPES) {
@@ -417,7 +421,8 @@ public class GameJokerService {
         }
         return new Overview(inventories,
                 views(transaction, sessionId, GameJokerRepository.reserved(transaction, sessionId, null, false), true),
-                boundFakes(transaction, sessionId, null, BOUND_FAKES_OVERVIEW, true), proximity);
+                boundFakes(transaction, sessionId, null, BOUND_FAKES_OVERVIEW, true), proximity,
+                GameTransportService.jokers(transaction, sessionId));
     }
 
     /**
@@ -508,6 +513,14 @@ public class GameJokerService {
 
     // Operator changes --------------------------------------------------------------------------------------
 
+    private static int quantity(Change change) {
+        if (change == null || change.quantity() == null || change.quantity() == 0
+                || Math.abs(change.quantity()) > 1000) {
+            throw GameErrors.invalid("A non-zero quantity is required");
+        }
+        return change.quantity();
+    }
+
     /**
      * Grants (positive quantity) or revokes (negative) unused jokers; revoking never takes used or reserved ones.
      * Timed types change the inventory of one duration ({@link Change}): a grant needs a duration or a default in the
@@ -515,10 +528,7 @@ public class GameJokerService {
      * member holds unused jokers of several.
      */
     public Inventory change(long sessionId, Change change, String actor) throws Exception {
-        if (change == null || change.quantity() == null || change.quantity() == 0
-                || Math.abs(change.quantity()) > 1000) {
-            throw GameErrors.invalid("A non-zero quantity is required");
-        }
+        quantity(change);
         String type = type(change.type(), change.memberId());
         boolean timed = GameJokerRepository.timed(type);
         if (!timed && change.durationSeconds() != null) {
@@ -560,6 +570,56 @@ public class GameJokerService {
             notifyOwners(transaction, sessionId, change.memberId() == null ? Set.of() : Set.of(change.memberId()),
                     change.memberId() == null);
             return inventory(transaction, sessionId, change.memberId(), type, duration);
+        });
+    }
+
+    /** Whether a joker type extends a limit of transport and buildings ({@link #changeLimit}). */
+    public static boolean limitType(String type) {
+        return type != null && GameTransport.TYPES.contains(type);
+    }
+
+    /**
+     * Grants or takes back limit jokers of a member: an entry type of {@link GameTransport#TYPES}, the quantity in the
+     * unit of its limit. They extend the limit at once and are never reserved or booked as used, so only what the
+     * member has not used up yet can be taken back. A grant needs an active type with a limit per game for the
+     * member ({@code noLimit}).
+     */
+    public GameTransport.JokerRow changeLimit(long sessionId, Change change, String actor) throws Exception {
+        int quantity = quantity(change);
+        String type = change.type();
+        if (!limitType(type) || change.memberId() == null) {
+            throw GameErrors.invalid("Limit jokers belong to players and supporters");
+        }
+        if (change.durationSeconds() != null) {
+            throw GameErrors.invalid("Only break and hunter proximity jokers have a duration");
+        }
+        return transactions.write(transaction -> {
+            transaction.lockSession(sessionId);
+            GameMember member = holder(transaction, sessionId, change.memberId());
+            transaction.lockMemberStates(List.of(member.id()));
+            GameTransportCounter before = GameTransportRepository.counter(transaction, sessionId, member);
+            GameTransportCounter.Usage usage = before.usage(member.id(), type);
+            if (quantity > 0 && usage.limit() == null) {
+                throw new GameTransport.Refused(GameTransport.NO_LIMIT, GameMemberRepository.groupLabel(transaction,
+                        member) + " has no limit per game for " + GameTransport.label(type));
+            }
+            if (-quantity > usage.available()) {
+                throw GameErrors.conflict("Only " + usage.available() + " unused joker(s) can be revoked");
+            }
+            int granted = usage.granted() + quantity;
+            GameJokerRepository.store(transaction, sessionId, member.id(), type, GameJokerRepository.UNTIMED, granted,
+                    0);
+            GameJokerRepository.ledger(transaction, sessionId, member.id(), type, GameJokerRepository.UNTIMED,
+                    quantity > 0 ? GameJokerRepository.GRANT : GameJokerRepository.REVOKE, Math.abs(quantity), null,
+                    null, actor, change.reason());
+            GameJokerEvents.limitChanged(transaction, publisher, sessionId, member.id(), type, usage.unit(), quantity,
+                    actor, change.reason());
+            GameTransportService.jokersChanged(transaction, publisher, sessionId, member.id(), type, before, granted,
+                    GameEventData.name(actor));
+            transaction.bumpSession();
+            // The holder's joker list does not show them; the operators' does.
+            transaction.afterCommit(() -> publisher.operators(GamePublisher.JOKERS));
+            return GameTransportRepository.counter(transaction, sessionId, member).usage(member.id(), type).jokers();
         });
     }
 

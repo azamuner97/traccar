@@ -20,10 +20,12 @@ import java.util.Map;
  * Resets the game of a stopped session, in one transaction, so the same session can be played again from the start.
  *
  * <p>It deletes what the game produced ({@link #RESET_ORDER}): catches, speedhunts with their pings, breaks, hunter
- * proximity jokers in use, live uploads, relays, requests, joker reservations with their fake ping plans, monitoring
- * checkpoints and the notification history (a new generation starts); published proximity content is cleared with its
- * next revision. Granted jokers stay and count as unused: the used quantities return to 0 and the ledger keeps only
- * its grants and revocations, so every balance still equals its ledger.
+ * proximity jokers in use, rides and building visits with their violations, the times the game ran, live uploads,
+ * relays, requests, joker reservations with their fake ping plans, monitoring checkpoints and the notification history
+ * (a new generation starts); published proximity content is cleared with its next revision. Granted jokers stay and
+ * count as unused: the used quantities return to 0 and the ledger keeps only its grants and revocations, so every
+ * balance still equals its ledger. The limit jokers of transport and buildings are never booked as used: they extend
+ * the limits of the next game.
  *
  * <p>It keeps the session's configuration, members, resources, the timetable (executed rows stay executed), the log,
  * which gets a {@code gameReset} event, and the applied effects deliveries, so a late retry of a delivery from before
@@ -35,6 +37,9 @@ public class GameResetService {
     /** The tables a reset empties, dependent rows first (a part of {@link GameSessionRepository#DELETE_ORDER}). */
     static final List<String> RESET_ORDER = List.of(
             "tc_game_relays",
+            "tc_game_transport_violations",
+            "tc_game_transport_entries",
+            "tc_game_run_periods",
             "tc_game_live_uploads",
             "tc_game_speedhunt_pings",
             "tc_game_fake_ping_plans",
@@ -80,6 +85,7 @@ public class GameResetService {
 
             int usedJokers = resetJokers(transaction, "tc_game_jokers", sessionId)
                     + resetJokers(transaction, "tc_game_joker_pools", sessionId);
+            boolean transport = GameTransportService.inUse(transaction, sessionId);
             Map<String, Integer> deleted = new HashMap<>();
             for (String table : RESET_ORDER) {
                 deleted.put(table, table.equals("tc_game_joker_ledger")
@@ -113,6 +119,9 @@ public class GameResetService {
                     GamePublisher.JOKERS, GamePublisher.TIMETABLE)) {
                 transaction.afterCommit(() -> publisher.invalidate(
                         new GamePublisher.Invalidation(sessionId, topic, null)));
+            }
+            if (transport) {
+                GameTransportService.announceAll(transaction, publisher, sessionId);
             }
             return result;
         });

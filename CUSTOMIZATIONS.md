@@ -7,7 +7,7 @@ web app pinned by the `traccar-web` submodule.
 
 - **Server-owned sessions.** Game data model 2 stores sessions, stable member
   identities, tracker and account bindings, managed resources, and game state in
-  Traccar. The matching Tool requires game-session API version 21.
+  Traccar. The matching Tool requires game-session API version 22.
 - **Game control.** One Tool instance holds the server-wide controller lease, and
   one session can be running at a time. The server runs timetables, live uploads,
   hunter relays, and break timers even if the Tool disconnects. The Tool sends

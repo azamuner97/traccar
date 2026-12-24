@@ -14,7 +14,7 @@ import java.util.Optional;
  * The {@code joker} execution events, with {@code data.type}:
  * <ul>
  * <li>{@code granted} and {@code revoked}: an operator changed the {@code quantity} a member holds, or the hunters'
- * pool ({@code pool} true).</li>
+ * pool ({@code pool} true). A limit joker of transport and buildings names the {@code unit} of its quantity.</li>
  * <li>{@code planned}: a member's break or fake ping joker is reserved for a later use, {@code use} {@code break}
  * ({@code startsAt}), {@code timetable} ({@code scheduledAt} and {@code entryId}) or {@code speedhunt}
  * ({@code pingNumber}).</li>
@@ -89,6 +89,25 @@ public final class GameJokerEvents {
         String who = GameEventData.name(actor);
         data.write(transaction, publisher, sessionId, GameEvent.JOKER, (who == null ? "An operator" : who)
                 + (granted ? " granted " : " revoked ") + joker(transaction, sessionId, type, durationSeconds, count)
+                + (granted ? " to " : " from ") + holder + GameEventData.because(reason));
+    }
+
+    /**
+     * An operator granted or took back limit jokers of transport and buildings: {@code quantity} is in {@code unit},
+     * the unit of the limit.
+     */
+    static void limitChanged(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
+                             String type, String unit, int quantity, String actor, String reason)
+            throws SQLException {
+        boolean granted = quantity > 0;
+        int count = Math.abs(quantity);
+        GameEventData data = new GameEventData(granted ? GRANTED : REVOKED);
+        String holder = base(transaction, sessionId, memberId, type, GameJokerRepository.UNTIMED, data);
+        data.put("quantity", count).code("unit", unit).name("actor", actor).text("reason", reason, 512);
+        String who = GameEventData.name(actor);
+        data.write(transaction, publisher, sessionId, GameEvent.JOKER, (who == null ? "An operator" : who)
+                + (granted ? " granted " : " revoked ") + (GameTransport.UNLIMITED.equals(unit) ? String.valueOf(count)
+                        : GameTransport.amount(unit, count)) + " of " + GameTransport.label(type)
                 + (granted ? " to " : " from ") + holder + GameEventData.because(reason));
     }
 

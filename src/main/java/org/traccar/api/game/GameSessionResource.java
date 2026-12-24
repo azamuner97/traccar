@@ -36,6 +36,7 @@ import org.traccar.game.GameResourceService;
 import org.traccar.game.GameSessionService;
 import org.traccar.game.GameSnapshotService;
 import org.traccar.game.GameTimetableService;
+import org.traccar.game.GameTransportService;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,12 +45,12 @@ import java.util.Map;
 /**
  * Game sessions of data model 2 for operators (administrators): sessions and their settings, members and their
  * bindings, resource rows, documents (credentials, geofence plans, the device list) and checkpoints, the timetable,
- * logs, requests, jokers, effects deliveries and the operator snapshot.
+ * logs, requests, jokers, rides and building visits, effects deliveries and the operator snapshot.
  *
  * <p>{@code GameControllerFilter} fences writes by path: effects, the game reset, {@code members/*},
  * {@code resources/*}, {@code checkpoints/*}, {@code requests/*} and {@code jokers/*} always, and every write of the
- * running session. The game state ({@code state}) is fenced too, except a stop without an epoch while no lease is
- * active; a test event ({@code events/test}) is never fenced.
+ * running session, such as {@code transport/*}. The game state ({@code state}) is fenced too, except a stop without
+ * an epoch while no lease is active; a test event ({@code events/test}) is never fenced.
  */
 @Path("game-sessions")
 @Produces(MediaType.APPLICATION_JSON)
@@ -176,6 +177,9 @@ public class GameSessionResource extends GameApiResource {
     @Inject
     private GameResetService resets;
 
+    @Inject
+    private GameTransportService transport;
+
     private static long expected(Long value) {
         if (value == null || value < 0) {
             throw new BadRequestException("expectedRevision is required");
@@ -236,10 +240,10 @@ public class GameSessionResource extends GameApiResource {
     /** Replaces the settings document based on the settings revision. */
     @PUT
     @Path("{id}/config")
-    public JsonNode updateSettings(@PathParam("id") long id, DocumentUpdate request) throws Exception {
+    public Response updateSettings(@PathParam("id") long id, DocumentUpdate request) throws Exception {
         checkOperator();
         required(request, "Settings required");
-        return json(sessions.updateSettings(id, expected(request.expectedRevision()),
+        return refusable(() -> sessions.updateSettings(id, expected(request.expectedRevision()),
                 required(request.schemaVersion(), "schemaVersion is required"), request.document()));
     }
 
@@ -633,12 +637,17 @@ public class GameSessionResource extends GameApiResource {
         return json(jokers.ledger(id, limit));
     }
 
-    /** Grants (positive quantity) or revokes (negative) unused jokers of a member, or of the hunters' pool. */
+    /**
+     * Grants (positive quantity) or revokes (negative) unused jokers of a member, or of the hunters' pool. The answer
+     * is the inventory, or the joker row of a limit joker of transport and buildings.
+     */
     @POST
     @Path("{id}/jokers/change")
-    public JsonNode changeJokers(@PathParam("id") long id, GameJokerService.Change change) throws Exception {
+    public Response changeJokers(@PathParam("id") long id, GameJokerService.Change change) throws Exception {
         checkOperator();
-        return json(jokers.change(id, change, actor()));
+        String actor = actor();
+        return refusable(() -> change != null && GameJokerService.limitType(change.type())
+                ? jokers.changeLimit(id, change, actor) : jokers.change(id, change, actor));
     }
 
     @POST
@@ -702,6 +711,53 @@ public class GameSessionResource extends GameApiResource {
         checkOperator();
         required(change, "Duration change required");
         return json(jokers.changeBreakDuration(id, breakId, change.durationSeconds(), actor()));
+    }
+
+    // Transport and buildings -------------------------------------------------------------------------------
+
+    /** The rides and building visits of every player and supporter, with their totals and exceeded limits. */
+    @GET
+    @Path("{id}/transport")
+    public JsonNode transport(@PathParam("id") long id) throws Exception {
+        checkOperator();
+        return json(transport.overview(id));
+    }
+
+    @POST
+    @Path("{id}/transport/entries")
+    public Response addTransport(@PathParam("id") long id, GameTransportService.Add input) throws Exception {
+        checkOperator();
+        String actor = actor();
+        return refusable(() -> transport.add(id, input, actor));
+    }
+
+    /** Corrects an entry; without {@code leftAt} it is open. */
+    @PUT
+    @Path("{id}/transport/entries/{entryId}")
+    public Response editTransport(@PathParam("id") long id, @PathParam("entryId") long entryId,
+                                  GameTransportService.Edit input) throws Exception {
+        checkOperator();
+        String actor = actor();
+        return refusable(() -> transport.edit(id, entryId, input, actor));
+    }
+
+    @DELETE
+    @Path("{id}/transport/entries/{entryId}")
+    public Response deleteTransport(@PathParam("id") long id, @PathParam("entryId") long entryId,
+                                    @QueryParam("expectedRevision") Long expectedRevision) throws Exception {
+        checkOperator();
+        String actor = actor();
+        return refusable(() -> transport.delete(id, entryId, expectedRevision, actor));
+    }
+
+    /** The totals that adding, correcting or deleting an entry would give; nothing changes. */
+    @POST
+    @Path("{id}/transport/preview")
+    public Response previewTransport(@PathParam("id") long id, GameTransportService.PreviewInput input)
+            throws Exception {
+        checkOperator();
+        String actor = actor();
+        return refusable(() -> transport.preview(id, input, actor));
     }
 
     // Effects -----------------------------------------------------------------------------------------------

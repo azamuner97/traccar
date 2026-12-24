@@ -11,6 +11,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
 import java.sql.SQLException;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -49,6 +53,18 @@ public final class GameSettings {
     public static final int MIN_HUNTER_PROXIMITY_RADIUS = 5;
     public static final int MAX_HUNTER_PROXIMITY_RADIUS = 5000;
 
+    /** The settings of transport and buildings: one object per entry type, and {@link #OPEN_REMINDER}. */
+    public static final String TRANSPORT = "transport";
+    /** An open entry is reminded of after this many minutes; blank switches the reminder off. */
+    public static final String OPEN_REMINDER = "open_reminder_minutes";
+    public static final int DEFAULT_OPEN_REMINDER = 30;
+    public static final int MAX_TRANSPORT_AMOUNT = 10000;
+    /** The longest limit per visit, penalty and reminder in minutes (24 h). */
+    public static final int MAX_TRANSPORT_MINUTES = 1440;
+    public static final int DEFAULT_PENALTY_INTERVAL = 10;
+    public static final int MAX_PENALTY_INTERVAL = 3600;
+    public static final double DEFAULT_PENALTY_MINUTES = 10;
+
     private static final ObjectMapper READER = new ObjectMapper();
 
     private final JsonNode game;
@@ -66,7 +82,8 @@ public final class GameSettings {
      * {@value #MAX_JOKER_MINUTES}, fractions allowed;</li>
      * <li>{@link #HUNTER_PROXIMITY_RADIUS}: a whole number of metres from {@value #MIN_HUNTER_PROXIMITY_RADIUS} to
      * {@value #MAX_HUNTER_PROXIMITY_RADIUS};</li>
-     * <li>{@link #GROUP_HUNTER_PING_RECIPIENTS}: {@value #OWN_GROUP} or {@value #BOTH_GROUPS}.</li>
+     * <li>{@link #GROUP_HUNTER_PING_RECIPIENTS}: {@value #OWN_GROUP} or {@value #BOTH_GROUPS};</li>
+     * <li>{@link #TRANSPORT}: see {@link #transport()}.</li>
      * </ul>
      */
     public static void validate(JsonNode settings) {
@@ -88,6 +105,124 @@ public final class GameSettings {
                 && (OWN_GROUP.equals(recipients.asText()) || BOTH_GROUPS.equals(recipients.asText())))) {
             throw GameErrors.invalid("A group hunter ping goes to " + OWN_GROUP + " or " + BOTH_GROUPS);
         }
+        validateTransport(game.path(TRANSPORT));
+    }
+
+    // Transport and buildings -------------------------------------------------------------------------------
+
+    private static void validateTransport(JsonNode transport) {
+        if (transport.isMissingNode() || transport.isNull()) {
+            return;
+        }
+        if (!transport.isObject()) {
+            throw GameErrors.invalid("The transport and building settings must be an object");
+        }
+        checkWhole(transport.path(OPEN_REMINDER), 1, MAX_TRANSPORT_MINUTES, "reminder for a long ride or visit");
+        for (String type : GameTransport.TYPES) {
+            JsonNode rules = transport.path(type);
+            if (rules.isMissingNode() || rules.isNull()) {
+                continue;
+            }
+            String label = GameTransport.label(type) + " ";
+            if (!rules.isObject()) {
+                throw GameErrors.invalid("The " + label + "settings must be an object");
+            }
+            for (String key : List.of("active", "break_protects")) {
+                if (!missing(rules.path(key)) && !rules.path(key).isBoolean()) {
+                    throw GameErrors.invalid("The " + label + "setting " + key + " must be true or false");
+                }
+            }
+            checkChoice(rules.path("limit"), GameTransport.units(type), label + "limit");
+            checkChoice(rules.path("on_exceeded"), List.of(GameTransport.AUTOMATIC, GameTransport.OPERATOR),
+                    label + "setting on_exceeded");
+            for (String role : List.of(GameMember.PLAYER, GameMember.SUPPORTER)) {
+                checkWhole(rules.path(role + "_amount"), 0, MAX_TRANSPORT_AMOUNT, label + role + " limit");
+                JsonNode visit = rules.path(role + "_visit_amount");
+                if (!blank(visit) && !GameTransport.BUILDING.equals(type)) {
+                    throw GameErrors.invalid("Only buildings have a limit per visit");
+                }
+                checkWhole(visit, 0, MAX_TRANSPORT_MINUTES, label + role + " limit per visit");
+            }
+            JsonNode interval = rules.path("penalty_interval_seconds");
+            if (!missing(interval) && whole(interval, 1, MAX_PENALTY_INTERVAL) == null) {
+                throw GameErrors.invalid("The " + label + "penalty interval must be a whole number of seconds from 1"
+                        + " to " + MAX_PENALTY_INTERVAL);
+            }
+            JsonNode duration = rules.path("penalty_duration_minutes");
+            if (!missing(duration) && minutes(duration) == null) {
+                throw GameErrors.invalid("The " + label + "penalty duration must be a number of minutes above 0 and"
+                        + " at most " + MAX_TRANSPORT_MINUTES);
+            }
+        }
+    }
+
+    private static boolean missing(JsonNode value) {
+        return value.isMissingNode() || value.isNull();
+    }
+
+    private static void checkChoice(JsonNode value, List<String> choices, String label) {
+        if (!missing(value) && !(value.isTextual() && choices.contains(value.asText()))) {
+            throw GameErrors.invalid("The " + label + " must be one of " + String.join(", ", choices));
+        }
+    }
+
+    private static void checkWhole(JsonNode value, int min, int max, String label) {
+        if (!blank(value) && whole(value, min, max) == null) {
+            throw GameErrors.invalid("The " + label + " must be a whole number from " + min + " to " + max);
+        }
+    }
+
+    /** A whole number when the value is one in range. */
+    private static Integer whole(JsonNode value, int min, int max) {
+        if (!value.isNumber()) {
+            return null;
+        }
+        double number = value.asDouble();
+        return number != Math.rint(number) || number < min || number > max ? null : (Integer) (int) number;
+    }
+
+    private static String choice(JsonNode value, List<String> choices, String fallback) {
+        return value.isTextual() && choices.contains(value.asText()) ? value.asText() : fallback;
+    }
+
+    private static GameTransport.Rules transportRules(JsonNode rules, String type) {
+        boolean visits = GameTransport.BUILDING.equals(type);
+        Integer interval = whole(rules.path("penalty_interval_seconds"), 1, MAX_PENALTY_INTERVAL);
+        Double duration = minutes(rules.path("penalty_duration_minutes"));
+        return new GameTransport.Rules(type, rules.path("active").asBoolean(false),
+                choice(rules.path("limit"), GameTransport.units(type), GameTransport.UNLIMITED),
+                whole(rules.path("player_amount"), 0, MAX_TRANSPORT_AMOUNT),
+                whole(rules.path("supporter_amount"), 0, MAX_TRANSPORT_AMOUNT),
+                visits ? whole(rules.path("player_visit_amount"), 0, MAX_TRANSPORT_MINUTES) : null,
+                visits ? whole(rules.path("supporter_visit_amount"), 0, MAX_TRANSPORT_MINUTES) : null,
+                choice(rules.path("on_exceeded"), List.of(GameTransport.AUTOMATIC, GameTransport.OPERATOR),
+                        GameTransport.OPERATOR),
+                interval == null ? DEFAULT_PENALTY_INTERVAL : interval,
+                duration == null ? DEFAULT_PENALTY_MINUTES : duration,
+                rules.path("break_protects").asBoolean(false));
+    }
+
+    /**
+     * The settings of transport and buildings ({@code transport}), one object per type of {@link GameTransport#TYPES}
+     * with {@code active} (default false), {@code limit} (a unit of the type, default {@code unlimited}),
+     * {@code player_amount} and {@code supporter_amount} (0 to {@value #MAX_TRANSPORT_AMOUNT}, blank without a limit),
+     * for buildings {@code player_visit_amount} and {@code supporter_visit_amount} (0 to
+     * {@value #MAX_TRANSPORT_MINUTES} minutes or blank), {@code on_exceeded} ({@code automatic} or {@code operator},
+     * the default), {@code penalty_interval_seconds} (1 to {@value #MAX_PENALTY_INTERVAL}, default
+     * {@value #DEFAULT_PENALTY_INTERVAL}), {@code penalty_duration_minutes} (above 0 to
+     * {@value #MAX_TRANSPORT_MINUTES}, default 10) and {@code break_protects} (default false); beside them
+     * {@code open_reminder_minutes} (1 to {@value #MAX_TRANSPORT_MINUTES}, default {@value #DEFAULT_OPEN_REMINDER},
+     * blank for off).
+     */
+    public GameTransport.Settings transport() {
+        JsonNode transport = game.path(TRANSPORT);
+        Map<String, GameTransport.Rules> rules = new LinkedHashMap<>();
+        for (String type : GameTransport.TYPES) {
+            rules.put(type, transportRules(transport.path(type), type));
+        }
+        JsonNode reminder = transport.path(OPEN_REMINDER);
+        return new GameTransport.Settings(Collections.unmodifiableMap(rules), reminder.isMissingNode()
+                ? (Integer) DEFAULT_OPEN_REMINDER : whole(reminder, 1, MAX_TRANSPORT_MINUTES));
     }
 
     private static boolean blank(JsonNode value) {

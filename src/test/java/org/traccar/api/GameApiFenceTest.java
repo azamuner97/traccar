@@ -126,6 +126,8 @@ public class GameApiFenceTest {
                 "POST " + base + "/logs",
                 "POST " + base + "/requests/9/decision", "POST " + base + "/requests/9/claim",
                 "POST " + base + "/jokers/change", "POST " + base + "/jokers/breaks", "POST " + base + "/effects",
+                "POST " + base + "/transport/entries", "PUT " + base + "/transport/entries/4",
+                "DELETE " + base + "/transport/entries/4", "POST " + base + "/transport/preview",
                 "POST " + base + "/reset", "PUT " + base + "/state");
     }
 
@@ -155,7 +157,9 @@ public class GameApiFenceTest {
         Set<String> configuration = Set.of("DELETE game-sessions/6", "PUT game-sessions/6/config",
                 "PUT game-sessions/6/credentials", "PUT game-sessions/6/geofence-plans",
                 "PUT game-sessions/6/device-list", "POST game-sessions/6/timetable/changes",
-                "PUT game-sessions/6/timetable/execution", "POST game-sessions/6/logs");
+                "PUT game-sessions/6/timetable/execution", "POST game-sessions/6/logs",
+                "POST game-sessions/6/transport/entries", "PUT game-sessions/6/transport/entries/4",
+                "DELETE game-sessions/6/transport/entries/4", "POST game-sessions/6/transport/preview");
         for (String write : sessionWrites(STORED)) {
             if (!write.endsWith("/state")) {
                 assertEquals(!configuration.contains(write), required(write), write);

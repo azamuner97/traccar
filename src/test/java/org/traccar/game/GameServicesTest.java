@@ -356,10 +356,19 @@ public abstract class GameServicesTest {
         long ping = insert("INSERT INTO tc_game_speedhunt_pings (gamesessionid, runid, number, mode, source, sentat,"
                 + " requestid, fakeplanid) VALUES (?, ?, 1, 'live', 'jokerFake', ?, ?, ?)",
                 session, run, T0, request, fake);
-        execute("INSERT INTO tc_game_live_uploads (gamesessionid, purpose, sourcememberid, pingid, tohunters,"
+        long live = insert("INSERT INTO tc_game_live_uploads (gamesessionid, purpose, sourcememberid, pingid, tohunters,"
                 + " toplayers, tosupporters, intervalseconds, startedat, state, requestid,"
                 + " reservationid) VALUES (?, 'speedhuntPing', ?, ?, TRUE, FALSE, FALSE, 10, ?, 'active', ?, ?)",
                 session, player, ping, T0, request, pool);
+        execute("INSERT INTO tc_game_run_periods (gamesessionid, startedat, stoppedat) VALUES (?, ?, ?)", session,
+                T0.minusSeconds(600), T0);
+        long ride = insert("INSERT INTO tc_game_transport_entries (gamesessionid, memberid, type, enteredat,"
+                + " clientkey, createdby, revision, openmemberid) VALUES (?, ?, 'taxi', ?, 'tap', 'member', 1, ?)",
+                session, player, T0.minusSeconds(60), player);
+        execute("INSERT INTO tc_game_transport_violations (gamesessionid, memberid, type, entryid, scope, unit, used,"
+                + " allowed, cause, decision, state, liveuploadid, occurredat)"
+                + " VALUES (?, ?, 'taxi', ?, 'game', 'rides', 1, 0, 'enter', 'automatic', 'penalized', ?, ?)",
+                session, player, ride, live, T0);
         execute("INSERT INTO tc_game_relays (gamesessionid, recipientmemberid, deliveredat, hunters, requestid,"
                 + " reservationid) VALUES (?, ?, ?, 2, ?, ?)", session, supporter, T0, request, pause);
         execute("INSERT INTO tc_game_breaks (gamesessionid, memberid, state, plannedstart, durationseconds, plannedby,"

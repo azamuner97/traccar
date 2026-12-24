@@ -2046,4 +2046,244 @@
     </sql>
   </changeSet>
 
+  <!--
+    Transport and buildings (transport-and-buildings-plan.md 5.3, game-session API version 22).
+
+    When a session's game ran: a row per start, open (stoppedat null) while the game runs. Time in entries counts
+    only inside these periods. GameExecutionService writes them in the transaction that starts or stops the game.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_run_periods">
+    <createTable tableName="tc_game_run_periods">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_run_periods" nullable="false" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="startedat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="stoppedat" type="DATETIME(3)" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_run_periods_session">
+    <addForeignKeyConstraint baseTableName="tc_game_run_periods" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_run_periods_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_run_periods_stopped">
+    <sql>
+      ALTER TABLE tc_game_run_periods ADD CONSTRAINT ck_gm_run_periods_stopped
+        CHECK (stoppedat IS NULL OR stoppedat &gt;= startedat)
+    </sql>
+  </changeSet>
+
+  <!--
+    Rides (public transport, taxi, hitchhiking) and building visits of players and supporters. openmemberid allows
+    one open entry per member. clientkey names the tap or the added entry: sent again, it is stored once. Keys
+    differ by case.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_transport_entries">
+    <createTable tableName="tc_game_transport_entries">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_transport_entries" nullable="false" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="memberid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="type" type="VARCHAR(32)"><constraints nullable="false" /></column>
+      <column name="enteredat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="leftat" type="DATETIME(3)" />
+      <column name="stations" type="INT" />
+      <column name="clientkey" type="VARCHAR(64)"><constraints nullable="false" /></column>
+      <column name="createdby" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="changedby" type="VARCHAR(128)" />
+      <column name="changedat" type="DATETIME(3)" />
+      <column name="revision" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="endwarnedat" type="DATETIME(3)" />
+      <column name="stationsremindedat" type="DATETIME(3)" />
+      <column name="openremindedat" type="DATETIME(3)" />
+      <column name="openmemberid" type="BIGINT" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_transport_entries-clientkey-collation" dbms="mysql,mariadb">
+    <sql>
+      ALTER TABLE tc_game_transport_entries MODIFY clientkey VARCHAR(64)
+        CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_transport_entries_session_id">
+    <addUniqueConstraint tableName="tc_game_transport_entries" columnNames="gamesessionid,id"
+      constraintName="uq_gm_transport_entries_session_id" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_transport_entries_open">
+    <addUniqueConstraint tableName="tc_game_transport_entries" columnNames="openmemberid"
+      constraintName="uq_gm_transport_entries_open" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_transport_entries_clientkey">
+    <addUniqueConstraint tableName="tc_game_transport_entries" columnNames="gamesessionid,clientkey"
+      constraintName="uq_gm_transport_entries_clientkey" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_transport_entries_session">
+    <addForeignKeyConstraint baseTableName="tc_game_transport_entries" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_transport_entries_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_transport_entries_member">
+    <addForeignKeyConstraint baseTableName="tc_game_transport_entries" baseColumnNames="gamesessionid,memberid"
+      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_transport_entries_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_transport_entries_type">
+    <sql>
+      ALTER TABLE tc_game_transport_entries ADD CONSTRAINT ck_gm_transport_entries_type
+        CHECK (type IN ('publicTransport', 'taxi', 'hitchhiking', 'building'))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_transport_entries_open">
+    <sql>
+      ALTER TABLE tc_game_transport_entries ADD CONSTRAINT ck_gm_transport_entries_open
+        CHECK ((leftat IS NULL AND openmemberid IS NOT NULL AND openmemberid = memberid)
+          OR (leftat IS NOT NULL AND leftat &gt; enteredat AND openmemberid IS NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_transport_entries_stations">
+    <sql>
+      ALTER TABLE tc_game_transport_entries ADD CONSTRAINT ck_gm_transport_entries_stations
+        CHECK (stations IS NULL OR (type = 'publicTransport' AND stations BETWEEN 0 AND 999))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_transport_entries_created">
+    <sql>
+      ALTER TABLE tc_game_transport_entries ADD CONSTRAINT ck_gm_transport_entries_created
+        CHECK (createdby IN ('member', 'operator') AND revision &gt;= 1)
+    </sql>
+  </changeSet>
+
+  <!-- Violations name the live upload of their penalty, by the session and its ID. -->
+  <changeSet author="traccar-tool" id="uq_gm_live_uploads_session_id">
+    <addUniqueConstraint tableName="tc_game_live_uploads" columnNames="gamesessionid,id"
+      constraintName="uq_gm_live_uploads_session_id" />
+  </changeSet>
+
+  <!--
+    Exceeded limits and what was decided about them. used and allowed are the values when the violation was found
+    (seconds for minutes); entryid becomes null when the entry is deleted; changedetail is the JSON of the values
+    before and after a correction; clearedat is when the person was within the limit again.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_transport_violations">
+    <createTable tableName="tc_game_transport_violations">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_transport_violations" nullable="false" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="memberid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="type" type="VARCHAR(32)"><constraints nullable="false" /></column>
+      <column name="entryid" type="BIGINT" />
+      <column name="scope" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="unit" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="used" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="allowed" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="cause" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="changedetail" type="CLOB" />
+      <column name="decision" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="state" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="liveuploadid" type="BIGINT" />
+      <column name="decidedby" type="VARCHAR(128)" />
+      <column name="decidedat" type="DATETIME(3)" />
+      <column name="occurredat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="clearedat" type="DATETIME(3)" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_transport_violations_session">
+    <addForeignKeyConstraint baseTableName="tc_game_transport_violations" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_transport_violations_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_transport_violations_member">
+    <addForeignKeyConstraint baseTableName="tc_game_transport_violations" baseColumnNames="gamesessionid,memberid"
+      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_transport_violations_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_transport_violations_entry">
+    <addForeignKeyConstraint baseTableName="tc_game_transport_violations" baseColumnNames="gamesessionid,entryid"
+      referencedTableName="tc_game_transport_entries" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_transport_violations_entry" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_transport_violations_upload">
+    <addForeignKeyConstraint baseTableName="tc_game_transport_violations" baseColumnNames="gamesessionid,liveuploadid"
+      referencedTableName="tc_game_live_uploads" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_transport_violations_upload" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_transport_violations_state">
+    <createIndex tableName="tc_game_transport_violations" indexName="idx_gm_transport_violations_state">
+      <column name="gamesessionid" /><column name="state" />
+    </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_transport_violations_limit">
+    <sql>
+      ALTER TABLE tc_game_transport_violations ADD CONSTRAINT ck_gm_transport_violations_limit
+        CHECK (type IN ('publicTransport', 'taxi', 'hitchhiking', 'building') AND scope IN ('game', 'visit')
+          AND unit IN ('rides', 'stations', 'minutes') AND used &gt;= 0 AND allowed &gt;= 0)
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_transport_violations_cause">
+    <sql>
+      ALTER TABLE tc_game_transport_violations ADD CONSTRAINT ck_gm_transport_violations_cause
+        CHECK (cause IN ('enter', 'stations', 'time', 'leave', 'correction', 'operator', 'settings', 'late'))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_transport_violations_state">
+    <sql>
+      ALTER TABLE tc_game_transport_violations ADD CONSTRAINT ck_gm_transport_violations_state
+        CHECK (decision IN ('automatic', 'operator') AND state IN ('waiting', 'penalized', 'ignored', 'withdrawn'))
+    </sql>
+  </changeSet>
+
+  <!-- The live upload of a penalty: a member's own, never a speedhunt ping. -->
+  <changeSet author="traccar-tool" id="ck_gm_live_uploads_purpose-drop">
+    <sql>
+      ALTER TABLE tc_game_live_uploads DROP CONSTRAINT ck_gm_live_uploads_purpose
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_live_uploads_purpose-penalty">
+    <sql>
+      ALTER TABLE tc_game_live_uploads ADD CONSTRAINT ck_gm_live_uploads_purpose
+        CHECK ((purpose IN ('speedhuntPing', 'manual', 'geofenceAuto', 'penalty') AND sourcememberid IS NOT NULL
+            AND recipientmemberid IS NULL AND (pingid IS NULL OR purpose = 'speedhuntPing'))
+          OR (purpose = 'hunterRelay' AND sourcememberid IS NULL AND recipientmemberid IS NOT NULL
+            AND pingid IS NULL))
+    </sql>
+  </changeSet>
+
+  <!--
+    Limit jokers: a type per kind of entry, its quantity in the unit of the limit. They are never reserved or used,
+    so the reservations' types stay as they are.
+  -->
+  <changeSet author="traccar-tool" id="ck_gm_jokers_type-drop-transport">
+    <sql>
+      ALTER TABLE tc_game_jokers DROP CONSTRAINT ck_gm_jokers_type
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_jokers_type-transport">
+    <sql>
+      ALTER TABLE tc_game_jokers ADD CONSTRAINT ck_gm_jokers_type
+        CHECK (type IN ('hunterPositions', 'groupHunterPing', 'fakePing', 'break', 'hunterProximity',
+          'publicTransport', 'taxi', 'hitchhiking', 'building'))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_ledger_owner-drop-transport">
+    <sql>
+      ALTER TABLE tc_game_joker_ledger DROP CONSTRAINT ck_gm_ledger_owner
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_ledger_owner-transport">
+    <sql>
+      ALTER TABLE tc_game_joker_ledger ADD CONSTRAINT ck_gm_ledger_owner
+        CHECK ((type = 'speedhunt' AND memberid IS NULL)
+          OR (type IN ('hunterPositions', 'groupHunterPing', 'fakePing', 'break', 'hunterProximity',
+            'publicTransport', 'taxi', 'hitchhiking', 'building') AND memberid IS NOT NULL))
+    </sql>
+  </changeSet>
+
+  <!-- Messages the server sends itself belong to no delivery. -->
+  <changeSet author="traccar-tool" id="tc_game_push_outbox-deliveryrowid-nullable">
+    <dropNotNullConstraint tableName="tc_game_push_outbox" columnName="deliveryrowid" columnDataType="BIGINT" />
+  </changeSet>
+
 </databaseChangeLog>

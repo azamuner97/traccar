@@ -35,7 +35,8 @@ import java.util.TreeSet;
  * <p>Stopping the game, in the same transaction: open requests end ({@code pending} and {@code approved} ones are
  * cancelled, {@code executing} ones fail, their jokers return) and active live uploads and relays end
  * ({@code gameStopped}); timetable entries still waiting for a fresh fix are skipped ({@code stopped}). Break
- * deadlines do not move; slots that come due while the game is stopped are missed when it runs again.
+ * deadlines do not move, and rides and building visits stay open; slots that come due while the game is stopped are
+ * missed when it runs again.
  */
 @Singleton
 public class GameExecutionService {
@@ -192,6 +193,11 @@ public class GameExecutionService {
                     }
                     throw error;
                 }
+                if (start) {
+                    GameRunPeriods.start(transaction, sessionId);
+                } else {
+                    GameRunPeriods.stop(transaction, sessionId);
+                }
             }
             Stopped stopped = start ? Stopped.NONE
                     : cleanup ? leftovers : stopEffects(transaction, publisher, sessionId);
@@ -226,6 +232,10 @@ public class GameExecutionService {
             transaction.bumpSession();
             transaction.afterCommit(() -> publisher.invalidate(
                     new GamePublisher.Invalidation(sessionId, GamePublisher.STATUS, null)));
+            if (!cleanup && GameTransportService.inUse(transaction, sessionId)) {
+                // Time in rides and buildings counts only while the game runs.
+                GameTransportService.announceAll(transaction, publisher, sessionId);
+            }
             if (stopped.requestsChanged()) {
                 transaction.afterCommit(() -> publisher.invalidate(
                         new GamePublisher.Invalidation(sessionId, GamePublisher.REQUESTS, null)));

@@ -41,7 +41,7 @@ public class GameLogService {
 
     /** The categories of the Tool's entries. */
     public static final Set<String> TOOL_CATEGORIES = Set.of("field", "location", "distance", "speed", "timetable",
-            "live", "speedhunt", "joker", "game");
+            "live", "speedhunt", "joker", "game", "transport");
     /** How much attention a Tool entry needs ({@code data.severity}). */
     public static final Set<String> SEVERITIES = Set.of("error", "warning", "info", "success");
 

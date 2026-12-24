@@ -9,11 +9,16 @@ import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import org.junit.jupiter.api.Test;
 import org.traccar.game.GameEvent;
+import org.traccar.game.GameJokerService;
 import org.traccar.game.GameLogService;
 import org.traccar.game.GameOperation;
 import org.traccar.game.GameProximityService;
 import org.traccar.game.GameSessionService;
+import org.traccar.game.GameSettings;
+import org.traccar.game.GameSnapshotService;
 import org.traccar.game.GameStatus;
+import org.traccar.game.GameTransport;
+import org.traccar.game.GameTransportService;
 import org.yaml.snakeyaml.Yaml;
 
 import java.io.Reader;
@@ -39,7 +44,8 @@ public class GameApiContractTest {
     private static final java.nio.file.Path SPEC = java.nio.file.Path.of("openapi.yaml");
     private static final List<Class<?>> RESOURCES = List.of(GameSessionResource.class, GameStatusResource.class,
             GameRequestResource.class, GameJokerResource.class, GameTimetableResource.class,
-            GameNotificationResource.class, GameProximityResource.class, GameControllerResource.class);
+            GameNotificationResource.class, GameProximityResource.class, GameControllerResource.class,
+            GameTransportResource.class);
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> spec() throws Exception {
@@ -204,6 +210,37 @@ public class GameApiContractTest {
                 Map.entry("GameProximityMemberInput", GameProximityService.MemberInput.class),
                 Map.entry("GameProximityReplace", GameProximityResource.ReplaceRequest.class));
         schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void transportObjectsHaveTheDocumentedProperties() throws Exception {
+        Map<String, Object> spec = spec();
+        Map<String, Class<?>> schemas = Map.ofEntries(
+                Map.entry("GameTransportActiveType", GameTransport.TypeView.class),
+                Map.entry("GameTransportEntry", GameTransport.EntryView.class),
+                Map.entry("GameTransportTotal", GameTransport.Total.class),
+                Map.entry("GameTransportViolation", GameTransport.Violation.class),
+                Map.entry("GameTransportJokers", GameTransport.JokerRow.class),
+                Map.entry("GameTransportRefusal", GameApiResource.Refusals.class),
+                Map.entry("GameOwnTransport", GameTransportService.OwnDocument.class),
+                Map.entry("GameTransport", GameTransportService.Overview.class),
+                Map.entry("GameTransportEnter", GameTransportService.Enter.class),
+                Map.entry("GameTransportLeave", GameTransportService.Leave.class),
+                Map.entry("GameTransportStations", GameTransportService.Stations.class),
+                Map.entry("GameTransportAdd", GameTransportService.Add.class),
+                Map.entry("GameTransportEdit", GameTransportService.Edit.class),
+                Map.entry("GameTransportPreviewInput", GameTransportService.PreviewInput.class),
+                Map.entry("GameTransportPreview", GameTransportService.Preview.class),
+                Map.entry("GameJokerOverview", GameJokerService.Overview.class),
+                Map.entry("GameSnapshot", GameSnapshotService.Snapshot.class));
+        schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));
+        assertEquals(properties(GameTransportService.MemberView.class), ((Map<String, Object>) resolve(spec,
+                "#/components/schemas/GameOwnTransport/properties/members/items/properties")).keySet());
+        assertEquals(GameTransport.TYPES, resolve(spec, "#/components/schemas/GameTransportType/enum"));
+        Set<String> types = new TreeSet<>(GameTransport.TYPES);
+        types.add(GameSettings.OPEN_REMINDER);
+        assertEquals(types, documented(spec, "GameTransportSettings"));
     }
 
     @Test

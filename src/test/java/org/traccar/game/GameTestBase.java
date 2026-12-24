@@ -449,6 +449,9 @@ public abstract class GameTestBase {
      */
     protected void startGame(long session) throws SQLException {
         execute("UPDATE tc_game_session_state SET state = 'stopped', runningkey = NULL WHERE runningkey = 1");
+        execute("UPDATE tc_game_run_periods SET stoppedat = GREATEST(startedat, ?) WHERE stoppedat IS NULL",
+                clock.instant());
+        insert("INSERT INTO tc_game_run_periods (gamesessionid, startedat) VALUES (?, ?)", session, clock.instant());
         if (execute("UPDATE tc_game_session_state SET state = 'running', runningkey = 1, changedat = ?"
                 + " WHERE gamesessionid = ?", clock.instant(), session) == 0) {
             execute("INSERT INTO tc_game_session_state (gamesessionid, state, changedat, runningkey)"
@@ -471,6 +474,8 @@ public abstract class GameTestBase {
     protected void stopGame(long session) throws SQLException {
         execute("UPDATE tc_game_session_state SET state = 'stopped', runningkey = NULL WHERE gamesessionid = ?",
                 session);
+        execute("UPDATE tc_game_run_periods SET stoppedat = GREATEST(startedat, ?) WHERE gamesessionid = ?"
+                + " AND stoppedat IS NULL", clock.instant(), session);
     }
 
     // Timetables --------------------------------------------------------------------------------------------

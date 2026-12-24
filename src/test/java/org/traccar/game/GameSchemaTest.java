@@ -39,7 +39,8 @@ public abstract class GameSchemaTest {
             "tc_game_notification_state",
             "tc_game_notifications", "tc_game_proximity_state", "tc_game_proximity_grants",
             "tc_game_proximity_circles", "tc_game_proximity_circle_members", "tc_game_deliveries",
-            "tc_game_push_outbox", "tc_game_controller", "tc_game_monitoring_members", "tc_game_hunter_proximity");
+            "tc_game_push_outbox", "tc_game_controller", "tc_game_monitoring_members", "tc_game_hunter_proximity",
+            "tc_game_run_periods", "tc_game_transport_entries", "tc_game_transport_violations");
 
     private DataSource source;
 
@@ -659,6 +660,86 @@ public abstract class GameSchemaTest {
             insert(connection, JOKER, session, carl, "break", 1200, T0);
             insert(connection, HUNTER_PROXIMITY, session, anna, "active", T0, T0.plusSeconds(900), 900, null, null,
                     anna);
+        }
+    }
+
+    private static final String TRANSPORT = "INSERT INTO tc_game_transport_entries (gamesessionid, memberid, type,"
+            + " enteredat, leftat, stations, clientkey, createdby, revision, openmemberid)"
+            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)";
+    private static final String VIOLATION = "INSERT INTO tc_game_transport_violations (gamesessionid, memberid, type,"
+            + " entryid, scope, unit, used, allowed, cause, decision, state, liveuploadid, occurredat)"
+            + " VALUES (?, ?, 'building', ?, ?, ?, 10, 5, ?, ?, ?, ?, ?)";
+
+    @Test
+    void aMemberHasOneOpenTransportEntryWithAConsistentLifecycle() throws Exception {
+        try (Connection connection = source.getConnection()) {
+            long session = session(connection);
+            long anna = player(connection, session, 1);
+            long carl = member(connection, session, "supporter", 1, null, null);
+            Instant later = T0.plusMillis(1);
+            long open = insert(connection, TRANSPORT, session, anna, "taxi", T0, null, null, "a", "member", anna);
+            rejected(connection, TRANSPORT, session, anna, "taxi", T0, null, null, "b", "member", anna);
+            // An open entry holds its member's marker, a finished one none.
+            rejected(connection, TRANSPORT, session, carl, "taxi", T0, null, null, "b", "member", null);
+            rejected(connection, TRANSPORT, session, carl, "taxi", T0, null, null, "b", "member", anna);
+            rejected(connection, TRANSPORT, session, carl, "taxi", T0, later, null, "b", "member", carl);
+            rejected(connection, TRANSPORT, session, carl, "taxi", T0, T0, null, "b", "member", null);
+            // One key per session, exactly as sent; stations for public transport only.
+            rejected(connection, TRANSPORT, session, carl, "taxi", T0, later, null, "a", "member", null);
+            insert(connection, TRANSPORT, session, carl, "taxi", T0, later, null, "A", "operator", null);
+            rejected(connection, TRANSPORT, session, carl, "taxi", T0, later, 1, "c", "member", null);
+            rejected(connection, TRANSPORT, session, carl, "publicTransport", T0, later, 1000, "c", "member", null);
+            insert(connection, TRANSPORT, session, carl, "publicTransport", T0, later, 999, "c", "member", null);
+            rejected(connection, TRANSPORT, session, carl, "boat", T0, later, null, "d", "member", null);
+            rejected(connection, TRANSPORT, session, carl, "taxi", T0, later, null, "d", "tool", null);
+            long other = session(connection);
+            rejected(connection, TRANSPORT, other, anna, "taxi", T0, later, null, "a", "member", null);
+
+            // The live ping of a penalty belongs to its member, and a violation to the entry's session.
+            long live = insert(connection, LIVE, session, "penalty", anna, null, null, T0);
+            rejected(connection, LIVE, session, "penalty", null, anna, null, T0);
+            insert(connection, VIOLATION, session, anna, open, "visit", "minutes", "time", "automatic", "penalized",
+                    live, T0);
+            insert(connection, VIOLATION, session, anna, null, "game", "rides", "settings", "operator", "waiting",
+                    null, T0);
+            rejected(connection, VIOLATION, session, anna, open, "day", "minutes", "time", "operator", "waiting",
+                    null, T0);
+            rejected(connection, VIOLATION, session, anna, open, "game", "unlimited", "time", "operator", "waiting",
+                    null, T0);
+            rejected(connection, VIOLATION, session, anna, open, "game", "minutes", "joker", "operator", "waiting",
+                    null, T0);
+            rejected(connection, VIOLATION, session, anna, open, "game", "minutes", "time", "nobody", "waiting",
+                    null, T0);
+            rejected(connection, VIOLATION, session, anna, open, "game", "minutes", "time", "operator", "open",
+                    null, T0);
+            rejected(connection, "DELETE FROM tc_game_transport_entries WHERE id = ?", open);
+        }
+    }
+
+    @Test
+    void theGameRunsForwardInTime() throws Exception {
+        try (Connection connection = source.getConnection()) {
+            String period = "INSERT INTO tc_game_run_periods (gamesessionid, startedat, stoppedat) VALUES (?, ?, ?)";
+            long session = session(connection);
+            insert(connection, period, session, T0, T0);
+            insert(connection, period, session, T0, null);
+            rejected(connection, period, session, T0, T0.minusMillis(1));
+        }
+    }
+
+    /** They belong to a member and are untimed, and there is no reservation of one. */
+    @Test
+    void limitJokersAreGrantedToMembersOnly() throws Exception {
+        try (Connection connection = source.getConnection()) {
+            long session = session(connection);
+            long anna = player(connection, session, 1);
+            for (String type : GameTransport.TYPES) {
+                insert(connection, JOKER, session, anna, type, 0, T0);
+                insert(connection, LEDGER, session, anna, type, 0, T0);
+                rejected(connection, LEDGER, session, null, type, 0, T0);
+                rejected(connection, RESERVATION, session, anna, type, 0, T0, T0);
+            }
+            rejected(connection, JOKER, session, anna, "boat", 0, T0);
         }
     }
 

@@ -84,7 +84,7 @@ tags:
   - name: Game Sessions
     description: >-
       Sessions, settings, members, resource rows, documents (including the device list), timetable and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 19): each
+      (operators only). The game endpoints describe game data model 2 (game-session API version 22): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. Members are resolved from the caller's account; an account without membership gets 403 from
@@ -96,7 +96,7 @@ tags:
   - name: Game Members
     description: >-
       The signed-in member's status, speedhunt history, requests, jokers and timetable pings, computed from the typed
-      game tables by role.
+      game tables by role, and their rides and building visits.
   - name: Game Notifications
     description: The notification journal, keyed by game session
   - name: Game Proximity
@@ -4064,7 +4064,9 @@ paths:
       description: >-
         409 on a revision conflict, and when the update clears hunter_proximity_radius_m while a member holds an
         available, reserved or active hunter proximity joker ("The alert radius cannot be cleared while members
-        hold, have reserved or have on hunter proximity jokers").
+        hold, have reserved or have on hunter proximity jokers"). 422 with code limitInUse when the update changes the
+        limit of a type in the transport settings while the current game has entries of the type or an active member
+        holds its limit jokers (API 22).
       tags: [Game Sessions]
       requestBody:
         required: true
@@ -4085,6 +4087,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
         '423':
           $ref: '#/components/responses/Locked'
   /game-sessions/{id}/snapshot:
@@ -5004,6 +5008,12 @@ paths:
     post:
       operationId: changeGameJokers
       summary: Grants (positive) or revokes (negative) unused jokers of a member, or of the hunters' pool (fenced)
+      description: >-
+        Since API 22 also grants and revokes the limit jokers of transport and buildings (types publicTransport, taxi,
+        hitchhiking and building), with the quantity in the unit of the type's limit; the answer is then their row
+        (GameTransportJokers). They extend the limit per game at once and are never reserved or booked as used. A
+        grant needs an active type with a limit per game for the member (422 noLimit); a revocation above
+        available answers 409.
       tags: [Game Effects]
       requestBody:
         required: true
@@ -5017,7 +5027,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GameJokerInventory'
+                oneOf:
+                  - $ref: '#/components/schemas/GameJokerInventory'
+                  - $ref: '#/components/schemas/GameTransportJokers'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -5026,6 +5038,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
         '423':
           $ref: '#/components/responses/Locked'
   /game-sessions/{id}/jokers/breaks:
@@ -5259,6 +5273,145 @@ paths:
           $ref: '#/components/responses/Conflict'
         '423':
           $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/transport:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+    get:
+      operationId: getGameTransportOverview
+      summary: The rides and building visits of the current game with everyone's totals and violations (API 22)
+      description: >-
+        The snapshot holds the same object as transport. Operators get one invalidation of the topic game-transport
+        over /api/socket after every change; the person concerned and the spectators get it too, hunters never.
+      tags: [Game Effects]
+      responses:
+        '200':
+          $ref: '#/components/responses/Transport'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /game-sessions/{id}/transport/entries:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+    post:
+      operationId: addGameTransportEntry
+      summary: An operator adds a ride or building visit (fenced while the game runs, API 22)
+      description: >-
+        Refusals: notRunning, future, order, overlap, openEntry, inactive, and caught for an open entry of a member
+        who is out of the game. A clientKey that already made an entry of the member answers the current state with
+        that entry's entryId; one of another member's entry answers 409.
+      tags: [Game Effects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameTransportAdd'
+      responses:
+        '200':
+          $ref: '#/components/responses/Transport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
+        '423':
+          $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/transport/entries/{entryId}:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+      - $ref: '#/components/parameters/GameTransportEntryId'
+    put:
+      operationId: changeGameTransportEntry
+      summary: An operator corrects a ride or building visit (fenced while the game runs, API 22)
+      description: >-
+        Replaces the type, the times and the stations. Refusals: those of adding an entry, with inactive only for a
+        new type and caught only for opening a finished entry again, and changed (with the current entry) for an
+        outdated revision. A correction sent again and one that changes nothing answer the current state.
+      tags: [Game Effects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameTransportEdit'
+      responses:
+        '200':
+          $ref: '#/components/responses/Transport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
+        '423':
+          $ref: '#/components/responses/Locked'
+    delete:
+      operationId: deleteGameTransportEntry
+      summary: An operator deletes a ride or building visit (fenced while the game runs, API 22)
+      description: >-
+        Its violations stay, without an entry. An outdated revision is refused with changed and the current entry.
+      tags: [Game Effects]
+      parameters:
+        - name: expectedRevision
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          $ref: '#/components/responses/Transport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
+        '423':
+          $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/transport/preview:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+    post:
+      operationId: previewGameTransportEntry
+      summary: What adding, correcting or deleting an entry would give; nothing changes (API 22)
+      description: >-
+        The refusals are those of saving the same values, except changed. Fenced while the game runs, as every write
+        of the running session.
+      tags: [Game Effects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameTransportPreviewInput'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameTransportPreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
+        '423':
+          $ref: '#/components/responses/Locked'
   /game-sessions/{id}/effects:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -5403,8 +5556,8 @@ paths:
       summary: Deletes what the stopped game of a session produced, so it can be played again (fenced, API 17)
       description: >-
         In one transaction, deletes the session's catches, speedhunts and their pings, breaks, hunter proximity
-        jokers in use, live uploads, relays, requests, joker reservations with their fake ping plans, checkpoints and
-        notification history (resetId becomes the new generation), and publishes empty proximity content. Granted
+        jokers in use, rides and building visits with their violations, the times the game ran, live uploads, relays,
+        requests, joker reservations with their fake ping plans, checkpoints and notification history (resetId becomes the new generation), and publishes empty proximity content. Granted
         jokers stay and count as unused; the joker ledger keeps its grants and revocations. The settings, members,
         resources, the timetable (executed rows stay executed), effects deliveries and the log stay; the log gets a
         gameReset event. Positions are not deleted. Answers 409 while the game runs. Repeating a reset with the
@@ -5607,6 +5760,99 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /game-transport:
+    get:
+      operationId: getGameTransport
+      summary: Own rides and building visits with their totals; everyone's for spectators, 403 for hunters (API 22)
+      description: The topic game-transport is invalidated over /api/socket whenever this answer changes, except by time.
+      tags: [Game Members]
+      responses:
+        '200':
+          $ref: '#/components/responses/OwnTransport'
+        '403':
+          $ref: '#/components/responses/NoMembership'
+  /game-transport/entries:
+    post:
+      operationId: enterGameTransport
+      summary: A player or supporter enters a ride or building (API 22)
+      description: >-
+        Refusals: notRunning, future, order, overlap, openEntry, inactive and caught. A clientKey that already made an
+        entry of the member answers the current state with that entry's entryId, before any refusal; one of another
+        member's entry answers 409. leave ends the open entry at the same moment, all or nothing; an entry it names
+        that has ended already stays as it is. Spectators and hunters get 403.
+      tags: [Game Members]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameTransportEnter'
+      responses:
+        '200':
+          $ref: '#/components/responses/OwnTransport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/NoMembership'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
+  /game-transport/entries/{id}/leave:
+    parameters:
+      - $ref: '#/components/parameters/GameTransportOwnEntryId'
+    post:
+      operationId: leaveGameTransport
+      summary: A player or supporter leaves (API 22)
+      description: >-
+        Works while the game is stopped too. An entry that has ended already stays as it is and is answered. Refusals:
+        caught, and for leftAt future, order and overlap. Another member's entry answers 404.
+      tags: [Game Members]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameTransportLeave'
+      responses:
+        '200':
+          $ref: '#/components/responses/OwnTransport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/NoMembership'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
+  /game-transport/entries/{id}/stations:
+    parameters:
+      - $ref: '#/components/parameters/GameTransportOwnEntryId'
+    put:
+      operationId: changeGameTransportStations
+      summary: A player or supporter corrects the number of stations of an own ride, open or finished (API 22)
+      description: >-
+        Works while the game is stopped too. The only refusal is caught. Another member's entry answers 404, an entry
+        of another type than publicTransport 400.
+      tags: [Game Members]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameTransportStations'
+      responses:
+        '200':
+          $ref: '#/components/responses/OwnTransport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/NoMembership'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
   /game-timetable:
     get:
       operationId: getGameTimetablePings
@@ -5994,6 +6240,24 @@ components:
       description: A conflict with a game rule, the stored state or a revision
     Refused:
       description: The change would let a hunter see a real participant tracker
+    TransportRefused:
+      description: Refused by a rule of transport and buildings; every reason is listed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GameTransportRefusal'
+    OwnTransport:
+      description: OK
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GameOwnTransport'
+    Transport:
+      description: OK
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GameTransport'
     Locked:
       description: The game controller lease is required (X-Game-Controller-Epoch)
     Session:
@@ -7085,7 +7349,7 @@ components:
         category:
           type: string
           enum: [game, timetable, live, relay, break, hunterProximity, request, joker, speedhunt, catch, control,
-            settings, member, push]
+            settings, member, push, transport]
         occurredAt:
           $ref: '#/components/schemas/Time'
         message:
@@ -7161,7 +7425,7 @@ components:
 
             joker (jokers of a participant, or of the hunters' pool with pool true instead of the person): granted,
             revoked, planned, returned, used. granted and revoked have joker, durationSeconds, quantity, actor and
-            reason. The others have joker, durationSeconds, reservationId, requestId, overAllocated, use (break,
+            reason, and for limit jokers of transport and buildings (API 22) unit, the unit of the quantity. The others have joker, durationSeconds, reservationId, requestId, overAllocated, use (break,
             timetable or speedhunt; left out for the hunter positions and group hunter ping jokers) and actor; planned (a member's joker
             only) adds startsAt for a break, scheduledAt and entryId for a timetable ping, or pingNumber for a
             speedhunt ping, with runId when it is for the running speedhunt (without runId it is for the next one);
@@ -7191,6 +7455,15 @@ components:
 
             push (native pushes; the person is the recipient): failed, uncertain. Both have the person, subject, text
             (at most 200 characters) and reason; uncertain is an attempt that a server restart interrupted.
+
+            transport (rides and building visits, since API 22): entered, left, changed, added, deleted. All have
+            the person, memberLabel (the same name), entryType and entry (the whole GameTransportEntry after the
+            change; a deleted one as it was; its times can be null). entered (a participant entered) has late (the tap
+            arrived more than 60 s after its time) and changedLine (it ended their open entry of the same type at the
+            same moment); left (the participant's entry ended) has late; changed (the participant or an operator
+            corrected it) has before (the entry before it), by and lowered (it has fewer stations now, or none any
+            more); added and deleted (by an operator) have by. A finished saved tap writes entered and left. When
+            leaving corrects the number of stations, changed comes before left.
     GameLiveUpload:
       type: object
       description: >-
@@ -7282,7 +7555,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 21
+          const: 22
     GameSessionSummary:
       type: object
       properties:
@@ -7338,6 +7611,7 @@ components:
                 radius, whole metres 5-5000; hunter proximity jokers can be granted only once it is set, and clearing
                 it answers 409 while a member holds an available, reserved or active hunter proximity joker) and
                 group_hunter_ping_recipients (who a group hunter ping reaches: ownGroup, the default, or bothGroups)
+                and transport (GameTransportSettings, API 22)
             updatedAt:
               $ref: '#/components/schemas/Time'
     GameSessionCreate:
@@ -7971,7 +8245,7 @@ components:
           description: Names the entry within its session; case-sensitive
         category:
           type: string
-          enum: [field, location, distance, speed, timetable, live, speedhunt, joker, game]
+          enum: [field, location, distance, speed, timetable, live, speedhunt, joker, game, transport]
         occurredAt:
           $ref: '#/components/schemas/Time'
         message:
@@ -8275,6 +8549,14 @@ components:
           description: The active hunter proximity jokers and those that ended in the last hour, newest first
           items:
             $ref: '#/components/schemas/GameHunterProximity'
+        transport:
+          type: array
+          description: >-
+            The limit jokers of transport and buildings (API 22) of the active players and supporters: a row for
+            every active type with a limit, and for every type they hold jokers of. They appear in no inventory. Rows
+            change with the entries, which invalidate game-transport, not game-jokers.
+          items:
+            $ref: '#/components/schemas/GameTransportJokers'
     GameOwnJokers:
       type: object
       description: >-
@@ -8350,7 +8632,8 @@ components:
           description: Null for the hunters' pool (speedhunt jokers)
         type:
           type: string
-          enum: [hunterPositions, groupHunterPing, fakePing, break, hunterProximity, speedhunt]
+          enum: [hunterPositions, groupHunterPing, fakePing, break, hunterProximity, speedhunt, publicTransport,
+            taxi, hitchhiking, building]
         quantity:
           type: integer
           minimum: -1000
@@ -8953,6 +9236,585 @@ components:
             - type: 'null'
         proximity:
           $ref: '#/components/schemas/GameProximitySnapshot'
+        transport:
+          $ref: '#/components/schemas/GameTransport'
+    GameTransportType:
+      type: string
+      enum: [publicTransport, taxi, hitchhiking, building]
+    GameTransportUnit:
+      type: string
+      enum: [unlimited, rides, stations, minutes]
+      description: >-
+        What a limit counts; stations exist only for publicTransport, and a building is unlimited or limited in minutes
+    GameTransportAmount:
+      type: [integer, string, 'null']
+      minimum: 0
+      maximum: 10000
+      description: The limit per game in the unit; blank ("") or null without a limit
+    GameTransportVisitAmount:
+      type: [integer, string, 'null']
+      minimum: 0
+      maximum: 1440
+      description: The limit per visit in minutes, while limit is minutes; blank ("") or null without a limit
+    GameTransportRideSettings:
+      type: object
+      description: >-
+        The settings of a kind of ride; taxi and hitchhiking cannot be limited in stations.
+      properties:
+        active:
+          type: boolean
+          default: false
+          description: Whether members can record it
+        limit:
+          type: string
+          enum: [unlimited, rides, stations, minutes]
+          default: unlimited
+          description: The unit of the limit; it cannot change while it is in use (422 limitInUse)
+        player_amount:
+          $ref: '#/components/schemas/GameTransportAmount'
+        supporter_amount:
+          $ref: '#/components/schemas/GameTransportAmount'
+        on_exceeded:
+          type: string
+          enum: [automatic, operator]
+          default: operator
+          description: >-
+            Whether an exceeded limit starts a live ping to the hunters by itself while the person is inside, or an
+            operator decides
+        penalty_interval_seconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          default: 10
+        penalty_duration_minutes:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1440
+          default: 10
+          description: What an operator's penalty starts with; fractions allowed
+        break_protects:
+          type: boolean
+          default: false
+          description: Whether a break withholds the penalty's live ping
+    GameTransportBuildingSettings:
+      type: object
+      description: >-
+        The settings of buildings, which can also be limited per visit.
+      properties:
+        active:
+          type: boolean
+          default: false
+          description: Whether members can record it
+        limit:
+          type: string
+          enum: [unlimited, minutes]
+          default: unlimited
+          description: The unit of the limit; it cannot change while it is in use (422 limitInUse)
+        player_amount:
+          $ref: '#/components/schemas/GameTransportAmount'
+        supporter_amount:
+          $ref: '#/components/schemas/GameTransportAmount'
+        player_visit_amount:
+          $ref: '#/components/schemas/GameTransportVisitAmount'
+        supporter_visit_amount:
+          $ref: '#/components/schemas/GameTransportVisitAmount'
+        on_exceeded:
+          type: string
+          enum: [automatic, operator]
+          default: operator
+          description: >-
+            Whether an exceeded limit starts a live ping to the hunters by itself while the person is inside, or an
+            operator decides
+        penalty_interval_seconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          default: 10
+        penalty_duration_minutes:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1440
+          default: 10
+          description: What an operator's penalty starts with; fractions allowed
+        break_protects:
+          type: boolean
+          default: false
+          description: Whether a break withholds the penalty's live ping
+    GameTransportSettings:
+      type: object
+      description: >-
+        The key transport of game_settings (API 22). A missing or null key has its default; a value outside its range
+        answers 400.
+      properties:
+        publicTransport:
+          $ref: '#/components/schemas/GameTransportRideSettings'
+        taxi:
+          $ref: '#/components/schemas/GameTransportRideSettings'
+        hitchhiking:
+          $ref: '#/components/schemas/GameTransportRideSettings'
+        building:
+          $ref: '#/components/schemas/GameTransportBuildingSettings'
+        open_reminder_minutes:
+          type: [integer, string, 'null']
+          minimum: 1
+          maximum: 1440
+          default: 30
+          description: After how long a member is reminded of an open entry; blank ("") or null for never
+    GameTransportActiveType:
+      type: object
+      properties:
+        type:
+          $ref: '#/components/schemas/GameTransportType'
+        unit:
+          $ref: '#/components/schemas/GameTransportUnit'
+        onExceeded:
+          type: string
+          enum: [automatic, operator]
+    GameTransportEntry:
+      type: object
+      description: A ride or building visit. A member has at most one open entry, and entries never overlap.
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        memberId:
+          $ref: '#/components/schemas/Id'
+        type:
+          $ref: '#/components/schemas/GameTransportType'
+        enteredAt:
+          $ref: '#/components/schemas/Time'
+        leftAt:
+          description: >-
+            Null while the entry is open
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        stations:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 999
+          description: publicTransport only; null while the number is missing
+        countedSeconds:
+          type: integer
+          format: int64
+          description: The time inside while the game ran, at the time of the answer
+        timeLimitAt:
+          description: >-
+            When the time of an open entry is up, by the limit per game or per visit, if the game
+            keeps running; in the past once it is. Null without a limit in minutes and for a finished entry.
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        overFrom:
+          description: >-
+            From when the entry lies above a limit; null when it does not
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        createdBy:
+          type: string
+          enum: [member, operator]
+        changedBy:
+          type: [string, 'null']
+          description: Who changed it last after it was created, leaving included; the member by their name
+        changedAt:
+          description: >-
+            When it was changed last
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        revision:
+          type: integer
+          format: int64
+    GameTransportTotal:
+      type: object
+      description: >-
+        What a member used of a type. limit, jokers, allowed, used, left and visitLimit are in the unit, but in
+        seconds when it is minutes. Seconds are rounded down, and used is rounded up once it is above allowed.
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        type:
+          $ref: '#/components/schemas/GameTransportType'
+        unit:
+          $ref: '#/components/schemas/GameTransportUnit'
+        limit:
+          type: [integer, 'null']
+          description: The limit per game of the settings; null without one, and while the type is off
+        jokers:
+          type: integer
+          description: What the member's limit jokers add
+        allowed:
+          type: [integer, 'null']
+          description: limit plus jokers; null without a limit
+        used:
+          type: integer
+          description: The number of entries for unlimited
+        left:
+          type: [integer, 'null']
+          description: Never below 0; null without a limit
+        visitLimit:
+          type: [integer, 'null']
+          description: The limit per visit in seconds; buildings only
+        over:
+          type: boolean
+          description: Whether the limit per game is exceeded, or the limit per visit by one of the entries
+        rides:
+          type: integer
+          description: The number of entries
+        stations:
+          type: integer
+          description: The sum of the known numbers
+        missingStations:
+          type: integer
+          description: Rides with public transport whose number of stations is missing
+        countedSeconds:
+          type: integer
+          format: int64
+    GameTransportViolation:
+      type: object
+      description: An exceeded limit and what was decided about it. used and allowed are as in GameTransportTotal.
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        memberId:
+          $ref: '#/components/schemas/Id'
+        memberName:
+          type: string
+        type:
+          $ref: '#/components/schemas/GameTransportType'
+        entryId:
+          $ref: '#/components/schemas/NullableId'
+          description: Null once the entry was deleted
+        scope:
+          type: string
+          enum: [game, visit]
+        unit:
+          type: string
+          enum: [rides, stations, minutes]
+        used:
+          type: integer
+          format: int64
+        allowed:
+          type: integer
+          format: int64
+        cause:
+          type: string
+          enum: [enter, stations, time, leave, correction, late, operator, settings]
+        changeDetail:
+          type: [object, 'null']
+        decision:
+          type: string
+          enum: [automatic, operator]
+        state:
+          type: string
+          enum: [waiting, penalized, ignored, withdrawn]
+        liveUploadId:
+          $ref: '#/components/schemas/NullableId'
+        decidedBy:
+          type: [string, 'null']
+        decidedAt:
+          description: >-
+            Null until it was decided
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        occurredAt:
+          $ref: '#/components/schemas/Time'
+        clearedAt:
+          description: >-
+            When the member was within the limit again
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+    GameTransportJokers:
+      type: object
+      description: >-
+        A member's limit jokers of a type, in the unit itself (whole minutes, used rounded up once it is above
+        allowed). They extend the limit per game, never the limit per visit.
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        type:
+          $ref: '#/components/schemas/GameTransportType'
+        unit:
+          $ref: '#/components/schemas/GameTransportUnit'
+        limit:
+          type: [integer, 'null']
+          description: The limit per game of the settings; null without one
+        granted:
+          type: integer
+        allowed:
+          type: [integer, 'null']
+        used:
+          type: integer
+          format: int64
+        left:
+          type: [integer, 'null']
+        available:
+          type: integer
+          description: How many can be taken back without exceeding the limit
+        grantable:
+          type: boolean
+          description: False without a limit per game for the member's role, or while the type is off
+    GameOwnTransport:
+      type: object
+      properties:
+        gameSessionId:
+          $ref: '#/components/schemas/Id'
+        memberId:
+          $ref: '#/components/schemas/Id'
+        role:
+          type: string
+          enum: [player, supporter, spectator]
+        serverTime:
+          $ref: '#/components/schemas/Time'
+        running:
+          type: boolean
+          description: Whether the game runs, so that time counts
+        types:
+          type: array
+          description: The active types
+          items:
+            $ref: '#/components/schemas/GameTransportActiveType'
+        members:
+          type: array
+          description: The member alone, or for a spectator every player and supporter
+          items:
+            type: object
+            properties:
+              memberId:
+                $ref: '#/components/schemas/Id'
+              name:
+                type: string
+              role:
+                type: string
+                enum: [player, supporter]
+              number:
+                type: integer
+              totals:
+                type: array
+                description: Of the active types and of those with entries
+                items:
+                  $ref: '#/components/schemas/GameTransportTotal'
+              entries:
+                type: array
+                description: In the order they were entered
+                items:
+                  $ref: '#/components/schemas/GameTransportEntry'
+        entryId:
+          $ref: '#/components/schemas/Id'
+          description: The entry a write was about; missing in the answer of a GET
+    GameTransport:
+      type: object
+      properties:
+        readAt:
+          $ref: '#/components/schemas/Time'
+        running:
+          type: boolean
+        runPeriods:
+          type: array
+          description: When the game ran since the last reset; stoppedAt is null while it runs
+          items:
+            type: object
+            properties:
+              startedAt:
+                $ref: '#/components/schemas/Time'
+              stoppedAt:
+                description: >-
+                  Null while the game runs
+                oneOf:
+                  - $ref: '#/components/schemas/Time'
+                  - type: 'null'
+        types:
+          type: array
+          description: The active types
+          items:
+            $ref: '#/components/schemas/GameTransportActiveType'
+        totals:
+          type: array
+          description: >-
+            Of every active player and supporter, and of retired ones with entries: the active types and those with
+            entries
+          items:
+            $ref: '#/components/schemas/GameTransportTotal'
+        entries:
+          type: array
+          description: In the order they were entered
+          items:
+            $ref: '#/components/schemas/GameTransportEntry'
+        violations:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameTransportViolation'
+        entryId:
+          $ref: '#/components/schemas/Id'
+          description: The entry a write was about; missing in the answer of a GET and in the snapshot
+    GameTransportClientKey:
+      type: string
+      pattern: '^[A-Za-z0-9:._-]{1,64}$'
+      description: Names a tap or added entry within its session, so that it can be sent again
+    GameTransportEnter:
+      type: object
+      required: [type, clientKey]
+      properties:
+        type:
+          $ref: '#/components/schemas/GameTransportType'
+        stations:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 999
+          description: publicTransport only (400 otherwise)
+        enteredAt:
+          description: >-
+            Now when it is missing; up to 60 s ahead counts as now
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        leftAt:
+          description: >-
+            Makes a finished entry, for a tap that the phone saved
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        clientKey:
+          $ref: '#/components/schemas/GameTransportClientKey'
+        leave:
+          type: [object, 'null']
+          description: Ends this open entry at the moment the new one starts
+          required: [entryId]
+          properties:
+            entryId:
+              $ref: '#/components/schemas/Id'
+            stations:
+              type: [integer, 'null']
+              description: Its number of stations; unchanged when it is missing
+    GameTransportLeave:
+      type: object
+      properties:
+        stations:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 999
+          description: publicTransport only (400 otherwise); unchanged when it is missing
+        leftAt:
+          description: >-
+            Now when it is missing; up to 60 s ahead counts as now
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+    GameTransportStations:
+      type: object
+      properties:
+        stations:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 999
+          description: Null when the number is missing
+    GameTransportAdd:
+      type: object
+      required: [memberId, type, enteredAt, clientKey]
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        type:
+          $ref: '#/components/schemas/GameTransportType'
+        enteredAt:
+          $ref: '#/components/schemas/Time'
+        leftAt:
+          description: >-
+            Null for an open entry
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        stations:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 999
+        clientKey:
+          $ref: '#/components/schemas/GameTransportClientKey'
+    GameTransportEdit:
+      type: object
+      required: [expectedRevision, type, enteredAt]
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+        type:
+          $ref: '#/components/schemas/GameTransportType'
+        enteredAt:
+          $ref: '#/components/schemas/Time'
+        leftAt:
+          description: >-
+            Null for an open entry
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        stations:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 999
+    GameTransportPreviewInput:
+      type: object
+      required: [memberId]
+      properties:
+        entryId:
+          $ref: '#/components/schemas/NullableId'
+          description: The entry to correct or delete; null for a new one
+        memberId:
+          $ref: '#/components/schemas/Id'
+        type:
+          $ref: '#/components/schemas/GameTransportType'
+        enteredAt:
+          $ref: '#/components/schemas/Time'
+        leftAt:
+          description: >-
+            Null for an open entry
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        stations:
+          type: [integer, 'null']
+        delete:
+          type: [boolean, 'null']
+          description: Delete the entry; type, times and stations are ignored
+    GameTransportPreview:
+      type: object
+      properties:
+        totals:
+          type: array
+          description: The member's totals after the change
+          items:
+            $ref: '#/components/schemas/GameTransportTotal'
+        asks:
+          type: boolean
+          description: Whether an operator would have to decide about a penalty
+    GameTransportRefusal:
+      type: object
+      required: [message, errors]
+      properties:
+        message:
+          type: string
+          description: The first reason
+        errors:
+          type: array
+          items:
+            type: object
+            required: [code, message]
+            properties:
+              code:
+                type: string
+                enum: [notRunning, future, order, overlap, openEntry, inactive, caught, changed, noLimit, limitInUse]
+                description: >-
+                  notRunning: the game did not run at the time of entering. future: a time lies more than 60 s ahead.
+                  order: the end is not after the start. overlap and openEntry: another entry (entry) lies in this
+                  time, or is still open. inactive: the type is off. caught: the member is out of the game. changed:
+                  the entry has a newer revision (entry). noLimit: a joker of a type without a limit for the member.
+                  limitInUse: the limit of a type with entries or jokers cannot change.
+              message:
+                type: string
+              entry:
+                $ref: '#/components/schemas/GameTransportEntry'
+                description: Missing when no entry is concerned
     GameStatus:
       type: object
       description: >-
@@ -9907,6 +10769,21 @@ components:
       name: requestId
       in: path
       required: true
+      schema:
+        type: integer
+        format: int64
+    GameTransportEntryId:
+      name: entryId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    GameTransportOwnEntryId:
+      name: id
+      in: path
+      required: true
+      description: An own entry
       schema:
         type: integer
         format: int64

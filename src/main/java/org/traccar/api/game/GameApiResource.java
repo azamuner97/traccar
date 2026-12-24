@@ -15,15 +15,19 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.traccar.api.BaseResource;
 import org.traccar.game.GameControllerService;
 import org.traccar.game.GameMember;
 import org.traccar.game.GameMemberService;
+import org.traccar.game.GameTransport;
 import org.traccar.model.User;
 import org.traccar.storage.StorageException;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.Callable;
 
 /**
  * Shared base of the REST resources of game data model 2. {@code WebServer} registers this package with Jersey next
@@ -56,6 +60,20 @@ public abstract class GameApiResource extends BaseResource {
     /** A member read that clients must not cache. */
     static Response noStore(Object value) {
         return Response.ok(json(value)).header(HttpHeaders.CACHE_CONTROL, "no-store").build();
+    }
+
+    /** What a rule of transport and buildings refused (422): every reason with its code. */
+    public record Refusals(String message, List<GameTransport.Refusal> errors) {
+    }
+
+    /** The result of a call, or 422 with the reasons when a rule of transport and buildings refused it. */
+    static Response refusable(Callable<?> call) throws Exception {
+        try {
+            return Response.ok(json(call.call())).build();
+        } catch (GameTransport.Refused refused) {
+            return Response.status(422).type(MediaType.APPLICATION_JSON)
+                    .entity(json(new Refusals(refused.getMessage(), refused.errors()))).build();
+        }
     }
 
     static <T> T required(T value, String message) {
