@@ -75,6 +75,8 @@ abstract class GameChangeEventsTest extends GameTestBase {
                     Set.of("trackerId", "reason"))),
             Map.entry("relay:sent", List.of(fields(PERSON, "hunters", "jokerUsed", "overAllocated"),
                     Set.of("trackerId", "requestId", "reservationId"))),
+            Map.entry("relay:groupSent", List.of(fields(PERSON, "recipients", "audience", "hunters", "jokerUsed",
+                    "overAllocated"), Set.of("trackerId", "requestId", "reservationId"))),
             Map.entry("catch:added", List.of(fields(PERSON, "catchId"), Set.of("trackerId", "actor"))),
             Map.entry("catch:removed", List.of(fields(PERSON, "catchId"), Set.of("trackerId", "actor"))),
             Map.entry("control:acquired", List.of(Set.of("epoch", "user", "computer"), Set.of())),
@@ -551,6 +553,41 @@ abstract class GameChangeEventsTest extends GameTestBase {
                                                List<GameJokerService.Use> uses) {
         return new GamePingEngine.Intent(GamePingEngine.RELAY, null, recipient.id(), null, null, null, null,
                 new GamePingEngine.Effects(null, completions, uses), null);
+    }
+
+    @Test
+    void aGroupHunterPingHasOneEventForEveryoneItReached() throws Exception {
+        Game game = game();
+        for (GameMember member : List.of(game.anna(), game.ben())) {
+            resources.addMirror(game.session(), device(), game.hunter().id(), null, member.id());
+        }
+        publisher.clear();
+        jokers.change(game.session(), new GameJokerService.Change(game.anna().id(),
+                GameJokerRepository.GROUP_HUNTER_PING, 1, null, null), OPERATOR);
+        GameEvent granted = only("joker:granted");
+        assertEquals(GameJokerRepository.GROUP_HUNTER_PING, granted.data().get("joker").asText());
+        assertTrue(granted.message().contains("one group hunter ping joker"), granted.message());
+        long request = submit(game.anna(), GameRequest.GROUP_HUNTER_PING, null, null).id();
+        assertTrue(only("request:submitted").message().contains("a group hunter ping"));
+        requests.claim(game.session(), request, game.epoch());
+        publisher.clear();
+        var completion = new GameRequestService.Completion(request, GameRequest.SUCCEEDED, "Sent", null);
+        deliver(game, List.of(), List.of(new GamePingEngine.Intent(GamePingEngine.GROUP_RELAY, null,
+                game.anna().id(), null, null, null, null,
+                new GamePingEngine.Effects(null, List.of(completion), null), null)), null, null);
+        List<GameEvent> events = take();
+        // One event for the whole group; no other event reports the joker or the request.
+        assertEquals(List.of("relay:groupSent"), names(events));
+        GameEvent event = events.getFirst();
+        assertPerson(game.anna(), event.data());
+        JsonNode data = event.data();
+        assertEquals("ownGroup", data.get("audience").asText());
+        assertEquals("[" + game.anna().id() + "," + game.ben().id() + "]", data.get("recipients").toString());
+        assertEquals("The group hunter ping of " + game.anna().displayName() + " sent the positions of 1 hunter to 2"
+                + " people, with a joker.", event.message());
+        assertEquals(request, data.get("requestId").asLong());
+        assertTrue(data.get("jokerUsed").asBoolean() && !data.get("overAllocated").asBoolean());
+        assertEquals(1, data.get("hunters").asInt());
     }
 
     // Speedhunts --------------------------------------------------------------------------------------------

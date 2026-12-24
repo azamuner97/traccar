@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
  * {@code failed}. A request that succeeds has no event: its effect has one with the {@code requestId}.</li>
  * <li>{@code speedhunt}: {@code started}, {@code ping} (a live ping has its {@code live} event instead) and
  * {@code ended}.</li>
- * <li>{@code relay} {@code sent}: a one-off hunter relay delivered.</li>
+ * <li>{@code relay} {@code sent}: a one-off hunter relay delivered; {@code groupSent}: a group hunter ping did.</li>
  * <li>{@code catch}: {@code added} and {@code removed}.</li>
  * <li>{@code control}: {@code acquired}, {@code takenOver}, {@code released} and {@code expired}, while a game runs
  * and in its session.</li>
@@ -51,6 +51,7 @@ public final class GameChangeEvents {
     public static final String ENDED = "ended";
 
     public static final String SENT = "sent";
+    public static final String GROUP_SENT = "groupSent";
 
     public static final String ADDED = "added";
     public static final String REMOVED = "removed";
@@ -107,6 +108,8 @@ public final class GameChangeEvents {
             case GameRequest.TERMINATE -> "the end of the speedhunt on " + target;
             case GameRequest.HUNTER_POSITIONS -> "the " + GameMemberRepository.hunters(transaction,
                     request.gameSessionId(), "hunter") + " positions";
+            case GameRequest.GROUP_HUNTER_PING -> "a group " + GameMemberRepository.hunters(transaction,
+                    request.gameSessionId(), "hunter") + " ping";
             case GameRequest.BREAK -> request.plannedBreak() ? "a planned break" : "a break";
             case GameRequest.FAKE_PING -> "a fake ping";
             default -> "the hunter proximity joker";
@@ -249,6 +252,28 @@ public final class GameChangeEvents {
         data.write(transaction, publisher, sessionId, GameEvent.RELAY, name + " received the positions of " + hunters
                 + " " + GameMemberRepository.hunters(transaction, sessionId, hunters == 1 ? "hunter" : "hunters")
                 + (joker == null ? "." : ", with a joker" + (joker.overAllocated() ? " beyond the allocation." : ".")));
+    }
+
+    /**
+     * A group hunter ping reached {@code recipients}, whom {@code audience} ({@link GameSettings#OWN_GROUP} or
+     * {@link GameSettings#BOTH_GROUPS}) chose; the holder is one of them unless they could not be reached.
+     */
+    static void groupRelaySent(GameTransaction transaction, GamePublisher publisher, long sessionId, long holderId,
+                               List<Long> recipients, String audience, int hunters, Long requestId,
+                               GameJokerRepository.Reservation joker) throws SQLException {
+        GameEventData data = new GameEventData(GROUP_SENT);
+        String name = data.person(transaction, sessionId, holderId);
+        ArrayNode reached = JsonNodeFactory.instance.arrayNode();
+        recipients.forEach(reached::add);
+        data.set("recipients", reached).code("audience", audience).put("hunters", hunters)
+                .put("requestId", requestId).put("reservationId", joker == null ? null : (Long) joker.id())
+                .put("jokerUsed", joker != null).put("overAllocated", joker != null && joker.overAllocated());
+        String group = GameMemberRepository.hunters(transaction, sessionId, "hunter");
+        data.write(transaction, publisher, sessionId, GameEvent.RELAY, "The group " + group + " ping of " + name
+                + " sent the positions of " + hunters + " "
+                + GameMemberRepository.hunters(transaction, sessionId, hunters == 1 ? "hunter" : "hunters") + " to "
+                + recipients.size() + (recipients.size() == 1 ? " person" : " people")
+                + (joker == null ? "." : ", with a joker."));
     }
 
     // Catches -----------------------------------------------------------------------------------------------

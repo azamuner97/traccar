@@ -35,13 +35,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>Rules, in order ({@link #decide}): past {@code notAfter} nothing is written ({@code skipped}/{@code missed});
  * a retired source or one without a tracker is {@code skipped}/{@code inactive}; a caught source (relay: a caught
- * recipient) is {@code skipped}/{@code caught}; a source on an active break has the hunters withheld on participant
- * paths ({@code skipped}/{@code break} when nothing is left); players and supporters need another active member in
- * that role, otherwise that audience is dropped ({@code failed}/{@code noRecipient} when nothing is left); every
- * remaining audience needs its mirror ({@code failed}/{@code noMirror}); the real audiences need a position
- * ({@code failed}/{@code noPosition}); a fix older than {@code minimumFixTime} is delivered and marked stale. A
- * timetable joker fake gives the hunter mirrors its coordinate and is consumed only when the hunters receive it,
- * otherwise released. Delivered is {@code sent}, or {@code skipped} when audiences were withheld, as in the Tool.
+ * recipient; group relay: a caught holder) is {@code skipped}/{@code caught}; a source on an active break has the
+ * hunters withheld on participant paths ({@code skipped}/{@code break} when nothing is left); players and
+ * supporters need another active member in that role, otherwise that audience is dropped ({@code failed}/{@code
+ * noRecipient} when nothing is left); every remaining audience needs its mirror ({@code failed}/{@code noMirror});
+ * the real audiences need a position ({@code failed}/{@code noPosition}); a fix older than {@code minimumFixTime} is
+ * delivered and marked stale. A timetable joker fake gives the hunter mirrors its coordinate and is consumed only
+ * when the hunters receive it, otherwise released. Delivered is {@code sent}, or {@code skipped} when audiences were
+ * withheld, as in the Tool.
  *
  * <p>Mechanics: a freshness wait happens before the transaction, so no lock is held while waiting. It completes as
  * soon as a fresh fix arrives ({@link GamePositionWaiter}, with the {@code Position} itself) and polls the latest
@@ -61,7 +62,9 @@ public class GamePingEngine {
     public static final String GEOFENCE_LIVE = "geofenceLive";
     public static final String SPEEDHUNT = "speedhunt";
     public static final String RELAY = "relay";
-    public static final Set<String> PATHS = Set.of(TIMETABLE, MANUAL, LIVE, GEOFENCE_LIVE, SPEEDHUNT, RELAY);
+    public static final String GROUP_RELAY = "groupRelay";
+    public static final Set<String> PATHS = Set.of(TIMETABLE, MANUAL, LIVE, GEOFENCE_LIVE, SPEEDHUNT, RELAY,
+            GROUP_RELAY);
 
     public static final String SENT = "sent";
     public static final String SKIPPED = "skipped";
@@ -123,13 +126,20 @@ public class GamePingEngine {
 
     /**
      * A ping intent: whose position goes to whom. {@code path} is {@code timetable}, {@code manual}, {@code live},
-     * {@code geofenceLive}, {@code speedhunt} or {@code relay}. Participant paths name {@code sourceMemberId}; a
-     * relay names {@code recipientMemberId}, who receives every active hunter's position on their per-hunter
-     * mirrors. {@code audiences} receive the real position, {@code fake.audiences} the fake coordinate.
+     * {@code geofenceLive}, {@code speedhunt}, {@code relay} or {@code groupRelay}. Participant paths name
+     * {@code sourceMemberId}; a relay names {@code recipientMemberId}, who receives every active hunter's position on
+     * their per-hunter mirrors. A group relay names the holder of the group hunter ping joker there; the members of
+     * the holder's group, or of both groups ({@link GameSettings#groupHunterPingRoles}), who are not caught receive
+     * the positions. {@code audiences} receive the real position, {@code fake.audiences} the fake coordinate.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Intent(String path, Long sourceMemberId, Long recipientMemberId, List<String> audiences, Fake fake,
                          Freshness freshness, String notAfter, Effects onDelivered, Effects onNotDelivered) {
+    }
+
+    /** Whether the path sends hunters' positions to participants. */
+    static boolean relay(String path) {
+        return RELAY.equals(path) || GROUP_RELAY.equals(path);
     }
 
     /** A timetable fake-ping joker armed on the entry: the hunter mirrors get this coordinate. */
@@ -172,19 +182,24 @@ public class GamePingEngine {
     public record JokerFakeOutcome(long reservationId, String status, double latitude, double longitude) {
     }
 
+    /** A member a group relay reached, and with how many hunters' positions. */
+    public record Recipient(long memberId, int hunters) {
+    }
+
     /**
      * The outcome of one intent: {@code status} ({@code sent}, {@code skipped}, {@code failed}) and {@code reason},
      * the audiences that received a position ({@code delivered}) and the ones a break withheld, the fake delivered
      * with its audiences, the joker fake, the position used, the delay after the scheduled time, the written mirror
-     * positions, the relayed hunters, and what the applied effects did: the results of their operations, the
-     * requests they completed and the jokers they used.
+     * positions, the relayed hunters, the members a group relay reached ({@code recipients}, only on that path), and
+     * what the applied effects did: the results of their operations, the requests they completed and the jokers they
+     * used.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Outcome(String path, Long sourceMemberId, Long recipientMemberId, String status, String reason,
                           List<String> delivered, List<String> withheld, Fake fake, JokerFakeOutcome jokerFake,
                           PositionOutcome position, Double delaySeconds, String detail, List<Long> hunters,
-                          List<GamePositions.Written> positions, List<GameOperations.Result> operations,
-                          List<GameEffectsService.RequestOutcome> requests,
+                          List<Recipient> recipients, List<GamePositions.Written> positions,
+                          List<GameOperations.Result> operations, List<GameEffectsService.RequestOutcome> requests,
                           List<GameJokerService.UseOutcome> jokers) {
 
         public boolean deliveredAny() {
@@ -236,7 +251,7 @@ public class GamePingEngine {
         return TimetableInstruction.AUDIENCES.stream().filter(audiences::contains).toList();
     }
 
-    /** Decides an intent of a participant path (every path except {@code relay}) on the given state. */
+    /** Decides an intent of a participant path (every path that is no relay) on the given state. */
     public static Decision decide(List<String> realAudiences, List<String> fakeAudiences, State state) {
         if (state.pastNotAfter()) {
             return Decision.none(SKIPPED, MISSED);
@@ -334,7 +349,7 @@ public class GamePingEngine {
         if (intent == null || intent.path() == null || !PATHS.contains(intent.path())) {
             throw GameErrors.invalid("Invalid ping path");
         }
-        boolean relay = RELAY.equals(intent.path());
+        boolean relay = relay(intent.path());
         if (relay != (intent.recipientMemberId() != null) || relay == (intent.sourceMemberId() != null)) {
             throw GameErrors.invalid(relay ? "A relay names its recipient" : "A ping names its source member");
         }
@@ -452,7 +467,7 @@ public class GamePingEngine {
     Outcome apply(GameTransaction transaction, long sessionId, Intent intent, Context context,
                   GamePositions.Fix supplied, GameOperations applied, GamePositions.Collector collector)
             throws Exception {
-        return RELAY.equals(intent.path())
+        return relay(intent.path())
                 ? relay(transaction, sessionId, intent, context, applied, collector)
                 : participant(transaction, sessionId, intent, context, supplied, applied, collector);
     }
@@ -570,7 +585,7 @@ public class GamePingEngine {
                         fix.fixTime() == null ? null : fix.fixTime().toString(), decision.stale());
         return new Outcome(intent.path(), source.id(), null, decision.status(), decision.reason(), delivered,
                 decision.withheld(), fake, jokerOutcome, position, delay(context, now), decision.detail(), null,
-                written, results.operations(), results.requests(), results.jokers());
+                null, written, results.operations(), results.requests(), results.jokers());
     }
 
     private static String fakeReleaseDetail(Decision decision, String hunters) {
@@ -583,7 +598,24 @@ public class GamePingEngine {
         return "Its timetable ping could not be sent";
     }
 
-    /** Relays every active hunter's latest position to the recipient's per-hunter mirrors. */
+    /** Who receives a group relay: the active members of the holder's group, or of both groups, who are not caught. */
+    private static List<GameMember> groupRecipients(GameTransaction transaction, long sessionId, GameMember holder)
+            throws SQLException {
+        Set<String> roles = GameSettings.read(transaction, sessionId).groupHunterPingRoles(holder.role());
+        List<GameMember> result = new ArrayList<>();
+        for (GameMember member : GameMemberRepository.list(transaction, sessionId)) {
+            if (member.active() && roles.contains(member.role())
+                    && GameStateRepository.activeCatch(transaction, sessionId, member.id()).isEmpty()) {
+                result.add(member);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Relays every active hunter's latest position to the per-hunter mirrors of the recipient, or of everyone a group
+     * relay reaches.
+     */
     private Outcome relay(GameTransaction transaction, long sessionId, Intent intent, Context context,
                           GameOperations applied, GamePositions.Collector collector) throws Exception {
         Instant now = transaction.now();
@@ -598,9 +630,11 @@ public class GamePingEngine {
         String status;
         String reason = null;
         String detail = null;
-        List<Long> relayed = new ArrayList<>();
+        boolean group = GROUP_RELAY.equals(intent.path());
+        Set<Long> relayed = new LinkedHashSet<>();
+        Map<Long, Integer> reached = new LinkedHashMap<>();
         List<GamePositions.Written> written = new ArrayList<>();
-        Applied results;
+        Applied results = null;
         if (notAfter != null && now.isAfter(notAfter)) {
             status = SKIPPED;
             reason = MISSED;
@@ -611,8 +645,10 @@ public class GamePingEngine {
             status = SKIPPED;
             reason = CAUGHT;
         } else {
-            record Item(long hunter, long device, GamePositions.Fix fix) {
+            record Item(long hunter, long recipient, long device, GamePositions.Fix fix) {
             }
+            List<GameMember> recipients = group ? groupRecipients(transaction, sessionId, recipient)
+                    : List.of(recipient);
             List<Item> items = new ArrayList<>();
             int noPosition = 0;
             int noMirror = 0;
@@ -627,20 +663,26 @@ public class GamePingEngine {
                     noPosition++;
                     continue;
                 }
-                Long device = mirrorDevice(transaction, sessionId, hunter.id(), null, recipient.id());
-                if (device == null) {
-                    noMirror++;
-                    continue;
+                boolean mirrored = true;
+                for (GameMember member : recipients) {
+                    Long device = mirrorDevice(transaction, sessionId, hunter.id(), null, member.id());
+                    if (device == null) {
+                        mirrored = false;
+                        continue;
+                    }
+                    items.add(new Item(hunter.id(), member.id(), device, fix.get()));
                 }
-                items.add(new Item(hunter.id(), device, fix.get()));
+                if (!mirrored) {
+                    noMirror++;
+                }
             }
             if (!items.isEmpty()) {
                 status = SENT;
                 if (noPosition + noMirror > 0) {
-                    String group = GameMemberRepository.hunters(transaction, sessionId, "hunter(s)");
-                    detail = (noPosition > 0 ? noPosition + " " + group + " without a position" : "")
+                    String name = GameMemberRepository.hunters(transaction, sessionId, "hunter(s)");
+                    detail = (noPosition > 0 ? noPosition + " " + name + " without a position" : "")
                             + (noPosition > 0 && noMirror > 0 ? ", " : "")
-                            + (noMirror > 0 ? noMirror + " " + group + " without a mirror" : "");
+                            + (noMirror > 0 ? noMirror + " " + name + " without a mirror" : "");
                 }
             } else {
                 status = FAILED;
@@ -655,16 +697,18 @@ public class GamePingEngine {
                         item.fix().longitude(), GamePositions.fixTime(fixTime.isAfter(now) ? now : fixTime, now),
                         collector));
                 relayed.add(item.hunter());
+                reached.merge(item.recipient(), 1, Integer::sum);
             }
-            return new Outcome(RELAY, null, recipient.id(), status, reason,
-                    relayed.isEmpty() ? List.of() : List.of(TimetableInstruction.HUNTERS), List.of(), null, null,
-                    null, delay(context, now), detail, relayed, written, results.operations(), results.requests(),
-                    results.jokers());
         }
-        results = effects(transaction, sessionId, applied, intent.onNotDelivered());
-        return new Outcome(RELAY, null, recipient.id(), status, reason, List.of(), List.of(), null, null, null,
-                delay(context, now), detail, relayed, written, results.operations(), results.requests(),
-                results.jokers());
+        if (results == null) {
+            results = effects(transaction, sessionId, applied, intent.onNotDelivered());
+        }
+        List<Recipient> recipients = !group ? null : reached.entrySet().stream()
+                .map(entry -> new Recipient(entry.getKey(), entry.getValue())).toList();
+        return new Outcome(intent.path(), null, recipient.id(), status, reason,
+                relayed.isEmpty() ? List.of() : List.of(TimetableInstruction.HUNTERS), List.of(), null, null, null,
+                delay(context, now), detail, List.copyOf(relayed), recipients, written, results.operations(),
+                results.requests(), results.jokers());
     }
 
     /**
@@ -717,7 +761,7 @@ public class GamePingEngine {
             result.completeExceptionally(error);
             return result;
         }
-        if (intent.freshness() == null || RELAY.equals(intent.path())) {
+        if (intent.freshness() == null || relay(intent.path())) {
             scheduler.execute(() -> finish(sessionId, intent, context, hooks, null, result));
             return result;
         }

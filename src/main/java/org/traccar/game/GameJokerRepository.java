@@ -40,10 +40,13 @@ public final class GameJokerRepository {
     public static final String FAKE_PING = "fakePing";
     public static final String BREAK = "break";
     public static final String HUNTER_PROXIMITY = "hunterProximity";
+    /** The hunters' positions, once, for the holder's whole group ({@link GameSettings#groupHunterPingRoles}). */
+    public static final String GROUP_HUNTER_PING = "groupHunterPing";
     /** A speedhunt joker of the hunters' shared pool. */
     public static final String SPEEDHUNT = "speedhunt";
     /** Types members hold, and types the hunters' pool holds. */
-    public static final List<String> MEMBER_TYPES = List.of(HUNTER_POSITIONS, FAKE_PING, BREAK, HUNTER_PROXIMITY);
+    public static final List<String> MEMBER_TYPES = List.of(HUNTER_POSITIONS, GROUP_HUNTER_PING, FAKE_PING, BREAK,
+            HUNTER_PROXIMITY);
     public static final List<String> POOL_TYPES = List.of(SPEEDHUNT);
     /** Types whose jokers have a duration. */
     public static final List<String> TIMED_TYPES = List.of(BREAK, HUNTER_PROXIMITY);

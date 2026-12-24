@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
 import java.sql.SQLException;
+import java.util.Set;
 
 /**
  * The game rules the server reads from a session's settings document ({@code tc_game_session_settings}): the
@@ -36,6 +37,12 @@ public final class GameSettings {
     public static final String HUNTER_PROXIMITY_DURATION = "hunter_proximity_duration_minutes";
     /** The hunter proximity joker's alert radius in metres. */
     public static final String HUNTER_PROXIMITY_RADIUS = "hunter_proximity_radius_m";
+    /** Who receives a group hunter ping: {@link #OWN_GROUP} (the default) or {@link #BOTH_GROUPS}. */
+    public static final String GROUP_HUNTER_PING_RECIPIENTS = "group_hunter_ping_recipients";
+    /** The active members in the holder's role. */
+    public static final String OWN_GROUP = "ownGroup";
+    /** Every active player and supporter. */
+    public static final String BOTH_GROUPS = "bothGroups";
     /** Default joker durations: blank, or more than 0 and at most this many minutes (24 h). */
     public static final int MAX_JOKER_MINUTES = 1440;
     /** The alert radius: blank, or a whole number of metres in this range. */
@@ -58,7 +65,8 @@ public final class GameSettings {
      * <li>{@link #BREAK_DURATION}, {@link #HUNTER_PROXIMITY_DURATION}: a number of minutes above 0 and at most
      * {@value #MAX_JOKER_MINUTES}, fractions allowed;</li>
      * <li>{@link #HUNTER_PROXIMITY_RADIUS}: a whole number of metres from {@value #MIN_HUNTER_PROXIMITY_RADIUS} to
-     * {@value #MAX_HUNTER_PROXIMITY_RADIUS}.</li>
+     * {@value #MAX_HUNTER_PROXIMITY_RADIUS};</li>
+     * <li>{@link #GROUP_HUNTER_PING_RECIPIENTS}: {@value #OWN_GROUP} or {@value #BOTH_GROUPS}.</li>
      * </ul>
      */
     public static void validate(JsonNode settings) {
@@ -74,6 +82,11 @@ public final class GameSettings {
         if (!blank(radius) && radius(radius) == null) {
             throw GameErrors.invalid("The alert radius must be a whole number of metres from "
                     + MIN_HUNTER_PROXIMITY_RADIUS + " to " + MAX_HUNTER_PROXIMITY_RADIUS);
+        }
+        JsonNode recipients = game.path(GROUP_HUNTER_PING_RECIPIENTS);
+        if (!blank(recipients) && !(recipients.isTextual()
+                && (OWN_GROUP.equals(recipients.asText()) || BOTH_GROUPS.equals(recipients.asText())))) {
+            throw GameErrors.invalid("A group hunter ping goes to " + OWN_GROUP + " or " + BOTH_GROUPS);
         }
     }
 
@@ -171,6 +184,17 @@ public final class GameSettings {
     /** The hunter proximity joker's alert radius in metres ({@code hunter_proximity_radius_m}), or null. */
     public Integer hunterProximityRadiusMeters() {
         return radius(game.path(HUNTER_PROXIMITY_RADIUS));
+    }
+
+    /** Who receives a group hunter ping ({@code group_hunter_ping_recipients}): the holder's own group by default. */
+    public String groupHunterPingRecipients() {
+        return BOTH_GROUPS.equals(game.path(GROUP_HUNTER_PING_RECIPIENTS).asText()) ? BOTH_GROUPS : OWN_GROUP;
+    }
+
+    /** The roles that receive the group hunter ping of a holder in {@code role}. */
+    public Set<String> groupHunterPingRoles(String role) {
+        return BOTH_GROUPS.equals(groupHunterPingRecipients()) ? Set.of(GameMember.PLAYER, GameMember.SUPPORTER)
+                : Set.of(role);
     }
 
     /**

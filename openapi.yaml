@@ -7106,9 +7106,11 @@ components:
             trackerId, displayName, before, after}; the cells of an added or removed row belong to that row.
             live (a participant's live uploads: purposes
             speedhuntPing, manual, geofenceAuto) and relay (hunter relays): started, sample, waitingForLocation,
-            changed (live only), ended, sent (relay only). sent (since API 19) is a one-off hunter relay that reached
-            its recipient; it has memberId (the recipient), trackerId, displayName, hunters (how many were relayed),
-            requestId, reservationId, jokerUsed and overAllocated. Every other live and
+            changed (live only), ended, sent (relay only), groupSent (relay only). sent (since API 19) is a one-off hunter relay
+            that reached its recipient; it has memberId (the recipient), trackerId, displayName, hunters (how many were
+            relayed), requestId, reservationId, jokerUsed and overAllocated. groupSent (since API 21) is a group hunter
+            ping; it has the same fields with memberId, trackerId and displayName of the joker's holder, and recipients
+            (the member IDs it reached) and audience (ownGroup or bothGroups). Every other live and
             relay event has liveUploadId, purpose, memberId (source, or relay recipient), displayName and trackerId;
             started adds audiences, intervalSeconds, startedAt, deadline,
             reason,
@@ -7160,12 +7162,12 @@ components:
             joker (jokers of a participant, or of the hunters' pool with pool true instead of the person): granted,
             revoked, planned, returned, used. granted and revoked have joker, durationSeconds, quantity, actor and
             reason. The others have joker, durationSeconds, reservationId, requestId, overAllocated, use (break,
-            timetable or speedhunt; left out for the hunter positions joker) and actor; planned (a member's joker
+            timetable or speedhunt; left out for the hunter positions and group hunter ping jokers) and actor; planned (a member's joker
             only) adds startsAt for a break, scheduledAt and entryId for a timetable ping, or pingNumber for a
             speedhunt ping, with runId when it is for the running speedhunt (without runId it is for the next one);
             returned (a planned joker came back unused) and used add reason. used is written only when no other event
             reports the use: an immediate break, a speedhunt fake whose ping does not apply it, and a hunter positions
-            joker without a relay sent.
+            or group hunter ping joker without a relay sent.
 
             speedhunt (speedhunts of a participant, the person): started, ping, ended. started has runId, the person,
             audiences, actor, requestId, overAllocated and limit; ping has runId, the person, pingNumber, limit,
@@ -7258,7 +7260,8 @@ components:
       description: >-
         A one-off hunter relay that delivered (a relay intent of an effects delivery): hunters positions reached the
         recipient's per-hunter mirrors at deliveredAt, for the jokerHunterPositions request it fulfilled (requestId)
-        or with the joker reservation it used (reservationId; null when the operator relayed without a joker).
+        or with the joker reservation it used (reservationId; null when the operator relayed without a joker). A group
+        hunter ping leaves one for each recipient, all with the holder's request and reservation.
       properties:
         id:
           $ref: '#/components/schemas/Id'
@@ -7279,7 +7282,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 20
+          const: 21
     GameSessionSummary:
       type: object
       properties:
@@ -7333,7 +7336,8 @@ components:
                 most 1440, fractions allowed; the default duration that fills a grant of break or hunter proximity
                 jokers without one, never the length of a granted joker) and hunter_proximity_radius_m (the alert
                 radius, whole metres 5-5000; hunter proximity jokers can be granted only once it is set, and clearing
-                it answers 409 while a member holds an available, reserved or active hunter proximity joker)
+                it answers 409 while a member holds an available, reserved or active hunter proximity joker) and
+                group_hunter_ping_recipients (who a group hunter ping reaches: ownGroup, the default, or bothGroups)
             updatedAt:
               $ref: '#/components/schemas/Time'
     GameSessionCreate:
@@ -8006,7 +8010,7 @@ components:
         type:
           type: string
           enum: [speedhuntStaticPing, speedhuntLivePing, speedhuntStopLivePing, speedhuntTerminate,
-                 jokerHunterPositions, jokerBreak, jokerFakePing, jokerHunterProximity]
+                 jokerHunterPositions, jokerGroupHunterPing, jokerBreak, jokerFakePing, jokerHunterProximity]
         requesterMemberId:
           $ref: '#/components/schemas/NullableId'
         requesterLabel:
@@ -8066,8 +8070,10 @@ components:
             request answers 409 while the requester's hunter proximity joker is on ("Your hunter proximity joker is
             already on"; one past its deadline no longer counts), without an alert radius in the settings, or without
             an available joker (a member without a tracker gets 403, as for every joker request); the Tool carries it out with
-            hunterProximityStarted in the delivery that completes it with succeeded. speedhunt pings - optional
-            confirmConsecutive
+            hunterProximityStarted in the delivery that completes it with succeeded. jokerGroupHunterPing and
+            jokerHunterPositions have none (approval keys request_approvals.joker_group_hunter_ping and
+            joker_hunter_positions); the Tool carries them out with a groupRelay or relay ping intent. speedhunt pings -
+            optional confirmConsecutive
     GameRequestDecision:
       type: object
       required: [decision]
@@ -8085,7 +8091,7 @@ components:
       maximum: 86400
       description: >-
         The duration of a timed joker (break, hunterProximity) in whole seconds, fixed when it is granted; null for
-        untimed types (hunterPositions, fakePing, speedhunt)
+        untimed types (hunterPositions, groupHunterPing, fakePing, speedhunt)
     GameJokerInventory:
       type: object
       description: >-
@@ -8097,7 +8103,7 @@ components:
           $ref: '#/components/schemas/NullableId'
         type:
           type: string
-          enum: [hunterPositions, fakePing, break, hunterProximity, speedhunt]
+          enum: [hunterPositions, groupHunterPing, fakePing, break, hunterProximity, speedhunt]
         durationSeconds:
           $ref: '#/components/schemas/GameJokerDuration'
         granted:
@@ -8272,7 +8278,8 @@ components:
     GameOwnJokers:
       type: object
       description: >-
-        The hunters' pool has only the speedhunt inventory, no timetable entries and no hunterProximity property
+        The hunters' pool has only the speedhunt inventory, no timetable entries and no hunterProximity or
+        groupHunterPingRecipients property
       properties:
         inventories:
           type: array
@@ -8302,6 +8309,12 @@ components:
           oneOf:
             - $ref: '#/components/schemas/GameOwnHunterProximity'
             - type: 'null'
+        groupHunterPingRecipients:
+          type: string
+          enum: [ownGroup, bothGroups]
+          description: >-
+            Players and supporters only (always present for them): who a group hunter ping reaches, the setting
+            group_hunter_ping_recipients
     GameJokerLedgerEntry:
       type: object
       properties:
@@ -8337,7 +8350,7 @@ components:
           description: Null for the hunters' pool (speedhunt jokers)
         type:
           type: string
-          enum: [hunterPositions, fakePing, break, hunterProximity, speedhunt]
+          enum: [hunterPositions, groupHunterPing, fakePing, break, hunterProximity, speedhunt]
         quantity:
           type: integer
           minimum: -1000
@@ -8485,7 +8498,8 @@ components:
           description: >-
             Ping intents, decided by the server's ping engine in this delivery after the operations; one outcome each
             (GameEffectsOutcome.pings). An intent of a delivery never waits for a fresh fix (no freshness). A relay
-            intent of a delivery is a one-off hunter relay: one that delivers leaves a GameRelay row.
+            intent of a delivery is a one-off hunter relay: one that delivers leaves a GameRelay row, a groupRelay one
+            for each member it reached.
           items:
             $ref: '#/components/schemas/GamePingIntent'
         notifications:
@@ -8599,7 +8613,9 @@ components:
       description: >-
         One ping, decided by the server's rules (plan B3). Participant paths name sourceMemberId and audiences (the
         real position) and optionally a fake coordinate with its own audiences; a relay names recipientMemberId, who
-        receives every active hunter's position on their per-hunter mirrors. Past notAfter nothing is written
+        receives every active hunter's position on their per-hunter mirrors; a groupRelay names the holder of a group
+        hunter ping joker there, and the active members of the holder's group, or of both groups (setting
+        group_hunter_ping_recipients), who are not caught receive them. Past notAfter nothing is written
         (skipped/missed). onDelivered applies when at least one audience received a position, onNotDelivered
         otherwise; their request completions, operations and joker uses commit with the ping. The Tool's one-off
         pings: a manual ping is path manual with the chosen audiences (an operator coordinate is a fake for them);
@@ -8608,11 +8624,12 @@ components:
         audience, and source operatorFake; a request's ping adds the request's completion to both (succeeded in
         onDelivered, failed in onNotDelivered); a one-off hunter relay is path relay with its "Get hunter
         positions" joker use in onDelivered, or with the completion of the jokerHunterPositions request it
-        fulfils, whose own joker its success uses.
+        fulfils, whose own joker its success uses; a jokerGroupHunterPing request is fulfilled the same way with path
+        groupRelay.
       properties:
         path:
           type: string
-          enum: [timetable, manual, live, geofenceLive, speedhunt, relay]
+          enum: [timetable, manual, live, geofenceLive, speedhunt, relay, groupRelay]
         sourceMemberId:
           $ref: '#/components/schemas/NullableId'
         recipientMemberId:
@@ -8663,6 +8680,7 @@ components:
         audiences that received a position (real or fake); fake is the coordinate delivered with its audiences;
         jokerFake the timetable fake-ping joker (consumed or released); position the real position used (stale when
         older than minimumFixTime); delaySeconds the delay after the scheduled time; hunters the relayed hunters;
+        recipients (groupRelay only) the members it reached, each with the number of hunters' positions they received;
         positions the mirror positions written; operations, requests and jokers what the applied effects
         (onDelivered or onNotDelivered) did.
       properties:
@@ -8728,6 +8746,17 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Id'
+        recipients:
+          type: array
+          items:
+            type: object
+            required: [memberId, hunters]
+            properties:
+              memberId:
+                $ref: '#/components/schemas/Id'
+              hunters:
+                type: integer
+                minimum: 1
         positions:
           type: array
           items:

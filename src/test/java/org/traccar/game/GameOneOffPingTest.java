@@ -703,6 +703,125 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         assertEquals(List.of(), reconcile(game.session()));
     }
 
+    // Group hunter pings ------------------------------------------------------------------------------------
+
+    /** The Tool's intent for a group hunter ping request: its completion travels in both branches. */
+    private static GamePingEngine.Intent groupRelay(GameMember holder, long request) {
+        GamePingEngine.Intent single = requestedRelay(holder, request);
+        return new GamePingEngine.Intent(GamePingEngine.GROUP_RELAY, null, holder.id(), null, null, null, null,
+                single.onDelivered(), single.onNotDelivered());
+    }
+
+    private void recipients(Game game, String recipients) throws Exception {
+        GameSessionService.Settings current = sessions.get(game.session()).settings();
+        sessions.updateSettings(game.session(), current.revision(), current.schemaVersion(),
+                json("{\"game_settings\": {\"group_hunter_ping_recipients\": \"" + recipients + "\"}}"));
+    }
+
+    private long groupPing(Game game, GameMember holder) throws Exception {
+        jokers.change(game.session(), new GameJokerService.Change(holder.id(), GameJokerRepository.GROUP_HUNTER_PING,
+                1, null, null), "Operator");
+        var request = requests.submit(holder, new GameRequestService.Submission(GameRequest.GROUP_HUNTER_PING, null,
+                null, null));
+        assertTrue(request.approvalRequired());
+        requests.claim(game.session(), request.id(), EPOCH);
+        assertEquals(1, inventory(holder, GameJokerRepository.GROUP_HUNTER_PING).reserved());
+        return request.id();
+    }
+
+    private static List<Long> reached(GamePingEngine.Outcome outcome) {
+        return outcome.recipients().stream().map(GamePingEngine.Recipient::memberId).toList();
+    }
+
+    @Test
+    void aGroupHunterPingReachesTheHoldersOwnGroupOnce() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        GameMember ben = game.ben();
+        assertEquals(GameSettings.OWN_GROUP, jokers.own(anna).groupHunterPingRecipients());
+        trackerPosition(game.hunter().trackerId(), 47.0, 8.0, T0.minusSeconds(30));
+        trackerPosition(game.hunter2().trackerId(), 47.1, 8.1, T0.minusSeconds(10));
+        long request = groupPing(game, anna);
+        publisher.clear();
+        var outcome = deliver(game, groupRelay(anna, request)).pings().getFirst();
+        assertEquals(GamePingEngine.GROUP_RELAY, outcome.path());
+        assertEquals(anna.id(), outcome.recipientMemberId());
+        assertEquals(GamePingEngine.SENT, outcome.status());
+        assertNull(outcome.detail());
+        assertEquals(List.of(new GamePingEngine.Recipient(anna.id(), 2), new GamePingEngine.Recipient(ben.id(), 2)),
+                outcome.recipients());
+        assertEquals(List.of(game.hunter().id(), game.hunter2().id()), outcome.hunters());
+        assertEquals(4, mirrorPositions(game));
+        for (GameMember member : List.of(anna, ben)) {
+            // Every position keeps the hunter's own fix time.
+            assertEquals(T0.minusSeconds(30), fixTime(relayMirror(game, game.hunter(), member)));
+            assertEquals(T0.minusSeconds(10), fixTime(relayMirror(game, game.hunter2(), member)));
+        }
+        assertEquals(0, positions(relayMirror(game, game.hunter(), game.sue())));
+        // One joker, the holder's; every recipient has a record of the delivery.
+        assertEquals(GameRequest.SUCCEEDED, request(game, request).status());
+        assertEquals(1, inventory(anna, GameJokerRepository.GROUP_HUNTER_PING).used());
+        assertEquals(0, inventory(anna, GameJokerRepository.GROUP_HUNTER_PING).reserved());
+        assertEquals(0, inventory(anna, GameJokerRepository.HUNTER_POSITIONS).used());
+        assertEquals(0, inventory(ben, GameJokerRepository.GROUP_HUNTER_PING).used());
+        assertEquals(List.of(anna.id(), ben.id()), relays(game).stream().map(GameState.Relay::recipientMemberId)
+                .toList());
+        for (GameState.Relay relay : relays(game)) {
+            assertEquals(2, relay.hunters());
+            assertEquals(request, relay.requestId());
+            assertEquals(reservationOf(game, request), relay.reservationId());
+        }
+        assertEquals(List.of(), reconcile(game.session()));
+    }
+
+    @Test
+    void aGroupHunterPingReachesBothGroupsWhenTheSettingSaysSo() throws Exception {
+        Game game = game();
+        recipients(game, GameSettings.BOTH_GROUPS);
+        assertEquals(GameSettings.BOTH_GROUPS, jokers.own(game.sue()).groupHunterPingRecipients());
+        trackerPosition(game.hunter().trackerId(), 47.0, 8.0, T0.minusSeconds(30));
+        // Ben is caught: he receives nothing. Anna is on a break, which does not matter to a relay.
+        caught(game.session(), game.ben());
+        onBreak(game.session(), game.anna(), T0.plusSeconds(600));
+        long request = groupPing(game, game.sue());
+        var outcome = deliver(game, groupRelay(game.sue(), request)).pings().getFirst();
+        assertEquals(GamePingEngine.SENT, outcome.status());
+        assertEquals(List.of(game.anna().id(), game.sue().id()), reached(outcome));
+        assertEquals(List.of(game.hunter().id()), outcome.hunters());
+        // The second supporter has no mirrors and the second hunter no position; both are named.
+        assertEquals("1 hunter(s) without a position, 1 hunter(s) without a mirror", outcome.detail());
+        assertEquals(0, positions(relayMirror(game, game.hunter(), game.ben())));
+        assertEquals(1, inventory(game.sue(), GameJokerRepository.GROUP_HUNTER_PING).used());
+        assertEquals(List.of(), reconcile(game.session()));
+    }
+
+    @Test
+    void aGroupHunterPingThatReachesNobodyReturnsItsJoker() throws Exception {
+        Game game = game();
+        long request = groupPing(game, game.anna());
+        var outcome = deliver(game, groupRelay(game.anna(), request)).pings().getFirst();
+        assertEquals(GamePingEngine.FAILED, outcome.status());
+        assertEquals(GamePingEngine.NO_POSITION, outcome.reason());
+        assertEquals(List.of(), outcome.recipients());
+        assertEquals(GameRequest.FAILED, request(game, request).status());
+        assertEquals(1, inventory(game.anna(), GameJokerRepository.GROUP_HUNTER_PING).available());
+        assertTrue(relays(game).isEmpty());
+        // A caught holder reaches nobody either, and only participants hold the joker.
+        trackerPosition(game.hunter().trackerId(), 47.0, 8.0, T0.minusSeconds(30));
+        caught(game.session(), game.ben());
+        var late = deliver(game, new GamePingEngine.Intent(GamePingEngine.GROUP_RELAY, null, game.ben().id(), null,
+                null, null, null, null, null)).pings().getFirst();
+        assertEquals(GamePingEngine.CAUGHT, late.reason());
+        assertEquals(0, mirrorPositions(game));
+        assertStatus(400, () -> deliver(game, new GamePingEngine.Intent(GamePingEngine.GROUP_RELAY, null,
+                game.hunter().id(), null, null, null, null, null, null)));
+        assertStatus(400, () -> deliver(game, new GamePingEngine.Intent(GamePingEngine.GROUP_RELAY, null,
+                game.anna().id(), List.of("hunters"), null, null, null, null, null)));
+        assertStatus(400, () -> jokers.change(game.session(), new GameJokerService.Change(game.anna().id(),
+                GameJokerRepository.GROUP_HUNTER_PING, 1, 600, null), "Operator"));
+        assertStatus(400, () -> recipients(game, "everyone"));
+    }
+
     // Reconciling an uncertain delivery ---------------------------------------------------------------------
 
     @Test

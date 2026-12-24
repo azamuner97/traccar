@@ -2011,4 +2011,39 @@
     </addColumn>
   </changeSet>
 
+  <!--
+    The group hunter ping joker (game-session API version 21): players and supporters hold it, it has no duration.
+  -->
+  <changeSet author="traccar-tool" id="ck_gm_jokers_type-drop-group-hunter-ping">
+    <sql>ALTER TABLE tc_game_jokers DROP CONSTRAINT ck_gm_jokers_type</sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_jokers_type-group-hunter-ping">
+    <sql>
+      ALTER TABLE tc_game_jokers ADD CONSTRAINT ck_gm_jokers_type
+        CHECK (type IN ('hunterPositions', 'groupHunterPing', 'fakePing', 'break', 'hunterProximity'))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_reservations_owner-drop-group-hunter-ping">
+    <sql>ALTER TABLE tc_game_joker_reservations DROP CONSTRAINT ck_gm_reservations_owner</sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_reservations_owner-group-hunter-ping">
+    <sql>
+      ALTER TABLE tc_game_joker_reservations ADD CONSTRAINT ck_gm_reservations_owner
+        CHECK ((type = 'speedhunt' AND memberid IS NULL)
+          OR (type IN ('hunterPositions', 'groupHunterPing', 'fakePing', 'break', 'hunterProximity')
+            AND memberid IS NOT NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_ledger_owner-drop-group-hunter-ping">
+    <sql>ALTER TABLE tc_game_joker_ledger DROP CONSTRAINT ck_gm_ledger_owner</sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_ledger_owner-group-hunter-ping">
+    <sql>
+      ALTER TABLE tc_game_joker_ledger ADD CONSTRAINT ck_gm_ledger_owner
+        CHECK ((type = 'speedhunt' AND memberid IS NULL)
+          OR (type IN ('hunterPositions', 'groupHunterPing', 'fakePing', 'break', 'hunterProximity')
+            AND memberid IS NOT NULL))
+    </sql>
+  </changeSet>
+
 </databaseChangeLog>

@@ -48,6 +48,8 @@ public final class GameJokerEvents {
         String text = switch (type) {
             case GameJokerRepository.HUNTER_POSITIONS -> noun + " to get the "
                     + GameMemberRepository.hunters(transaction, sessionId, "hunter") + " positions";
+            case GameJokerRepository.GROUP_HUNTER_PING -> "group "
+                    + GameMemberRepository.hunters(transaction, sessionId, "hunter") + " ping " + noun;
             case GameJokerRepository.FAKE_PING -> "fake ping " + noun;
             case GameJokerRepository.BREAK -> "break " + noun;
             case GameJokerRepository.HUNTER_PROXIMITY -> "hunter proximity " + noun;

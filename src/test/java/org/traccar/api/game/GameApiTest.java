@@ -31,6 +31,7 @@ import org.traccar.game.GameRequest;
 import org.traccar.game.GameRequestService;
 import org.traccar.game.GameResetService;
 import org.traccar.game.GameSessionService;
+import org.traccar.game.GameSettings;
 import org.traccar.game.GameSnapshotService;
 import org.traccar.game.GameState;
 import org.traccar.game.GameStatusService;
@@ -272,8 +273,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(20), sessionsApi.capabilities());
-        assertEquals(20, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(21), sessionsApi.capabilities());
+        assertEquals(21, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -620,7 +621,7 @@ public abstract class GameApiTest extends GameTestBase {
         JsonNode own = jokersApi.own();
         assertTrue(own.has("hunterProximity"));
         assertTrue(own.get("hunterProximity").isNull());
-        JsonNode inventory = own.get("inventories").get(3);
+        JsonNode inventory = own.get("inventories").get(4);
         assertEquals(GameJokerRepository.HUNTER_PROXIMITY, inventory.get("type").asText());
         assertEquals(900, inventory.get("durationSeconds").asInt());
 
@@ -875,8 +876,10 @@ public abstract class GameApiTest extends GameTestBase {
         as(game.anna());
         JsonNode own = jokersApi.own();
         // Untimed types one item each, timed types (break, hunter proximity) one empty item without a duration.
-        assertEquals(4, own.get("inventories").size());
-        assertTrue(own.get("inventories").get(2).get("durationSeconds").isNull());
+        assertEquals(5, own.get("inventories").size());
+        assertEquals(GameJokerRepository.BREAK, own.get("inventories").get(3).get("type").asText());
+        assertTrue(own.get("inventories").get(3).get("durationSeconds").isNull());
+        assertEquals(GameSettings.OWN_GROUP, own.get("groupHunterPingRecipients").asText());
         assertEquals(1, own.get("timetableEntries").size());
         assertEquals(3, own.get("pingsPerSpeedhunt").asInt());
         JsonNode fake = requestsApi.submit(new GameRequestService.Submission(GameRequest.FAKE_PING, null, null,

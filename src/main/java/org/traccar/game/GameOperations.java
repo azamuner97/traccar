@@ -186,8 +186,8 @@ public final class GameOperations {
     }
 
     /**
-     * A "Get hunter positions" joker was used: a succeeded request's, or a direct use. {@link GameEffectsService}
-     * reports those that no relay of the delivery used.
+     * A "Get hunter positions" or group hunter ping joker was used: a succeeded request's, or a direct use.
+     * {@link GameEffectsService} reports those that no relay of the delivery used.
      */
     void positionJokerUsed(GameJokerRepository.Reservation reservation) {
         positionJokers.add(reservation);

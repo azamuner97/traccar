@@ -120,13 +120,16 @@ public class GameJokerService {
 
     /**
      * {@code pingsPerSpeedhunt}: the ping limit a speedhunt fake must stay within (null: no limit);
-     * {@code hunterProximity}: the owner's active hunter proximity joker, or null.
+     * {@code hunterProximity}: the owner's active hunter proximity joker, or null;
+     * {@code groupHunterPingRecipients}: who a group hunter ping reaches ({@link GameSettings#OWN_GROUP} or
+     * {@link GameSettings#BOTH_GROUPS}).
      */
     public record Own(List<Inventory> inventories, List<Reservation> reservations, List<FakeEntry> timetableEntries,
-                      Integer pingsPerSpeedhunt, OwnHunterProximity hunterProximity) {
+                      Integer pingsPerSpeedhunt, OwnHunterProximity hunterProximity,
+                      String groupHunterPingRecipients) {
     }
 
-    /** The hunters' pool: {@link Own} without the hunter proximity joker, which hunters never see. */
+    /** The hunters' pool: {@link Own} without what only the participants' jokers need, which hunters never see. */
     public record Pool(List<Inventory> inventories, List<Reservation> reservations, List<FakeEntry> timetableEntries,
                        Integer pingsPerSpeedhunt) {
     }
@@ -466,9 +469,10 @@ public class GameJokerService {
                     entries.add(new FakeEntry(entry.id(), entry.scheduledAt(), taken.contains(entry.id())));
                 }
             }
+            GameSettings settings = GameSettings.read(transaction, sessionId);
             return new Own(inventories(transaction, sessionId, List.of(owner.id())), reservations, entries,
-                    GameSettings.read(transaction, sessionId).pingsPerSpeedhunt(),
-                    ownHunterProximity(transaction, sessionId, owner.id()));
+                    settings.pingsPerSpeedhunt(), ownHunterProximity(transaction, sessionId, owner.id()),
+                    settings.groupHunterPingRecipients());
         });
     }
 

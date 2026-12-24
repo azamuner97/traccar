@@ -712,7 +712,7 @@ public class GameRequestService {
                     GameRequest.REJECTED.equals(completion.status()));
             applied.markRequestsChanged();
             if (GameRequest.SUCCEEDED.equals(completion.status())
-                    && GameRequest.HUNTER_POSITIONS.equals(request.type())) {
+                    && GameRequest.RELAY_TYPES.contains(request.type())) {
                 for (var used : GameJokerRepository.ofRequest(transaction, sessionId, request.id())) {
                     applied.positionJokerUsed(used);
                 }

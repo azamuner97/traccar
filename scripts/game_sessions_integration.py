@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP audit of game data model 2 (game-session API version 20) with isolated fixtures.
+"""Local MySQL/HTTP audit of game data model 2 (game-session API version 21) with isolated fixtures.
 
 Creates a temporary administrator and temporary members' accounts, exercises the game-session, controller, member,
 request, joker, timetable and status endpoints directly and, with ``--tool-source``, through Traccar Tool's model-2
@@ -287,7 +287,7 @@ def audit_http(fixtures, user_credentials):
     """Admin-only access, revisions, encryption at rest, timetable identity by member, logs, cascading deletion."""
     api.request("GET", "/game-sessions", credentials=user_credentials, expected=403)
     api.request("GET", "/game-sessions/capabilities", credentials=user_credentials, expected=403)
-    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 20}
+    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 21}
     session_id = api.create_game_session("http", {"pings_per_speedhunt": 4})
     api.request("POST", "/game-sessions", {"name": api.PREFIX + "-http", "schemaVersion": 5, "config": {}},
                 expected=409)
@@ -1456,7 +1456,7 @@ def audit_participant_privacy(fixtures):
     api.execute(game.id)
     game.change(None, "speedhunt", 3)
     for key in ("anna", "ben"):
-        for joker in ("hunterPositions", "break", "fakePing"):
+        for joker in ("hunterPositions", "groupHunterPing", "break", "fakePing"):
             game.change(key, joker, 1)
 
     def arm(key, latitude):
@@ -1687,6 +1687,35 @@ def audit_one_off_pings(tool_source, game):
     records = [item for item in api.request("GET", f"/game-sessions/{game.id}/snapshot")["state"]["relays"]
                if item["recipientMemberId"] == sue]
     assert len(records) == 1 and records[0]["reservationId"] and records[0]["hunters"] == 1, records
+
+    # A group hunter ping Sue asked for: her own group by default, then both participant groups.
+    ben = game.member_id("ben")
+    ben_mirror = game.fixtures.device(api.PREFIX + "-hunter-to-ben", attributes={"traccarToolMirror": True})
+    api.add_mirror(game.id, ben_mirror["id"], hunter, destination_member_id=ben)
+    game.change("sue", "groupHunterPing", 2)
+    assert game.own_jokers("sue")["groupHunterPingRecipients"] == "ownGroup"
+
+    def group_ping(latitude):
+        report_fix(game.trackers["hunter"], latitude, 8.41)
+        asked = game.submit("sue", {"type": "jokerGroupHunterPing"})
+        game.claim(asked["id"])
+        outcome = ping_outcomes(deliveries.deliver(pings=[{
+            "path": "groupRelay", "recipientMemberId": sue,
+            "onDelivered": {"requests": [{"id": asked["id"], "status": "succeeded", "message": "Sent"}]},
+            "onNotDelivered": {"requests": [{"id": asked["id"], "status": "failed", "message": "Not sent"}]}}]))[0]
+        return outcome, {item["recipientMemberId"] for item in api.request(
+            "GET", f"/game-sessions/{game.id}/snapshot")["state"]["relays"] if item["requestId"] == asked["id"]}
+
+    outcome, reached = group_ping(47.415)
+    assert outcome.status == "sent" and reached == {sue}, (outcome, reached)
+    assert game.inventory("sue", "groupHunterPing")["used"] == 1
+    assert not api.request("GET", f"/positions?deviceId={ben_mirror['id']}"), "Ben is in the other group"
+    rules = api.request("GET", f"/game-sessions/{game.id}")["settings"]["settings"]["game_settings"]
+    api.config(game.id, {**rules, "group_hunter_ping_recipients": "bothGroups"})
+    outcome, reached = group_ping(47.418)
+    assert outcome.status == "sent" and reached == {sue, ben}, (outcome, reached)
+    assert api.request("GET", f"/positions?deviceId={ben_mirror['id']}")[-1]["latitude"] == 47.418
+    assert game.inventory("sue", "groupHunterPing")["used"] == 2
 
     # A lost answer: the delivery committed, its response never arrived, and control changed meanwhile. The Tool
     # looks it up under the new epoch and never sends it again.
@@ -1969,7 +1998,7 @@ def main(tool_source=None):
         if tool_source:
             audit_one_off_pings(tool_source, game)
             audit_tool(tool_source)
-        print("MySQL/HTTP game-session audit passed: admin-only access, API version 20 (operator break stops and length changes), the device list (stored "
+        print("MySQL/HTTP game-session audit passed: admin-only access, API version 21 (operator break stops and length changes), the device list (stored "
               "trimmed, retry, 409, 422 with every failing row, fenced while running, deleted with its session), "
               "one-off pings as "
               "intents through the Tool (manual, speedhunt static and operator fake, relay with its joker and "

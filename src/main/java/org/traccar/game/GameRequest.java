@@ -46,6 +46,8 @@ public record GameRequest(long id, long gameSessionId, String type, Long request
     public static final String FAKE_PING = "jokerFakePing";
     /** A hunter proximity joker that starts now, with an optional {@code durationSeconds}. */
     public static final String HUNTER_PROXIMITY = "jokerHunterProximity";
+    /** The hunters' positions, once, for the requester's whole group. */
+    public static final String GROUP_HUNTER_PING = "jokerGroupHunterPing";
 
     /** The hunters' shared speedhunt control. */
     public static final Set<String> HUNTER_TYPES = Set.of(STATIC_PING, LIVE_PING, STOP_LIVE_PING, TERMINATE);
@@ -55,7 +57,10 @@ public record GameRequest(long id, long gameSessionId, String type, Long request
             HUNTER_POSITIONS, GameJokerRepository.HUNTER_POSITIONS,
             BREAK, GameJokerRepository.BREAK,
             FAKE_PING, GameJokerRepository.FAKE_PING,
-            HUNTER_PROXIMITY, GameJokerRepository.HUNTER_PROXIMITY);
+            HUNTER_PROXIMITY, GameJokerRepository.HUNTER_PROXIMITY,
+            GROUP_HUNTER_PING, GameJokerRepository.GROUP_HUNTER_PING);
+    /** Requests that a hunter relay of the delivery completing them fulfils. */
+    public static final Set<String> RELAY_TYPES = Set.of(HUNTER_POSITIONS, GROUP_HUNTER_PING);
     /** The session setting ({@code request_approvals}) of each request type. */
     public static final Map<String, String> APPROVAL_SETTINGS = Map.of(
             STATIC_PING, "speedhunt_static_ping",
@@ -65,7 +70,8 @@ public record GameRequest(long id, long gameSessionId, String type, Long request
             HUNTER_POSITIONS, "joker_hunter_positions",
             BREAK, "joker_break",
             FAKE_PING, "joker_fake_ping",
-            HUNTER_PROXIMITY, "joker_hunter_proximity");
+            HUNTER_PROXIMITY, "joker_hunter_proximity",
+            GROUP_HUNTER_PING, "joker_group_hunter_ping");
 
     public boolean open() {
         return OPEN.contains(status);

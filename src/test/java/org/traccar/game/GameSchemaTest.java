@@ -475,6 +475,9 @@ public abstract class GameSchemaTest {
             insert(connection, JOKER, session, member, "hunterProximity", 900, T0);
             insert(connection, JOKER, session, member, "hunterPositions", 0, T0);
             insert(connection, JOKER, session, member, "fakePing", 0, T0);
+            insert(connection, JOKER, session, member, "groupHunterPing", 0, T0);
+            insert(connection, RESERVATION, session, member, "groupHunterPing", 0, T0, T0);
+            insert(connection, LEDGER, session, member, "groupHunterPing", 0, T0);
             // Timed types last 1 s to 24 h, untimed ones store 0.
             for (String table : List.of("jokers", "reservations", "ledger")) {
                 String sql = switch (table) {
@@ -484,7 +487,7 @@ public abstract class GameSchemaTest {
                 };
                 Object[][] invalid = {
                     {"break", 0}, {"break", 86401}, {"hunterProximity", 0}, {"hunterPositions", 600},
-                    {"fakePing", 1}, {"unknown", 0}};
+                    {"fakePing", 1}, {"groupHunterPing", 600}, {"unknown", 0}};
                 for (Object[] value : invalid) {
                     if (table.equals("reservations")) {
                         rejected(connection, sql, session, member, value[0], value[1], T0, T0);

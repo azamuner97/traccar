@@ -34,7 +34,8 @@ import java.util.Set;
  * {@code onDelivered} and {@code pingFailed} in {@code onNotDelivered}), an operator fake (the same with a
  * {@code fake} for the run's audiences and source {@code operatorFake}), a request's ping (its completion in
  * {@code onDelivered} and {@code onNotDelivered}, so it commits with the ping) and a one-off hunter relay (path
- * {@code relay}, its joker use in {@code onDelivered}), which leaves a {@code tc_game_relays} row when it delivers.
+ * {@code relay}, its joker use in {@code onDelivered}), which leaves a {@code tc_game_relays} row when it delivers. A
+ * group hunter ping (path {@code groupRelay}, its request's completion in both branches) leaves one row per recipient.
  *
  * <p>A delivery with ping intents, {@code pingDelivered}, {@code liveUploadStarted} or {@code liveUploadChanged}
  * answers 409 ({@value GameExecutionService#NOT_RUNNING}) unless the session's game runs; a recorded delivery still
@@ -272,9 +273,8 @@ public class GameEffectsService {
         for (GamePingEngine.Intent intent : intents) {
             GamePingEngine.Outcome ping = engine.apply(transaction, sessionId, intent, GamePingEngine.Context.NONE,
                     null, applied, collector);
-            if (GamePingEngine.RELAY.equals(intent.path()) && ping.deliveredAny()) {
-                relayed.add(recordRelay(transaction, publisher, sessionId, ping));
-                applied.relayDelivered(ping.recipientMemberId());
+            if (GamePingEngine.relay(intent.path()) && ping.deliveredAny()) {
+                relayed.add(recordRelay(transaction, publisher, sessionId, ping, applied));
             }
             pings.add(ping);
         }
@@ -353,10 +353,11 @@ public class GameEffectsService {
     /**
      * A relay intent of a delivery is a one-off hunter relay: one that delivered leaves a {@code tc_game_relays} row
      * with the request it fulfilled or the joker reservation it used, so the recipient's last relay delivery is on
-     * the server whether a live relay or a one-off sent it. Returns the reservation, or null without one.
+     * the server whether a live relay or a one-off sent it. A group relay leaves such a row for each recipient it
+     * reached and one event. Returns the reservation, or null without one.
      */
     private static Long recordRelay(GameTransaction transaction, GamePublisher publisher, long sessionId,
-                                    GamePingEngine.Outcome ping) throws SQLException {
+                                    GamePingEngine.Outcome ping, GameOperations applied) throws SQLException {
         Long request = list(ping.requests()).stream().map(RequestOutcome::id).findFirst().orElse(null);
         Long reservation = list(ping.jokers()).stream().map(GameJokerService.UseOutcome::reservationId).findFirst()
                 .orElse(null);
@@ -364,11 +365,25 @@ public class GameEffectsService {
             reservation = GameJokerRepository.ofRequest(transaction, sessionId, request).stream()
                     .map(GameJokerRepository.Reservation::id).findFirst().orElse(null);
         }
-        GameStateRepository.insertRelay(transaction, sessionId, ping.recipientMemberId(), ping.hunters().size(),
-                request, reservation);
-        GameChangeEvents.relaySent(transaction, publisher, sessionId, ping.recipientMemberId(), ping.hunters().size(),
-                request, reservation == null ? null
-                        : GameJokerRepository.reservation(transaction, sessionId, reservation).orElse(null));
+        GameJokerRepository.Reservation joker = reservation == null ? null
+                : GameJokerRepository.reservation(transaction, sessionId, reservation).orElse(null);
+        if (ping.recipients() == null) {
+            GameStateRepository.insertRelay(transaction, sessionId, ping.recipientMemberId(), ping.hunters().size(),
+                    request, reservation);
+            applied.relayDelivered(ping.recipientMemberId());
+            GameChangeEvents.relaySent(transaction, publisher, sessionId, ping.recipientMemberId(),
+                    ping.hunters().size(), request, joker);
+            return reservation;
+        }
+        for (GamePingEngine.Recipient recipient : ping.recipients()) {
+            GameStateRepository.insertRelay(transaction, sessionId, recipient.memberId(), recipient.hunters(),
+                    request, reservation);
+            applied.relayDelivered(recipient.memberId());
+        }
+        GameChangeEvents.groupRelaySent(transaction, publisher, sessionId, ping.recipientMemberId(),
+                ping.recipients().stream().map(GamePingEngine.Recipient::memberId).toList(),
+                GameSettings.read(transaction, sessionId).groupHunterPingRecipients(), ping.hunters().size(),
+                request, joker);
         return reservation;
     }
 
