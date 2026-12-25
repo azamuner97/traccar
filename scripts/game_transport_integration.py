@@ -85,6 +85,7 @@ class Transport(Game):
 
     def __init__(self, fixtures):
         self.settings = {name: dict(rules) for name, rules in RULES.items()}
+        self.settings["open_reminder_minutes"] = None  # Only audit_reminders wants it.
         super().__init__(fixtures, "transport", {"transport": self.settings},
                          [("hunter", "hunter", "Hugo"), ("anna", "player", "Anna"), ("ben", "player", "Ben"),
                           ("sue", "supporter", "Sue"), ("spectator", "spectator", "Spectator")])
@@ -802,6 +803,35 @@ def audit_operator_entries(game):
     assert snapshot["violations"] == overview["violations"] and "entryId" not in snapshot, snapshot
 
 
+def audit_reminders(game):
+    """The server reminds Sue, once each: of the stations of a ride she left, and of a visit that is open for a while and
+    almost over."""
+    game.settings["open_reminder_minutes"] = 1
+    game.configure(building={"supporter_visit_amount": 3})
+    for entry in game.entries("sue"):  # They would overlap.
+        api.request("DELETE", f"{game.path}/entries/{entry['id']}?expectedRevision={entry['revision']}")
+    game.events()
+    ride = game.enter("sue", "publicTransport", entered=api.iso(minutes=-20), left=api.iso(minutes=-19))["entryId"]
+    visit = game.enter("sue", "building", entered=api.iso(seconds=-65))["entryId"]
+    alerts = []
+
+    def reminded():
+        alerts.extend(game.alerts())
+        return len(alerts) >= 3
+    poll(reminded, "Sue was not reminded")
+    time.sleep(2)
+    game.expect_alerts()
+    assert [(kind, who, re.sub(r"\d\d:\d\d", "HH:MM", text)) for kind, who, text in sorted(alerts)] == [
+        ("transportReminder", "sue", "Building: 2 minutes left."),
+        ("transportReminder", "sue", "Please enter the number of stations of your ride at HH:MM."),
+        ("transportReminder", "sue", "You have been in a building since HH:MM. Did you forget to leave?")], alerts
+    events = sorted((data["kind"], data["entry"]["id"], data.get("first"))
+                    for data in of_type(game.events(), "transport", "reminded"))
+    assert events == [("openLong", visit, True), ("stationsMissing", ride, None), ("timeAlmostUp", visit, None)], events
+    game.stations("sue", ride, 2)
+    game.leave("sue", visit)
+
+
 def audit_reset(game):
     """A reset deletes entries and violations; granted jokers stay and count as unused."""
     api.stop_game(game.id)
@@ -836,12 +866,13 @@ def main():
         audit_stop_and_start(game, visit, violation_id, waiting_id)
         audit_catch(game, waiting_id)
         audit_operator_entries(game)
+        audit_reminders(game)
         audit_reset(game)
         print(f"MySQL/HTTP transport audit passed in {time.monotonic() - begun:.0f} s: API version {API_VERSION}, "
               "the concept's example (joker, automatic penalty, Change line, leaving, correction), operator "
               "decisions, time up in a building, breaks with and without protection, game stop and start, catch, "
-              "operator entries with preview and revisions, late and repeated taps, refusals, reset, what each role "
-              "reads, log events and the server's alerts.")
+              "operator entries with preview and revisions, late and repeated taps, refusals, reminders, reset, what "
+              "each role reads, log events and the server's alerts.")
     finally:
         fixtures.remove()
         api.delete_game_sessions()

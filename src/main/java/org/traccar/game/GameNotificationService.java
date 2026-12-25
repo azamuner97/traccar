@@ -43,13 +43,17 @@ public class GameNotificationService {
     public static final String HUNTER_PROXIMITY_CLEAR = "hunterProximityClear";
     /** To each player or supporter a group hunter ping reached, except its holder; the message names the holder. */
     public static final String HUNTER_POSITIONS_RECEIVED = "hunterPositionsReceived";
-    /** Transport and buildings (API 22), from the server: a penalty started or ended, limit jokers were granted. */
+    /**
+     * Transport and buildings (API 22), from the server: a penalty started or ended, limit jokers were granted, or a
+     * reminder about a ride or visit. The Tool sends a reminder too: to register a ride.
+     */
     public static final String TRANSPORT_PENALTY_STARTED = "transportPenaltyStarted";
     public static final String TRANSPORT_PENALTY_ENDED = "transportPenaltyEnded";
     public static final String TRANSPORT_JOKER_GRANTED = "transportJokerGranted";
+    public static final String TRANSPORT_REMINDER = "transportReminder";
     private static final Set<String> PARTICIPANT_TYPES = Set.of(
             HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED, TRANSPORT_PENALTY_STARTED,
-            TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED);
+            TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED, TRANSPORT_REMINDER);
     /** To those who receive a participant's positions live. */
     public static final String LIVE_PING_RECEIVED = "livePingReceived";
     public static final String LIVE_PING_ENDED = "livePingEnded";
@@ -61,7 +65,8 @@ public class GameNotificationService {
             "geofenceExit", "liveTrackingStarted", "liveTrackingStopped", "liveTrackingTargetsChanged",
             "participantProximityEnter", "participantProximityExit", "participantProximityConsequence",
             HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED, "gpsSilent",
-            "playingFieldChanged", TRANSPORT_PENALTY_STARTED, TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED);
+            "playingFieldChanged", TRANSPORT_PENALTY_STARTED, TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED,
+            TRANSPORT_REMINDER);
     private static final Set<String> LIVE_RECIPIENT_TYPES = Set.of(
             LIVE_PING_RECEIVED, LIVE_PING_ENDED, "livePingTargetsChanged");
     private static final Map<String, String> LIVE_AUDIENCES = Map.of(

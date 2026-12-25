@@ -31,6 +31,9 @@ import java.time.Instant;
  * the entry it belongs to, which can be another one than the changed one.</li>
  * <li>{@code withinLimit}: the person is within the limit of {@code violation} again, because of {@code cause}.</li>
  * <li>{@code decided}: an operator ({@code by}) started the penalty of a {@code violation} or ignored it.</li>
+ * <li>{@code reminded}: the server reminded the person about {@code entry}; {@code kind} says of what
+ * ({@link GameTransportReminders}), and {@code first} of a reminder about an entry that is open for a long time whether
+ * it is the first one.</li>
  * </ul>
  * Every event names {@code memberId}, {@code memberLabel}, {@code displayName}, {@code trackerId} (when bound),
  * {@code entryType} and the whole {@code entry} after the change (a deleted one as it was; the events about a
@@ -47,6 +50,7 @@ public final class GameTransportEvents {
     public static final String EXCEEDED = "exceeded";
     public static final String WITHIN_LIMIT = "withinLimit";
     public static final String DECIDED = "decided";
+    public static final String REMINDED = "reminded";
 
     /** What a violation and its entry may take of an event; beyond it {@code changeDetail} is left out. */
     private static final int MAX_VIOLATION = GameEvent.MAX_DATA - 1024;
@@ -133,6 +137,18 @@ public final class GameTransportEvents {
         data(transaction, sessionId, DELETED, entry).name("by", by)
                 .write(transaction, publisher, sessionId, GameEvent.TRANSPORT, "The " + title(entry) + " of "
                         + name(transaction, sessionId, entry) + " was deleted" + by(by) + ".");
+    }
+
+    static void reminded(GameTransaction transaction, GamePublisher publisher, long sessionId,
+                         GameTransport.EntryView entry, String kind, Boolean first) throws SQLException {
+        String what = switch (kind) {
+            case GameTransportReminders.TIME_ALMOST_UP -> "that the time is almost up";
+            case GameTransportReminders.STATIONS_MISSING -> "to enter the number of stations";
+            default -> "that the entry is still open";
+        };
+        data(transaction, sessionId, REMINDED, entry).code("kind", kind).put("first", first)
+                .write(transaction, publisher, sessionId, GameEvent.TRANSPORT, name(transaction, sessionId, entry)
+                        + " was reminded " + what + ": " + title(entry) + ".");
     }
 
     // Violations --------------------------------------------------------------------------------------------

@@ -509,8 +509,9 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
         assertEquals("time", exceeded.path("violation").path("cause").asText());
         assertEquals(visit, exceeded.path("entry").path("id").asLong());
         assertEquals(entered.plusSeconds(15 * 60).toString(), exceeded.path("entry").path("overFrom").asText());
-        assertTold(game, game.anna(), "Building: 16 of 15 min per visit. A live ping to Tschugger started."
-                + " It ends when you leave.");
+        // The visit began with its full time, so the first check warned in the seconds that were left.
+        assertTold(game, game.anna(), "Building: 1 minute left.", "Building: 16 of 15 min per visit. A live ping to"
+                + " Tschugger started. It ends when you leave.");
         assertTold(game, game.hunter(), "Live ping from Anna: Penalty: building.");
         assertEquals("visit", live(game.anna()).getFirst().penaltyScope());
         seconds(3);

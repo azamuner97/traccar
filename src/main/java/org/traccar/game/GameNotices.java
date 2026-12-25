@@ -150,6 +150,41 @@ final class GameNotices {
         return member.displayName().strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
     }
 
+    // Reminders ---------------------------------------------------------------------------------------------
+
+    private static void reminder(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
+                                 String text) throws SQLException {
+        person(transaction, publisher, sessionId, memberId, GameNotificationService.TRANSPORT_REMINDER, TRANSPORT,
+                text);
+    }
+
+    /** "Building: 2 minutes left." */
+    static void timeAlmostUp(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
+                             String type, long minutes) throws SQLException {
+        reminder(transaction, publisher, sessionId, memberId,
+                title(type) + ": " + GameTransport.amount(GameTransport.MINUTES, minutes) + " left.");
+    }
+
+    /** Asks for the number of stations of the ride entered at {@code enteredAt}. */
+    static void stationsMissing(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
+                                Instant enteredAt) throws SQLException {
+        reminder(transaction, publisher, sessionId, memberId, "Please enter the number of stations of your ride at "
+                + clock(transaction, sessionId, enteredAt) + ".");
+    }
+
+    /** "You have been in a building since 14:02. Did you forget to leave?" */
+    static void stillOpen(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
+                          String type, Instant enteredAt) throws SQLException {
+        String where = switch (type) {
+            case GameTransport.BUILDING -> "in a building";
+            case GameTransport.PUBLIC_TRANSPORT -> "on public transport";
+            case GameTransport.TAXI -> "in a taxi";
+            default -> GameTransport.label(type);
+        };
+        reminder(transaction, publisher, sessionId, memberId, "You have been " + where + " since "
+                + clock(transaction, sessionId, enteredAt) + ". Did you forget to leave?");
+    }
+
     // Jokers ------------------------------------------------------------------------------------------------
 
     private static String title(String type) {

@@ -83,6 +83,17 @@ public final class GameTransportRepository {
                 GameTransportRepository::entry, sessionId, memberId);
     }
 
+    /**
+     * The entries that the check every second looks at, ordered by member: the open ones, and finished rides on public
+     * transport without stations that nobody was reminded of and that were left at {@code leftBy} or earlier.
+     */
+    static List<GameTransport.Entry> watched(GameTransaction transaction, long sessionId, Instant leftBy)
+            throws SQLException {
+        return transaction.list(ENTRIES + " WHERE gamesessionid = ? AND (openmemberid IS NOT NULL OR type = ?"
+                + " AND stations IS NULL AND stationsremindedat IS NULL AND leftat <= ?) ORDER BY memberid, id",
+                GameTransportRepository::entry, sessionId, GameTransport.PUBLIC_TRANSPORT, leftBy);
+    }
+
     /** The entry a tap or an added entry with this key made. */
     public static Optional<GameTransport.Entry> ofClientKey(GameTransaction transaction, long sessionId, String key)
             throws SQLException {
@@ -109,15 +120,28 @@ public final class GameTransportRepository {
         return entry(transaction, sessionId, id).orElseThrow();
     }
 
-    /** Stores an entry's type, times and stations under its next revision, changed by {@code by}. */
+    /**
+     * Stores an entry's type, times and stations under its next revision, changed by {@code by}. The notes of its
+     * reminders stay, except that of the warning that its time is almost up when the type and so the limit changes.
+     */
     static GameTransport.Entry update(GameTransaction transaction, long sessionId, GameTransport.Entry entry,
                                       String by) throws SQLException {
+        transaction.update("UPDATE tc_game_transport_entries SET endwarnedat = NULL WHERE gamesessionid = ?"
+                + " AND id = ? AND type <> ?", sessionId, entry.id(), entry.type());
         transaction.update("UPDATE tc_game_transport_entries SET type = ?, enteredat = ?, leftat = ?, stations = ?,"
                 + " openmemberid = ?, changedby = ?, changedat = ?, revision = revision + 1"
                 + " WHERE gamesessionid = ? AND id = ?", entry.type(), entry.enteredAt(), entry.leftAt(),
                 entry.stations(), entry.open() ? entry.memberId() : null, by, transaction.now(), sessionId,
                 entry.id());
         return entry(transaction, sessionId, entry.id()).orElseThrow();
+    }
+
+    /** Notes which reminders an entry had; its revision stays. */
+    static void reminded(GameTransaction transaction, long sessionId, long id, Instant endWarnedAt,
+                         Instant stationsRemindedAt, Instant openRemindedAt) throws SQLException {
+        transaction.update("UPDATE tc_game_transport_entries SET endwarnedat = ?, stationsremindedat = ?,"
+                + " openremindedat = ? WHERE gamesessionid = ? AND id = ?", endWarnedAt, stationsRemindedAt,
+                openRemindedAt, sessionId, id);
     }
 
     /**

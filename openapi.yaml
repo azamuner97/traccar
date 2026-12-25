@@ -7515,7 +7515,7 @@ components:
             (at most 200 characters) and reason; uncertain is an attempt that a server restart interrupted.
 
             transport (rides and building visits, since API 22): entered, left, changed, added, deleted, exceeded,
-            withinLimit, decided. All have
+            withinLimit, decided, reminded. All have
             the person, memberLabel (the same name), entryType and entry (the whole GameTransportEntry after the
             change; a deleted one as it was; its times can be null). entered (a participant entered) has late (the tap
             arrived more than 60 s after its time) and changedLine (it ended their open entry of the same type at the
@@ -7531,7 +7531,13 @@ components:
             person is within the limit again, with cause (joker, correction, stations, leave, operator or settings);
             a violation withdrawn before has none. decided: an operator (by) started the penalty or ignored the
             violation, as violation.state says. violation.changeDetail is left out when the event would exceed the
-            4 KB. A penalty that starts or ends has its live events beside these.
+            4 KB. reminded: the server reminded the person about an entry, with kind: timeAlmostUp (2 minutes before
+            the time of an open entry is up; again only after the limit was extended to more than that),
+            stationsMissing (once, 5 minutes after leaving a ride on public transport without stations while they are
+            limited for the person; the operator may have to act) or openLong (after open_reminder_minutes of an open
+            entry and then at the same interval; only time in which the game ran counts), the last with first (true
+            for the first one of the entry, which the operator should see). A penalty that starts or ends has its live
+            events beside these.
     GameLiveUpload:
       type: object
       description: >-
@@ -9431,7 +9437,9 @@ components:
           minimum: 1
           maximum: 1440
           default: 30
-          description: After how long a member is reminded of an open entry; blank ("") or null for never
+          description: >-
+            After how many minutes of an open entry, and then at what interval, the member is reminded of it; only
+            time in which the game runs counts. Blank ("") or null for never
     GameTransportActiveType:
       type: object
       properties:
@@ -10579,7 +10587,7 @@ components:
         liveTrackingStopped, liveTrackingTargetsChanged, participantProximityEnter, participantProximityExit,
         participantProximityConsequence, hunterProximityEnter, hunterProximityClear, gpsSilent,
         playingFieldChanged, hunterPositionsReceived, transportPenaltyStarted, transportPenaltyEnded,
-        transportJokerGranted; recipientMemberId equals sourceMemberId and is a player,
+        transportJokerGranted, transportReminder; recipientMemberId equals sourceMemberId and is a player,
         supporter or hunter, for hunterPositionsReceived and the transport types a player or supporter, for hunterProximityEnter and
         hunterProximityClear a player or supporter: the hunter proximity joker's holder) and liveHunter,
         livePlayer, liveSupporter or
@@ -10597,7 +10605,11 @@ components:
         limit started, and that the last one ended (subject "Live tracking"); transportJokerGranted that they got limit
         jokers (subject "Transport and buildings"); and livePingReceived and livePingEnded tell hunters and spectators
         of a penalty, when its first position reached the hunters and when no penalty of the person reaches them any
-        more. The Tool sends none of these for a live upload with purpose penalty.
+        more. The Tool sends none of these for a live upload with purpose penalty. transportReminder reminds a player
+        or supporter about a ride or building visit: the server sends and pushes it (subject "Transport and buildings")
+        when the time of an open entry is almost up, when the stations of a finished ride are missing and when an entry
+        is open for a long time, and the Tool sends it when the person seems to be in a vehicle without having
+        registered a ride.
       properties:
         id:
           type: string
