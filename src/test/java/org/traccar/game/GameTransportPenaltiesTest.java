@@ -674,6 +674,37 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
     }
 
     @Test
+    void anEntryAboveTheLimitThatAnOperatorReopensAsksAgain() throws Exception {
+        Game game = game();
+        long ride = enter(game.anna(), PT, 10);
+        seconds(1);
+        leave(game.anna(), ride);
+        assertEquals(List.of(), running(game));
+        assertEquals(1, violations(game).size());
+        // The amounts are the same as before.
+        GameTransport.EntryView view = entry(game, ride);
+        edit(game, ride, view.enteredAt(), null, 10, OPERATOR);
+        assertEquals(2, violations(game).size());
+        assertViolation(violations(game).getLast(), ride, "game", 10, 9, "operator", "operator", WAITING);
+        assertEquals(List.of(), running(game));
+        // More stations belong to the same decision.
+        stations(game.anna(), ride, 14);
+        assertEquals(2, violations(game).size());
+        assertEquals(14, violations(game).getLast().used());
+        penalize(game, violations(game).getLast(), null);
+        assertEquals(1, running(game).size());
+
+        // Reopening a visit within its limit does not ask about an earlier one that was too long.
+        settings(game, BUILDING, "supporter_amount", 60, BUILDING, "supporter_visit_amount", 5);
+        long tooLong = add(game, game.carl(), BUILDING, ago(20), ago(10), null);
+        assertViolation(violations(game).getLast(), tooLong, "visit", 600, 300, "operator", "operator", WAITING);
+        long visit = add(game, game.carl(), BUILDING, ago(3), ago(1), null);
+        int asked = violations(game).size();
+        edit(game, visit, ago(3), null, null, OPERATOR);
+        assertEquals(asked, violations(game).size());
+    }
+
+    @Test
     void rule5OnlyOneViolationPerPersonAndTypeWaitsAndFurtherChangesUpdateIt() throws Exception {
         Game game = game();
         Instant from = ago(20);
@@ -991,6 +1022,29 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
         seconds(3);
         assertEquals(1, running(game).size());
         assertTold(game, game.anna(), TEN, ENDED, TEN);
+    }
+
+    @Test
+    void rule11AlsoWhenAnOperatorsPenaltyServedTheAutomaticExcess() throws Exception {
+        Game game = game();
+        long old = enter(game.anna(), PT, 4);
+        seconds(5);
+        leave(game.anna(), old);
+        long ride = enter(game.anna(), PT, 4);
+        GameTransport.EntryView view = entry(game, old);
+        edit(game, old, view.enteredAt(), view.leftAt(), 6, OPERATOR);
+        assertViolation(violation(game), ride, "game", 10, 9, "operator", "operator", WAITING);
+        penalize(game, violation(game), null);
+        grant(game, game.anna(), PT, 3);
+        stations(game.anna(), ride, 7);
+        assertViolation(violations(game).getLast(), ride, "game", 13, 12, "stations", AUTOMATIC, PENALIZED);
+        assertEquals(1, running(game).size());
+        stop(game);
+        assertEquals(List.of(), running(game));
+        startGame(game.session());
+        seconds(1);
+        assertEquals(1, running(game).size());
+        assertEquals(running(game).getFirst().id(), violations(game).getLast().liveUploadId());
     }
 
     @Test

@@ -32,7 +32,7 @@ import java.util.Set;
  * <p><b>Live moments</b> are entering, the number of stations of an open entry, and time that is up during an open
  * entry. The setting {@code on_exceeded} decides: the penalty starts by itself, or the violation waits for an
  * operator. Everything else is a change afterwards, which an operator always decides, and only if it raised the used
- * amount or lowered the allowed one.
+ * amount, lowered the allowed one, or put the person inside again (an operator reopened an entry).
  *
  * <p>A violation with scope {@code game} belongs to the open entry of its type, if there is one, so the check every
  * second does not add an automatic penalty for the same excess. One with scope {@code visit} always belongs to its
@@ -272,8 +272,11 @@ final class GameTransportPenalties {
         List<GameTransportCounter.Level> levels = new ArrayList<>(after.exceeded());
         levels.sort(Comparator.comparingInt(level -> level.entryId() == null ? 0
                 : open != null && level.entryId() == open.entry().id() ? 1 : 2));
+        // Someone who left and is inside again, above the limit: the penalty ended when they left.
+        boolean reopened = open != null && previous == null;
         for (GameTransportCounter.Level level : levels) {
-            if (raised(before, level)) {
+            if (raised(before, level) || reopened
+                    && (level.entryId() == null || level.entryId() == open.entry().id())) {
                 Long entryId = level.entryId();
                 if (entryId == null) {
                     GameTransport.Entry changed = ofEnded(change, subject) ? change.ended() : change.entry();
@@ -453,8 +456,8 @@ final class GameTransportPenalties {
         GameTransport.Violation violation = new GameTransport.Violation(asks && waiting != null ? waiting.id() : 0,
                 subject.memberId(), null, subject.type(), found.entryId(), found.level().scope(),
                 found.level().unit(), found.level().apiUsed(), found.level().apiAllowed(), found.cause(),
-                found.detail(), continued != null ? continued.owner().decision()
-                        : automatic ? GameTransport.AUTOMATIC : GameTransport.OPERATOR,
+                found.detail(), automatic ? GameTransport.AUTOMATIC
+                        : continued != null ? continued.owner().decision() : GameTransport.OPERATOR,
                 asks ? GameTransport.WAITING : GameTransport.PENALIZED,
                 continued == null ? null : continued.upload().id(), null, null, found.occurredAt(), null);
         if (asks && waiting != null) {

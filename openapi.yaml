@@ -9905,8 +9905,8 @@ components:
         asks:
           type: boolean
           description: >-
-            Whether an operator would have to decide about a penalty after this change: it exceeds a limit, or exceeds
-            it further, and no running penalty of the member covers it
+            Whether an operator would have to decide about a penalty after this change: it exceeds a limit, exceeds it
+            further, or reopens an entry above it, and no running penalty of the member covers it
     GameTransportPenalty:
       type: object
       required: [intervalSeconds]
