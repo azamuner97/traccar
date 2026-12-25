@@ -195,6 +195,12 @@ public class GameExecutionService {
                 }
                 if (start) {
                     GameRunPeriods.start(transaction, sessionId);
+                    if (GameNotificationService.state(transaction, sessionId).isEmpty()) {
+                        // Phones recognize a reset by the change of the generation, also before the first alert.
+                        GameNotificationService.initialize(transaction, sessionId);
+                        transaction.afterCommit(() -> publisher.invalidate(
+                                new GamePublisher.Invalidation(sessionId, GamePublisher.NOTIFICATIONS, null)));
+                    }
                 } else {
                     GameRunPeriods.stop(transaction, sessionId);
                 }

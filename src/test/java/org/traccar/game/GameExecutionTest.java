@@ -152,6 +152,27 @@ public abstract class GameExecutionTest extends GameTestBase {
         assertStatus(409, () -> sessions.delete(first));
     }
 
+    /** A phone recognizes a reset by the changed generation, so a session has one before its first alert. */
+    @Test
+    void theFirstStartGivesTheSessionANotificationGeneration() throws Exception {
+        long session = session();
+        long epoch = acquire(alice, A);
+        String generation = "SELECT generation FROM tc_game_notification_state WHERE gamesessionid = ?";
+        assertEquals(List.of(), strings(generation, session));
+        publisher.clear();
+        start(session, epoch);
+        List<String> first = strings(generation, session);
+        assertEquals(1, first.size());
+        assertEquals(List.of(new GamePublisher.Invalidation(session, GamePublisher.NOTIFICATIONS, null)),
+                publisher.topic(GamePublisher.NOTIFICATIONS));
+
+        stop(session, epoch, alice);
+        publisher.clear();
+        start(session, epoch);
+        assertEquals(first, strings(generation, session));
+        assertTrue(publisher.topic(GamePublisher.NOTIFICATIONS).isEmpty());
+    }
+
     @Test
     void theGameStateSurvivesALeaseLossATakeoverAndARestart() throws Exception {
         long session = session();
