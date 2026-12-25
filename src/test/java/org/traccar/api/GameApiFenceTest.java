@@ -128,6 +128,7 @@ public class GameApiFenceTest {
                 "POST " + base + "/jokers/change", "POST " + base + "/jokers/breaks", "POST " + base + "/effects",
                 "POST " + base + "/transport/entries", "PUT " + base + "/transport/entries/4",
                 "DELETE " + base + "/transport/entries/4", "POST " + base + "/transport/preview",
+                "POST " + base + "/transport/violations/4/penalty", "POST " + base + "/transport/violations/4/ignore",
                 "POST " + base + "/reset", "PUT " + base + "/state");
     }
 
@@ -159,7 +160,9 @@ public class GameApiFenceTest {
                 "PUT game-sessions/6/device-list", "POST game-sessions/6/timetable/changes",
                 "PUT game-sessions/6/timetable/execution", "POST game-sessions/6/logs",
                 "POST game-sessions/6/transport/entries", "PUT game-sessions/6/transport/entries/4",
-                "DELETE game-sessions/6/transport/entries/4", "POST game-sessions/6/transport/preview");
+                "DELETE game-sessions/6/transport/entries/4", "POST game-sessions/6/transport/preview",
+                "POST game-sessions/6/transport/violations/4/penalty",
+                "POST game-sessions/6/transport/violations/4/ignore");
         for (String write : sessionWrites(STORED)) {
             if (!write.endsWith("/state")) {
                 assertEquals(!configuration.contains(write), required(write), write);

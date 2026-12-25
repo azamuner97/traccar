@@ -249,6 +249,8 @@ public class GameStatusService {
          * ordered by member, then audience ({@code UPLOAD_ORDER}).
          */
         private final List<GameState.LiveUpload> uploads = new ArrayList<>();
+        /** The violations the penalties among the live uploads belong to, by live upload. */
+        private final Map<Long, GameTransport.Violation> penalties;
         private final Map<Long, GameState.Break> breaks = new HashMap<>();
         private final GameState.Run lastRun;
         private final ProximityRows proximity;
@@ -285,6 +287,7 @@ public class GameStatusService {
                 }
             }
             uploads.sort(UPLOAD_ORDER);
+            this.penalties = GameTransportPenalties.owners(transaction, session, uploads);
             for (GameState.Break pause : GameStateRepository.currentBreaks(transaction, session, null)) {
                 if (pause.active()) {
                     breaks.put(pause.memberId(), pause);
@@ -437,7 +440,8 @@ public class GameStatusService {
                     continue;
                 }
                 shares.add(new GameStatus.LiveShare(share.memberId(), labels.get(share.memberId()),
-                        GameTime.text(share.endsAt()), share.source(), reason(share.reason()), null));
+                        GameTime.text(share.endsAt()), share.source(), reason(share.reason()), null,
+                        share.penaltyType()));
             }
             return new GameStatus.HunterView(progress(true), participants(labels, false), limits(),
                     lastRun == null ? null : lastRun.targetMemberId(), shares);
@@ -457,7 +461,8 @@ public class GameStatusService {
 
         /**
          * The audiences a participant's upload reaches now, in the engine's order: a break that protects the source
-         * withholds the hunters (as {@link GamePingEngine#decide} does), and a caught source reaches nobody.
+         * withholds the hunters (as {@link GamePingEngine#decide} does), except from a penalty that its type's settings
+         * let through, and a caught source reaches nobody.
          */
         private List<String> reached(GameState.LiveUpload upload) {
             long member = upload.sourceMemberId();
@@ -465,12 +470,13 @@ public class GameStatusService {
                 return List.of();
             }
             GameState.Break pause = breaks.get(member);
-            boolean protectedNow = pause != null && pause.protects(now);
+            boolean protectedNow = pause != null && pause.protects(now) && GameTransportPenalties
+                    .breakProtects(settings.transport(), upload, penalties.get(upload.id()));
             return upload.audiences().stream()
                     .filter(audience -> !protectedNow || !TimetableInstruction.HUNTERS.equals(audience)).toList();
         }
 
-        /** A manual or geofence live upload, never a live speedhunt ping or a relay. */
+        /** A manual or geofence live upload, never a live speedhunt ping, a penalty or a relay. */
         private static boolean ownLive(GameState.LiveUpload upload) {
             return GameState.MANUAL.equals(upload.purpose()) || GameState.GEOFENCE_AUTO.equals(upload.purpose());
         }
@@ -481,9 +487,10 @@ public class GameStatusService {
             for (GameState.LiveUpload upload : uploads) {
                 List<String> audiences = upload.relay() ? List.of() : reached(upload);
                 if (!audiences.isEmpty() && names.containsKey(upload.sourceMemberId())) {
+                    GameTransport.Violation penalty = penalties.get(upload.id());
                     shares.add(new GameStatus.LiveShare(upload.sourceMemberId(), names.get(upload.sourceMemberId()),
                             GameTime.text(upload.deadline()), GameStateRepository.shareSource(upload),
-                            reason(upload.reason()), audiences));
+                            reason(upload.reason()), audiences, penalty == null ? null : penalty.type()));
                 }
             }
             List<GameStatus.MemberMonitoring> monitoring = new ArrayList<>();
@@ -522,15 +529,21 @@ public class GameStatusService {
                     monitoring, episodes, jokers);
         }
 
-        /** The member's own manual and geofence live pings that reach anyone now. */
+        /**
+         * The member's own manual and geofence live pings and penalties that reach anyone now. A live speedhunt ping
+         * is not among them.
+         */
         private List<GameStatus.OwnLive> live(long memberId) {
             List<GameStatus.OwnLive> result = new ArrayList<>();
             for (GameState.LiveUpload upload : uploads) {
-                if (ownLive(upload) && upload.sourceMemberId() == memberId) {
+                GameTransport.Violation penalty = penalties.get(upload.id());
+                if ((ownLive(upload) || penalty != null) && upload.sourceMemberId() == memberId) {
                     List<String> audiences = reached(upload);
                     if (!audiences.isEmpty()) {
                         result.add(new GameStatus.OwnLive(GameStateRepository.shareSource(upload), audiences,
-                                GameTime.text(upload.deadline()), reason(upload.reason())));
+                                GameTime.text(upload.deadline()), reason(upload.reason()),
+                                penalty == null ? null : penalty.type(), penalty == null ? null : penalty.unit(),
+                                penalty == null ? null : penalty.scope()));
                     }
                 }
             }

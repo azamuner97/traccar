@@ -74,6 +74,14 @@ public final class GameTransport {
     public static final String CHANGED = "changed";
     public static final String NO_LIMIT = "noLimit";
     public static final String LIMIT_IN_USE = "limitInUse";
+    public static final String GAME_STOPPED = "gameStopped";
+    public static final String DECIDED = "decided";
+
+    /** The states of a violation. */
+    public static final String WAITING = "waiting";
+    public static final String PENALIZED = "penalized";
+    public static final String IGNORED = "ignored";
+    public static final String WITHDRAWN = "withdrawn";
 
     public static final int MAX_STATIONS = 999;
     /** A time up to this far ahead counts as now; the clocks of phones differ. */
@@ -97,6 +105,18 @@ public final class GameTransport {
     /** "3 stations", "1 ride", "15 minutes". */
     static String amount(String unit, long count) {
         return count + " " + (count == 1 ? unit.substring(0, unit.length() - 1) : unit);
+    }
+
+    /**
+     * "10 of 9 stations", "31 of 30 min", "16 of 15 min per visit": an exceeded amount, given as in a violation.
+     * Minutes are rounded up and always above the allowed ones; the noun follows the allowed number.
+     */
+    static String exceededText(String unit, String scope, long used, long allowed) {
+        boolean minutes = MINUTES.equals(unit);
+        long limit = minutes ? allowed / 60 : allowed;
+        long shown = minutes ? Math.max(Math.ceilDiv(used, 60L), limit + 1) : used;
+        return shown + " of " + (minutes ? limit + " min" : amount(unit, limit))
+                + (VISIT.equals(scope) ? " per visit" : "");
     }
 
     // Settings ----------------------------------------------------------------------------------------------
@@ -219,6 +239,55 @@ public final class GameTransport {
                             String unit, long used, long allowed, String cause, JsonNode changeDetail,
                             String decision, String state, Long liveUploadId, String decidedBy, Instant decidedAt,
                             Instant occurredAt, Instant clearedAt) {
+
+        /** Whether the person is still above the limit, whatever was decided. */
+        public boolean uncleared() {
+            return clearedAt == null;
+        }
+
+        public boolean waiting() {
+            return WAITING.equals(state);
+        }
+
+        public boolean automatic() {
+            return AUTOMATIC.equals(decision);
+        }
+
+        /** The person is within the limit again; nobody has to decide any more. */
+        Violation cleared(Instant at) {
+            return new Violation(id, memberId, memberName, type, entryId, scope, unit, used, allowed, cause,
+                    changeDetail, decision, waiting() ? WITHDRAWN : state, liveUploadId, decidedBy, decidedAt,
+                    occurredAt, at);
+        }
+
+        /** In another state, without a decision of an operator. */
+        Violation as(String newState) {
+            return new Violation(id, memberId, memberName, type, entryId, scope, unit, used, allowed, cause,
+                    changeDetail, decision, newState, liveUploadId, decidedBy, decidedAt, occurredAt, clearedAt);
+        }
+
+        Violation decided(String newState, String by, Instant at) {
+            return new Violation(id, memberId, memberName, type, entryId, scope, unit, used, allowed, cause,
+                    changeDetail, decision, newState, liveUploadId, by, at, occurredAt, clearedAt);
+        }
+
+        Violation linked(long uploadId) {
+            return new Violation(id, memberId, memberName, type, entryId, scope, unit, used, allowed, cause,
+                    changeDetail, decision, state, uploadId, decidedBy, decidedAt, occurredAt, clearedAt);
+        }
+
+        /** With another account of what changed. */
+        Violation detailed(JsonNode detail) {
+            return new Violation(id, memberId, memberName, type, entryId, scope, unit, used, allowed, cause,
+                    detail, decision, state, liveUploadId, decidedBy, decidedAt, occurredAt, clearedAt);
+        }
+
+        /** With the amounts of now. */
+        Violation counted(GameTransportCounter.Level level) {
+            return new Violation(id, memberId, memberName, type, entryId, level.scope(), level.unit(),
+                    level.apiUsed(), level.apiAllowed(), cause, changeDetail, decision, state, liveUploadId,
+                    decidedBy, decidedAt, occurredAt, clearedAt);
+        }
     }
 
     /**
@@ -267,7 +336,8 @@ public final class GameTransport {
      * One committed or previewed change, for {@link GameTransportService#changed} and
      * {@link GameTransportService#asks}.
      *
-     * @param cause one of the {@code CAUSE_…} names; {@link #CAUSE_TIME} never comes from a change
+     * @param cause one of the {@code CAUSE_…} names; {@link #CAUSE_TIME} never comes from a change, but from the
+     * check every second ({@link GameTransportRunner})
      * @param byMember whether the participant made it (otherwise an operator)
      * @param actor who made it, as events and entries name them; null when unknown
      * @param subjects the members and types whose count the change may touch

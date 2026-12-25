@@ -660,7 +660,9 @@ public abstract class GameTransportTest extends GameTestBase {
                 .orElseThrow();
         assertEquals(2, taxi.used());
         assertTrue(taxi.over());
-        assertFalse(preview.asks());
+        assertTrue(preview.asks());
+        assertFalse(transport.preview(game.session(), new GameTransportService.PreviewInput(null, game.ben().id(), TAXI,
+                time(ago(10)), time(ago(5)), null, null), OPERATOR).asks());
         // Correcting the ride to a visit, and deleting it.
         var visit = transport.preview(game.session(), new GameTransportService.PreviewInput(ride, game.anna().id(),
                 BUILDING, time(ago(30)), time(ago(20)), null, false), OPERATOR);
@@ -719,11 +721,14 @@ public abstract class GameTransportTest extends GameTestBase {
         transport.edit(game.session(), ride, edit(3, PT, ago(1), ago(0.5), 3), OPERATOR);
         transport.delete(game.session(), ride, 4L, OPERATOR);
         grant(game, game.anna(), TAXI, 1);
-        assertEquals(6, publisher.invalidations.size());
-        for (GamePublisher.Invalidation invalidation : publisher.invalidations) {
+        assertEquals(6, publisher.topic(GamePublisher.TRANSPORT).size());
+        for (GamePublisher.Invalidation invalidation : publisher.topic(GamePublisher.TRANSPORT)) {
             assertEquals(new GamePublisher.Invalidation(game.session(), GamePublisher.TRANSPORT,
                     Set.of(game.anna().id(), game.spectator().id())), invalidation);
         }
+        // Beside that only the notice of the joker, to its holder.
+        assertEquals(7, publisher.invalidations.size());
+        assertEquals(Set.of(game.anna().id()), publisher.topic(GamePublisher.NOTIFICATIONS).getFirst().members());
         // What concerns everyone goes to every player and supporter.
         publisher.clear();
         settings(game.session(), TRANSPORT.replace("\"player_amount\": 1,", "\"player_amount\": 3,"));
@@ -1060,7 +1065,8 @@ public abstract class GameTransportTest extends GameTestBase {
                 row(game, game.anna(), BUILDING));
         assertStatus(409, () -> grant(game, game.anna(), BUILDING, -16));
         assertEquals(5, grant(game, game.anna(), BUILDING, -15).granted());
-        assertEquals(GameJokerEvents.REVOKED, publisher.events.getLast().data().path("type").asText());
+        assertEquals(GameJokerEvents.REVOKED, publisher.events.stream()
+                .filter(item -> item.category().equals("joker")).toList().getLast().data().path("type").asText());
         leave(game.anna(), visit);
     }
 

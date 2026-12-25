@@ -5412,6 +5412,62 @@ paths:
           $ref: '#/components/responses/TransportRefused'
         '423':
           $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/transport/violations/{violationId}/penalty:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+      - $ref: '#/components/parameters/GameTransportViolationId'
+    post:
+      operationId: startGameTransportPenalty
+      summary: An operator starts the penalty of a waiting violation, a live ping to the hunters (fenced while the game
+        runs, API 22)
+      description: >-
+        The server runs it as a live upload with purpose penalty and tells the member, the hunters and the spectators.
+        Without durationSeconds it runs until the member leaves. An operator stops it earlier with liveUploadEnded.
+        Refusals: decided (the violation does not wait any more), gameStopped, caught (the member is out of the game)
+        and changed (with the current entry) when durationSeconds is null and the entry is finished or was deleted.
+        Every change of a violation or penalty invalidates game-transport for the member, the spectators and the
+        operators; the start and end of a penalty also invalidate game-status for the hunters.
+      tags: [Game Effects]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameTransportPenalty'
+      responses:
+        '200':
+          $ref: '#/components/responses/Transport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
+        '423':
+          $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/transport/violations/{violationId}/ignore:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+      - $ref: '#/components/parameters/GameTransportViolationId'
+    post:
+      operationId: ignoreGameTransportViolation
+      summary: An operator decides that a waiting violation has no consequence (fenced while the game runs, API 22)
+      description: >-
+        Also possible while the game is stopped. Refusal: decided (the violation does not wait any more).
+      tags: [Game Effects]
+      responses:
+        '200':
+          $ref: '#/components/responses/Transport'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/TransportRefused'
+        '423':
+          $ref: '#/components/responses/Locked'
   /game-sessions/{id}/effects:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -7369,7 +7425,7 @@ components:
             {change added or removed, scheduledAt}, {change moved, from, to} and {change cell, scheduledAt, memberId,
             trackerId, displayName, before, after}; the cells of an added or removed row belong to that row.
             live (a participant's live uploads: purposes
-            speedhuntPing, manual, geofenceAuto) and relay (hunter relays): started, sample, waitingForLocation,
+            speedhuntPing, manual, geofenceAuto and, since API 22, penalty) and relay (hunter relays): started, sample, waitingForLocation,
             changed (live only), ended, sent (relay only), groupSent (relay only). sent (since API 19) is a one-off hunter relay
             that reached its recipient; it has memberId (the recipient), trackerId, displayName, hunters (how many were
             relayed), requestId, reservationId, jokerUsed and overAllocated. groupSent (since API 21) is a group hunter
@@ -7387,10 +7443,12 @@ components:
             overAllocated} when a relay used its joker; waitingForLocation (once, when a tick finds no position at
             all) adds detail; changed (a manual upload's liveUploadChanged) adds audiences, deadline (left out: no
             timer), previousDeadline (left out: it had none) and reason (left out: none); ended adds endReason
-            (deadline, caught, retired, runEnded, noJoker, rejected, gameStopped, or the Tool's own), detail,
+            (deadline, caught, retired, runEnded, noJoker, rejected, gameStopped, for penalties left (the person left
+            the ride or building) and deleted (the entry was deleted), or the Tool's own), detail,
             audiences, lastSampleAt, reason, for live speedhunt pings pingDelivered, pingFailed and runCompleted (the
             completed run's ID), and for relays jokerUsed. A member's manual and geofenceAuto uploads whose deadlines
             have passed end together with endReason deadline: one transaction, one endedAt, consecutive ended events.
+            Every event of a penalty has penaltyType (a GameTransportType) and the reason "Penalty: public transport".
             break (break timers the server runs): started (a planned break started), waiting (a planned break
             reached its start but cannot start yet; once per wait and reason), ended (an active break reached its
             deadline),
@@ -7456,18 +7514,29 @@ components:
             push (native pushes; the person is the recipient): failed, uncertain. Both have the person, subject, text
             (at most 200 characters) and reason; uncertain is an attempt that a server restart interrupted.
 
-            transport (rides and building visits, since API 22): entered, left, changed, added, deleted. All have
+            transport (rides and building visits, since API 22): entered, left, changed, added, deleted, exceeded,
+            withinLimit, decided. All have
             the person, memberLabel (the same name), entryType and entry (the whole GameTransportEntry after the
             change; a deleted one as it was; its times can be null). entered (a participant entered) has late (the tap
             arrived more than 60 s after its time) and changedLine (it ended their open entry of the same type at the
             same moment); left (the participant's entry ended) has late; changed (the participant or an operator
             corrected it) has before (the entry before it), by and lowered (it has fewer stations now, or none any
             more); added and deleted (by an operator) have by. A finished saved tap writes entered and left. When
-            leaving corrects the number of stations, changed comes before left.
+            leaving corrects the number of stations, changed comes before left. exceeded, withinLimit and decided
+            have violation (the GameTransportViolation as it is after the event); their entry is the one the violation
+            belongs to with its current overFrom, which can be another entry than the changed one, and is missing once
+            it was deleted. exceeded: a limit was exceeded, after the event of the change that did it, or alone when
+            the time of an open entry was up (cause time); a second one with the same violation ID says that the
+            waiting violation is now about another entry; an increase of the same entry has none. withinLimit: the
+            person is within the limit again, with cause (joker, correction, stations, leave, operator or settings);
+            a violation withdrawn before has none. decided: an operator (by) started the penalty or ignored the
+            violation, as violation.state says. violation.changeDetail is left out when the event would exceed the
+            4 KB. A penalty that starts or ends has its live events beside these.
     GameLiveUpload:
       type: object
       description: >-
-        A live upload the server runs (live speedhunt ping, manual or geofence live tracking, live hunter relay).
+        A live upload the server runs (live speedhunt ping, manual or geofence live tracking, live hunter relay, or
+        since API 22 the penalty for an exceeded limit of transport and buildings, which only the server starts).
         lastSampleAt is the last tick that sent positions; lastStatus, lastReason and lastDelivered the latest
         tick's outcome (sent, skipped, failed, the ping engine's reason and the audiences that received it). The
         last relay delivery of a recipient is the newest of its hunter relays' lastSampleAt and its one-off relays
@@ -7477,7 +7546,7 @@ components:
           $ref: '#/components/schemas/Id'
         purpose:
           type: string
-          enum: [speedhuntPing, manual, geofenceAuto, hunterRelay]
+          enum: [speedhuntPing, manual, geofenceAuto, hunterRelay, penalty]
         sourceMemberId:
           $ref: '#/components/schemas/NullableId'
         recipientMemberId:
@@ -8722,7 +8791,8 @@ components:
         toSupporters (400 "Live tracking names exactly one audience"), and a member has at most one active manual or
         geofenceAuto upload per audience, whatever its purpose (409 "... already has live tracking to ..."); a
         speedhuntPing or hunterRelay is refused (409) while the member has an active upload of the same purpose.
-        Several targets start with one liveUploadStarted each in one delivery: all start or none does.
+        Several targets start with one liveUploadStarted each in one delivery: all start or none does. A penalty
+        (API 22) cannot be started or changed with an operation (400); it runs beside every other live upload.
         liveUploadChanged (liveUploadId, deadline, reason) replaces the deadline (null: no timer) and the reason
         (null or blank: none) of an active manual upload in place and writes a live changed event; 409 while the
         game is stopped or when the upload has ended ("Live upload ... has ended"), 400 for an unknown upload or
@@ -8734,7 +8804,7 @@ components:
         joker must be held for the target by a hunter's request, available, or allowed by overAllocate (409
         otherwise). Its run completes when the upload ends after delivering the speedhunt's last ping
         (pings_per_speedhunt); one that ends without reaching anyone returns the pool joker armed for it.
-        liveUploadEnded (liveUploadId, endReason) is the Tool's stop; endReason replaced (restarting with other
+        liveUploadEnded (liveUploadId, endReason) is the Tool's stop, also of a penalty; endReason replaced (restarting with other
         audiences) neither fails the live ping nor completes its run. A catch ends the member's uploads and the
         relays to them, runEnded ends the target's live ping (runEnded). breakStarted (requestId; it carries no
         deadline: the break lasts the duration of the request's break joker from now, and a deadline property
@@ -9286,6 +9356,7 @@ components:
           minimum: 1
           maximum: 3600
           default: 10
+          description: Used when an automatic penalty starts; a running one keeps its interval
         penalty_duration_minutes:
           type: number
           exclusiveMinimum: 0
@@ -9295,7 +9366,7 @@ components:
         break_protects:
           type: boolean
           default: false
-          description: Whether a break withholds the penalty's live ping
+          description: Whether a break withholds the penalty's live ping; a change applies to running penalties at once
     GameTransportBuildingSettings:
       type: object
       description: >-
@@ -9330,6 +9401,7 @@ components:
           minimum: 1
           maximum: 3600
           default: 10
+          description: Used when an automatic penalty starts; a running one keeps its interval
         penalty_duration_minutes:
           type: number
           exclusiveMinimum: 0
@@ -9339,7 +9411,7 @@ components:
         break_protects:
           type: boolean
           default: false
-          description: Whether a break withholds the penalty's live ping
+          description: Whether a break withholds the penalty's live ping; a change applies to running penalties at once
     GameTransportSettings:
       type: object
       description: >-
@@ -9472,7 +9544,10 @@ components:
           format: int64
     GameTransportViolation:
       type: object
-      description: An exceeded limit and what was decided about it. used and allowed are as in GameTransportTotal.
+      description: >-
+        An exceeded limit and what was decided about it. used and allowed are as in GameTransportTotal; at the end of
+        the allowed minutes the time is up, so used can equal allowed. A person has at most one waiting violation per
+        type: a further change updates its used, allowed and changeDetail, or makes it about another entry.
       properties:
         id:
           $ref: '#/components/schemas/Id'
@@ -9484,7 +9559,9 @@ components:
           $ref: '#/components/schemas/GameTransportType'
         entryId:
           $ref: '#/components/schemas/NullableId'
-          description: Null once the entry was deleted
+          description: >-
+            The entry it belongs to: for scope visit that visit, otherwise the open entry of the type, or without one
+            the changed entry. Null once the entry was deleted
         scope:
           type: string
           enum: [game, visit]
@@ -9500,16 +9577,53 @@ components:
         cause:
           type: string
           enum: [enter, stations, time, leave, correction, late, operator, settings]
+          description: >-
+            enter: the member entered. stations: they changed the stations of the open ride. time: the time was up.
+            leave: the stations given when they left. correction: they changed the stations of a finished ride. late:
+            a saved tap of a finished entry arrived. operator: an operator added, changed or deleted an entry.
+            settings: the settings changed. on_exceeded of the type applies to the first three while the entry is open;
+            an operator decides on all others
         changeDetail:
           type: [object, 'null']
+          description: >-
+            What changed; null for the cause time. For a changed entry before and after are the entry before and after
+            the change (GameTransportEntry; null when it did not exist, or was deleted). For the cause settings
+            allowedBefore and allowedAfter instead, the allowed amount as in allowed (null: no limit). by is who
+            changed it, null when unknown (always for settings). When a waiting violation is updated, before stays that
+            of the first change, and after and by are those of the newest change of its entry.
+          properties:
+            before:
+              oneOf:
+                - $ref: '#/components/schemas/GameTransportEntry'
+                - type: 'null'
+            after:
+              oneOf:
+                - $ref: '#/components/schemas/GameTransportEntry'
+                - type: 'null'
+            allowedBefore:
+              type: [integer, 'null']
+              format: int64
+            allowedAfter:
+              type: [integer, 'null']
+              format: int64
+            by:
+              type: [string, 'null']
         decision:
           type: string
           enum: [automatic, operator]
+          description: Whether the settings started the penalty by themselves or an operator decides
         state:
           type: string
           enum: [waiting, penalized, ignored, withdrawn]
+          description: >-
+            waiting: an operator has to decide. withdrawn: nobody has to decide any more, because the member came within
+            the limit again (then with clearedAt) or is out of the game
         liveUploadId:
           $ref: '#/components/schemas/NullableId'
+          description: >-
+            The live upload of the penalty while penalized, also after it ended. Several violations can have the same
+            one: a running penalty serves the next violation too. Null for an automatic penalty that waits for the game
+            to run
         decidedBy:
           type: [string, 'null']
         decidedAt:
@@ -9520,9 +9634,12 @@ components:
             - type: 'null'
         occurredAt:
           $ref: '#/components/schemas/Time'
+          description: >-
+            When the limit was exceeded: the time of the change, or for the cause time the moment the time was up,
+            which can be before the live ping started (the server was down or the tap arrived late)
         clearedAt:
           description: >-
-            When the member was within the limit again
+            When the member was within the limit again; a penalty that runs goes on until the member leaves
           oneOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
@@ -9787,7 +9904,23 @@ components:
             $ref: '#/components/schemas/GameTransportTotal'
         asks:
           type: boolean
-          description: Whether an operator would have to decide about a penalty
+          description: >-
+            Whether an operator would have to decide about a penalty after this change: it exceeds a limit, or exceeds
+            it further, and no running penalty of the member covers it
+    GameTransportPenalty:
+      type: object
+      required: [intervalSeconds]
+      description: How an operator starts a penalty; the settings of the type suggest both values
+      properties:
+        intervalSeconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+        durationSeconds:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 86400
+          description: Null for a penalty that runs until the member leaves; possible while the entry is open
     GameTransportRefusal:
       type: object
       required: [message, errors]
@@ -9803,13 +9936,15 @@ components:
             properties:
               code:
                 type: string
-                enum: [notRunning, future, order, overlap, openEntry, inactive, caught, changed, noLimit, limitInUse]
+                enum: [notRunning, future, order, overlap, openEntry, inactive, caught, changed, noLimit, limitInUse,
+                  gameStopped, decided]
                 description: >-
                   notRunning: the game did not run at the time of entering. future: a time lies more than 60 s ahead.
                   order: the end is not after the start. overlap and openEntry: another entry (entry) lies in this
                   time, or is still open. inactive: the type is off. caught: the member is out of the game. changed:
                   the entry has a newer revision (entry). noLimit: a joker of a type without a limit for the member.
-                  limitInUse: the limit of a type with entries or jokers cannot change.
+                  limitInUse: the limit of a type with entries or jokers cannot change. gameStopped: a penalty can
+                  start only while the game runs. decided: nobody has to decide about the violation any more.
               message:
                 type: string
               entry:
@@ -10102,12 +10237,14 @@ components:
       type: object
       description: >-
         An own live ping: the audiences it reaches now (without hunters while a break protects the caller), its
-        deadline (left out when it has none) and the operator's reason
+        deadline (left out when it has none) and the operator's reason. Since API 22 also a penalty for an exceeded
+        limit of transport and buildings, with the type, unit and scope of the limit; without a deadline it runs until
+        the caller leaves. It is listed during a break too, except while break_protects of the type is on.
       required: [source, audiences]
       properties:
         source:
           type: string
-          enum: [manual, geofence]
+          enum: [manual, geofence, penalty]
         audiences:
           type: array
           minItems: 1
@@ -10118,6 +10255,17 @@ components:
         reason:
           type: string
           maxLength: 500
+        penaltyType:
+          $ref: '#/components/schemas/GameTransportType'
+          description: Penalties only
+        penaltyUnit:
+          type: string
+          enum: [rides, stations, minutes]
+          description: Penalties only
+        penaltyScope:
+          type: string
+          enum: [game, visit]
+          description: Penalties only
     GameHunterPositions:
       type: object
       description: >-
@@ -10228,7 +10376,9 @@ components:
       type: object
       description: >-
         For hunters, a participant whose positions reach them live (roster label as name). For spectators, a
-        participant's live upload to any audience (display name), with the audiences it reaches now.
+        participant's live upload to any audience (display name), with the audiences it reaches now. A penalty
+        (API 22) is a share of its own beside the others and has penaltyType; hunters learn neither amounts nor which
+        limit it was.
       required: [memberId, name, source]
       properties:
         memberId:
@@ -10239,7 +10389,7 @@ components:
           $ref: '#/components/schemas/Time'
         source:
           type: string
-          enum: [manual, geofence, speedhunt]
+          enum: [manual, geofence, speedhunt, penalty]
         reason:
           type: string
         audiences:
@@ -10247,6 +10397,9 @@ components:
           description: Spectators only
           items:
             $ref: '#/components/schemas/GamePingAudience'
+        penaltyType:
+          $ref: '#/components/schemas/GameTransportType'
+          description: Penalties only
     GameParticipant:
       type: object
       properties:
@@ -10425,8 +10578,9 @@ components:
         (speedhunt; participantProximityConsequence to hunters only), user (geofenceExit, liveTrackingStarted,
         liveTrackingStopped, liveTrackingTargetsChanged, participantProximityEnter, participantProximityExit,
         participantProximityConsequence, hunterProximityEnter, hunterProximityClear, gpsSilent,
-        playingFieldChanged, hunterPositionsReceived; recipientMemberId equals sourceMemberId and is a player,
-        supporter or hunter, for hunterPositionsReceived a player or supporter, for hunterProximityEnter and
+        playingFieldChanged, hunterPositionsReceived, transportPenaltyStarted, transportPenaltyEnded,
+        transportJokerGranted; recipientMemberId equals sourceMemberId and is a player,
+        supporter or hunter, for hunterPositionsReceived and the transport types a player or supporter, for hunterProximityEnter and
         hunterProximityClear a player or supporter: the hunter proximity joker's holder) and liveHunter,
         livePlayer, liveSupporter or
         liveSpectator (livePingReceived, livePingEnded, livePingTargetsChanged; the recipient's role audience). Other
@@ -10438,7 +10592,12 @@ components:
         tracker is new, has another boundary or was removed while the game runs; the Tool pushes it (subject
         "Playing field"). hunterPositionsReceived tells each player or supporter a group hunter ping reached, except
         the holder of its joker, that they received the hunters' positions and who used the joker; the Tool pushes it
-        (subject "Hunter positions").
+        (subject "Hunter positions"). The server writes and pushes some alerts itself, without a delivery (API 22):
+        transportPenaltyStarted and transportPenaltyEnded tell a player or supporter that a penalty for an exceeded
+        limit started, and that the last one ended (subject "Live tracking"); transportJokerGranted that they got limit
+        jokers (subject "Transport and buildings"); and livePingReceived and livePingEnded tell hunters and spectators
+        of a penalty, when its first position reached the hunters and when no penalty of the person reaches them any
+        more. The Tool sends none of these for a live upload with purpose penalty.
       properties:
         id:
           type: string
@@ -10774,6 +10933,13 @@ components:
         format: int64
     GameTransportEntryId:
       name: entryId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    GameTransportViolationId:
+      name: violationId
       in: path
       required: true
       schema:

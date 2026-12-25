@@ -38,6 +38,9 @@ public final class GameState {
     public static final String MANUAL = "manual";
     public static final String GEOFENCE_AUTO = "geofenceAuto";
     public static final String HUNTER_RELAY = "hunterRelay";
+    /** For an exceeded limit of transport and buildings; only the server starts one: {@link GameTransportPenalties}. */
+    public static final String PENALTY = "penalty";
+    /** What a Tool can start. */
     public static final Set<String> PURPOSES = Set.of(SPEEDHUNT_PING, MANUAL, GEOFENCE_AUTO, HUNTER_RELAY);
 
     private GameState() {
@@ -116,9 +119,9 @@ public final class GameState {
 
     /**
      * Repeated uploads, run by the server (plan phase 2): a live speedhunt ping, manual or geofence live tracking,
-     * or a live hunter relay. {@code useJoker} and {@code overAllocate}, {@code pingNumber} and {@code startedBy}
-     * are what later ticks need; {@code lastStatus}, {@code lastReason} and {@code lastDelivered} are the latest
-     * tick's outcome.
+     * a live hunter relay, or a penalty for an exceeded limit of transport and buildings. {@code useJoker} and
+     * {@code overAllocate}, {@code pingNumber} and {@code startedBy} are what later ticks need; {@code lastStatus},
+     * {@code lastReason} and {@code lastDelivered} are the latest tick's outcome.
      */
     public record LiveUpload(long id, String purpose, Long sourceMemberId, Long recipientMemberId, Long pingId,
                              boolean toHunters, boolean toPlayers, boolean toSupporters, int intervalSeconds,
@@ -141,7 +144,7 @@ public final class GameState {
 
         /**
          * Whether hunters can observe it: a speedhunt ping always (it is speedhunt state), manual and geofence
-         * tracking when they reach hunters. A hunter relay never reaches hunters.
+         * tracking when they reach hunters, a penalty. A hunter relay never reaches hunters.
          */
         public boolean visibleToHunters() {
             return SPEEDHUNT_PING.equals(purpose) || toHunters && !HUNTER_RELAY.equals(purpose);

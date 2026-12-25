@@ -17,6 +17,7 @@ import org.traccar.game.GameLiveUploadRunner;
 import org.traccar.game.GameScheduler;
 import org.traccar.game.GameTimetableRunner;
 import org.traccar.game.GameTransactions;
+import org.traccar.game.GameTransportRunner;
 
 import java.time.Instant;
 import java.util.List;
@@ -26,9 +27,10 @@ import java.util.concurrent.ScheduledExecutorService;
  * The server's game execution (plan B2): every second, on the execution thread of {@link GameScheduler} rather
  * than the shared schedule pool, it asks each runner what is due for the running session and runs it. Only the
  * running session executes, whatever the controller lease does; a stopped game executes nothing. Waits are
- * scheduled continuations on the same thread, never sleeps. The runners: the timetable, then live uploads and
- * relays, then break timers, then the deadlines of hunter proximity jokers. Only one server instance uses the
- * database, so this in-process scheduler plus the session lock is enough; a secondary instance does not run it.
+ * scheduled continuations on the same thread, never sleeps. The runners: the timetable, then rides and building
+ * visits (so a penalty sends its first position in the same second), then live uploads and relays, then break timers,
+ * then the deadlines of hunter proximity jokers. Only one server instance uses the database, so this in-process
+ * scheduler plus the session lock is enough; a secondary instance does not run it.
  */
 public class TaskGameExecution implements ScheduleTask {
 
@@ -41,9 +43,9 @@ public class TaskGameExecution implements ScheduleTask {
 
     @Inject
     public TaskGameExecution(GameTransactions transactions, GameScheduler scheduler, GameTimetableRunner timetable,
-                             GameLiveUploadRunner liveUploads, GameBreakRunner breaks,
+                             GameTransportRunner transport, GameLiveUploadRunner liveUploads, GameBreakRunner breaks,
                              GameHunterProximityRunner hunterProximity) {
-        this(transactions, scheduler, List.of(timetable, liveUploads, breaks, hunterProximity));
+        this(transactions, scheduler, List.of(timetable, transport, liveUploads, breaks, hunterProximity));
     }
 
     public TaskGameExecution(GameTransactions transactions, GameScheduler scheduler,

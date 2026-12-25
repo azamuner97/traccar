@@ -90,6 +90,7 @@ public final class GameOperations {
     private final Set<Long> startedHunterProximity = new LinkedHashSet<>();
     private final Set<Long> statusMembers = new TreeSet<>();
     private final List<GameJokerRepository.Reservation> positionJokers = new ArrayList<>();
+    private final Set<Long> penalties = new LinkedHashSet<>();
     private boolean statusChanged;
     private boolean historyChanged;
     private boolean requestsChanged;
@@ -388,7 +389,9 @@ public final class GameOperations {
     /**
      * Marks the members whose status shows a live upload that started, changed or ended: a manual or geofence upload's
      * source, the players or supporters it reaches and the spectators; a live relay's recipient. A live speedhunt
-     * ping is speedhunt state, which every member's status shows ({@link #visible}).
+     * ping is speedhunt state, which every member's status shows ({@link #visible}). A penalty also marks the
+     * hunters, unless a break withholds it from them: it does not advance the member's state revision, which hunters'
+     * requests are based on.
      */
     private void uploadChanged(GameState.LiveUpload upload) throws SQLException {
         if (upload.relay()) {
@@ -402,6 +405,10 @@ public final class GameOperations {
                 statusMembers.addAll(GameMemberRepository.withRole(transaction, session, GameMember.SUPPORTER));
             }
             statusMembers.addAll(GameMemberRepository.withRole(transaction, session, GameMember.SPECTATOR));
+            if (GameState.PENALTY.equals(upload.purpose())
+                    && !GameTransportPenalties.withheld(transaction, session, upload)) {
+                statusMembers.addAll(GameMemberRepository.withRole(transaction, session, GameMember.HUNTER));
+            }
         }
     }
 
@@ -474,7 +481,8 @@ public final class GameOperations {
 
     /**
      * A caught member's open requests end and return their jokers, their armed plans (fakes not bound yet,
-     * planned breaks) are released, and an active break and hunter proximity joker end; their jokers stay used.
+     * planned breaks) are released, and an active break and hunter proximity joker end; their jokers stay used. Their
+     * open ride or building visit ends, and no operator has to decide about a penalty any more.
      */
     private void memberOut(long memberId) throws Exception {
         var settled = GameRequestRepository.cancelOpen(transaction, publisher, session, memberId,
@@ -492,6 +500,7 @@ public final class GameOperations {
             GameStateRepository.finishBreak(transaction, session, active.get().id(), GameState.ENDED);
         }
         memberLeft(memberId, GameHunterProximityRepository.CAUGHT);
+        GameTransportPenalties.memberOut(transaction, publisher, session, participant(memberId), actor);
         // Their live uploads end, and so do the live relays to them.
         for (GameState.LiveUpload upload : GameStateRepository.activeUploads(transaction, session)) {
             if (upload.memberId() == memberId) {
@@ -892,6 +901,30 @@ public final class GameOperations {
         result(index, item, upload.id(), null, null, null, GameState.ACTIVE);
     }
 
+    /**
+     * Stores the live upload of a penalty ({@link GameTransportPenalties}); {@link #penaltyStarted} reports it once its
+     * violation names it. A penalty is never one of the member's ordinary live uploads: several can run at once and
+     * beside them.
+     */
+    GameState.LiveUpload insertPenalty(long memberId, String reason, int intervalSeconds, Instant deadline)
+            throws SQLException {
+        long id = GameStateRepository.insertUpload(transaction, session, GameState.PENALTY, memberId, null, true,
+                false, false, new GameStateRepository.UploadOptions(intervalSeconds, deadline, reason, null, false,
+                        false, null, null));
+        penalties.add(id);
+        return GameStateRepository.upload(transaction, session, id).orElseThrow();
+    }
+
+    void penaltyStarted(GameState.LiveUpload upload) throws SQLException {
+        uploadChanged(upload);
+        GameLiveEvents.started(transaction, publisher, session, upload);
+    }
+
+    /** The penalties these operations started. */
+    Set<Long> penalties() {
+        return penalties;
+    }
+
     private void liveUploadEnded(int index, GameOperation.LiveUploadEnded item) throws Exception {
         GameState.LiveUpload upload = upload(item.liveUploadId());
         String reason = item.endReason() == null || item.endReason().isBlank() ? "stopped" : item.endReason().strip();
@@ -913,7 +946,8 @@ public final class GameOperations {
     /** Ends an active live upload; {@code detail} explains a refusal that ended it. */
     void endUpload(GameState.LiveUpload upload, String reason, String detail) throws Exception {
         GameStateRepository.endUpload(transaction, session, upload.id(), reason);
-        if (upload.visibleToHunters()) {
+        boolean penalty = GameState.PENALTY.equals(upload.purpose());
+        if (upload.visibleToHunters() && !penalty) {
             visible(upload.memberId());
         }
         uploadChanged(upload);
@@ -926,6 +960,9 @@ public final class GameOperations {
         }
         GameState.LiveUpload ended = GameStateRepository.upload(transaction, session, upload.id()).orElseThrow();
         GameLiveEvents.ended(transaction, publisher, session, ended, reason, detail, effects);
+        if (penalty) {
+            GameTransportPenalties.ended(transaction, publisher, session, ended, reason);
+        }
     }
 
     private GameLiveEvents.Ended finishLivePing(GameState.LiveUpload upload) throws Exception {

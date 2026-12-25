@@ -36,7 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>Rules, in order ({@link #decide}): past {@code notAfter} nothing is written ({@code skipped}/{@code missed});
  * a retired source or one without a tracker is {@code skipped}/{@code inactive}; a caught source (relay: a caught
  * recipient; group relay: a caught holder) is {@code skipped}/{@code caught}; a source on an active break has the
- * hunters withheld on participant paths ({@code skipped}/{@code break} when nothing is left); players and
+ * hunters withheld on participant paths ({@code skipped}/{@code break} when nothing is left), except from a penalty
+ * whose type's settings say that a break does not protect; players and
  * supporters need another active member in that role, otherwise that audience is dropped ({@code failed}/{@code
  * noRecipient} when nothing is left); every remaining audience needs its mirror ({@code failed}/{@code noMirror});
  * the real audiences need a position ({@code failed}/{@code noPosition}); a fix older than {@code minimumFixTime} is
@@ -63,6 +64,12 @@ public class GamePingEngine {
     public static final String SPEEDHUNT = "speedhunt";
     public static final String RELAY = "relay";
     public static final String GROUP_RELAY = "groupRelay";
+    /**
+     * A penalty for an exceeded limit of transport and buildings, only for the server's own ticks. A break withholds
+     * it only if the settings of its type say so ({@link Context#penaltyType}).
+     */
+    public static final String PENALTY = "penalty";
+    /** The paths a Tool can send on. */
     public static final Set<String> PATHS = Set.of(TIMETABLE, MANUAL, LIVE, GEOFENCE_LIVE, SPEEDHUNT, RELAY,
             GROUP_RELAY);
 
@@ -126,7 +133,8 @@ public class GamePingEngine {
 
     /**
      * A ping intent: whose position goes to whom. {@code path} is {@code timetable}, {@code manual}, {@code live},
-     * {@code geofenceLive}, {@code speedhunt}, {@code relay} or {@code groupRelay}. Participant paths name
+     * {@code geofenceLive}, {@code speedhunt}, {@code relay}, {@code groupRelay} or the server's own {@code penalty}.
+     * Participant paths name
      * {@code sourceMemberId}; a relay names {@code recipientMemberId}, who receives every active hunter's position on
      * their per-hunter mirrors. A group relay names the holder of the group hunter ping joker there; the members of
      * the holder's group, or of both groups ({@link GameSettings#groupHunterPingRoles}), who are not caught receive
@@ -146,9 +154,20 @@ public class GamePingEngine {
     public record JokerFake(long reservationId, double latitude, double longitude) {
     }
 
-    /** What the server adds to an intent it runs itself (the timetable runner). */
-    public record Context(Instant scheduledAt, JokerFake jokerFake) {
+    /**
+     * What the server adds to an intent it runs itself: the timetable runner its entry's time and fake, the live
+     * upload runner the type of a penalty.
+     */
+    public record Context(Instant scheduledAt, JokerFake jokerFake, String penaltyType) {
         static final Context NONE = new Context(null, null);
+
+        public Context(Instant scheduledAt, JokerFake jokerFake) {
+            this(scheduledAt, jokerFake, null);
+        }
+
+        static Context penalty(String type) {
+            return new Context(null, null, type);
+        }
     }
 
     /** The intent's transaction calls these: to stop before anything is written, and to record the outcome. */
@@ -344,9 +363,13 @@ public class GamePingEngine {
         return value;
     }
 
-    /** Checks the shape of an intent before any transaction; {@code waits} allows a freshness wait. */
-    static void validate(Intent intent, boolean waits) {
-        if (intent == null || intent.path() == null || !PATHS.contains(intent.path())) {
+    /**
+     * Checks the shape of an intent before any transaction; the server's {@code own} intents may wait for a fresh fix
+     * and be a penalty's tick.
+     */
+    static void validate(Intent intent, boolean own) {
+        if (intent == null || intent.path() == null
+                || !PATHS.contains(intent.path()) && !(own && PENALTY.equals(intent.path()))) {
             throw GameErrors.invalid("Invalid ping path");
         }
         boolean relay = relay(intent.path());
@@ -378,7 +401,7 @@ public class GamePingEngine {
             throw GameErrors.invalid("A ping names its audiences");
         }
         if (intent.freshness() != null) {
-            if (!waits) {
+            if (!own) {
                 throw GameErrors.invalid("Only the server's timetable waits for a fresh fix");
             }
             GameTime.parse(intent.freshness().minimumFixTime(), "minimum fix time");
@@ -472,14 +495,23 @@ public class GamePingEngine {
                 : participant(transaction, sessionId, intent, context, supplied, applied, collector);
     }
 
+    /** Whether the source's break withholds the hunters from an intent on this path now. */
+    private static boolean onBreak(GameTransaction transaction, long sessionId, GameMember source, String path,
+                                   String penaltyType) throws SQLException {
+        return GameStateRepository.activeBreak(transaction, sessionId, source.id())
+                .map(item -> item.protects(transaction.now())).orElse(false)
+                && (!PENALTY.equals(path) || penaltyType == null || GameSettings.read(transaction, sessionId)
+                        .transport().rules(penaltyType).breakProtects());
+    }
+
     /** Reads the state of a participant intent and decides it; {@code fix} is the position to use, if any. */
     private static Decision decide(GameTransaction transaction, long sessionId, GameMember source, Intent intent,
-                                   GamePositions.Fix fix, boolean jokerFake) throws SQLException {
+                                   String penaltyType, GamePositions.Fix fix, boolean jokerFake)
+            throws SQLException {
         Instant now = transaction.now();
         Instant notAfter = GameTime.parseOptional(intent.notAfter(), "notAfter");
         boolean caught = GameStateRepository.activeCatch(transaction, sessionId, source.id()).isPresent();
-        boolean onBreak = GameStateRepository.activeBreak(transaction, sessionId, source.id())
-                .map(item -> item.protects(now)).orElse(false);
+        boolean onBreak = onBreak(transaction, sessionId, source, intent.path(), penaltyType);
         Set<String> mirrors = new LinkedHashSet<>();
         for (String audience : TimetableInstruction.AUDIENCES) {
             if (mirrorDevice(transaction, sessionId, source.id(), role(audience), null) != null) {
@@ -521,7 +553,8 @@ public class GamePingEngine {
                 joker = null;
             }
         }
-        Decision decision = decide(transaction, sessionId, source, intent, fix, joker != null);
+        Decision decision = decide(transaction, sessionId, source, intent, context.penaltyType(), fix,
+                joker != null);
 
         List<String> delivered = decision.delivered();
         Applied results = effects(transaction, sessionId, applied,
@@ -784,7 +817,7 @@ public class GamePingEngine {
             // Wait only when a fresh fix would be sent: an intent that the rules settle without the real position
             // (caught, a break that leaves only the hunters, nobody to receive it, a coordinate for every
             // audience) is decided at once.
-            Decision decision = decide(transaction, sessionId, source, intent,
+            Decision decision = decide(transaction, sessionId, source, intent, null,
                     new GamePositions.Fix(source.trackerId(), 0, 0, minimum), false);
             return decision.real().isEmpty() ? null : source.trackerId();
         });

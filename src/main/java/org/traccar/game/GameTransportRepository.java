@@ -191,6 +191,10 @@ public final class GameTransportRepository {
         }
     }
 
+    private static String text(JsonNode value) {
+        return value == null || value.isNull() ? null : value.toString();
+    }
+
     private static GameTransport.Violation violation(ResultSet rows) throws SQLException {
         return new GameTransport.Violation(rows.getLong("id"), rows.getLong("memberid"),
                 rows.getString("displayname"), rows.getString("type"), GameTransaction.longOrNull(rows, "entryid"),
@@ -213,6 +217,49 @@ public final class GameTransportRepository {
                                                              long entryId) throws SQLException {
         return transaction.list(VIOLATIONS + " WHERE v.gamesessionid = ? AND v.entryid = ? ORDER BY v.id",
                 GameTransportRepository::violation, sessionId, entryId);
+    }
+
+    public static Optional<GameTransport.Violation> violation(GameTransaction transaction, long sessionId, long id)
+            throws SQLException {
+        return transaction.first(VIOLATIONS + " WHERE v.gamesessionid = ? AND v.id = ?",
+                GameTransportRepository::violation, sessionId, id);
+    }
+
+    /**
+     * The violation a penalty's live upload belongs to: the newest that names it. A penalty that continues for
+     * another violation moves to it; the older one keeps the ID of the live upload it started.
+     */
+    public static Optional<GameTransport.Violation> violationOf(GameTransaction transaction, long sessionId,
+                                                                long uploadId) throws SQLException {
+        return transaction.first(VIOLATIONS + " WHERE v.gamesessionid = ? AND v.liveuploadid = ?"
+                + " ORDER BY v.id DESC", GameTransportRepository::violation, sessionId, uploadId);
+    }
+
+    /** Stores a new violation and returns it with its ID; its {@code id} and {@code memberName} are ignored. */
+    static GameTransport.Violation insert(GameTransaction transaction, long sessionId,
+                                          GameTransport.Violation violation) throws SQLException {
+        long id = transaction.insert("INSERT INTO tc_game_transport_violations (gamesessionid, memberid, type,"
+                + " entryid, scope, unit, used, allowed, cause, changedetail, decision, state, liveuploadid,"
+                + " decidedby, decidedat, occurredat, clearedat)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sessionId, violation.memberId(),
+                violation.type(), violation.entryId(), violation.scope(), violation.unit(), violation.used(),
+                violation.allowed(), violation.cause(), text(violation.changeDetail()), violation.decision(),
+                violation.state(), violation.liveUploadId(), violation.decidedBy(), violation.decidedAt(),
+                violation.occurredAt(), violation.clearedAt());
+        return violation(transaction, sessionId, id).orElseThrow();
+    }
+
+    /** Stores everything of a violation that can change: all but its member and type. */
+    static GameTransport.Violation update(GameTransaction transaction, long sessionId,
+                                          GameTransport.Violation violation) throws SQLException {
+        transaction.update("UPDATE tc_game_transport_violations SET entryid = ?, scope = ?, unit = ?, used = ?,"
+                + " allowed = ?, cause = ?, changedetail = ?, decision = ?, state = ?, liveuploadid = ?,"
+                + " decidedby = ?, decidedat = ?, occurredat = ?, clearedat = ? WHERE gamesessionid = ? AND id = ?",
+                violation.entryId(), violation.scope(), violation.unit(), violation.used(), violation.allowed(),
+                violation.cause(), text(violation.changeDetail()), violation.decision(), violation.state(),
+                violation.liveUploadId(), violation.decidedBy(), violation.decidedAt(), violation.occurredAt(),
+                violation.clearedAt(), sessionId, violation.id());
+        return violation;
     }
 
 }

@@ -101,12 +101,15 @@ public final class GameStatus {
     }
 
     /**
-     * An own manual or geofence live ping ({@code source} {@code manual} or {@code geofence}) while the game runs:
-     * the audiences it reaches now (without {@code hunters} while a break protects the member), its deadline (null
-     * when it has none) and the operator's reason.
+     * An own manual or geofence live ping or a penalty ({@code source} {@code manual}, {@code geofence} or
+     * {@code penalty}) while the game runs: the audiences it reaches now (without {@code hunters} while a break
+     * protects the member), its deadline (null when it has none) and the operator's reason. A penalty names the type,
+     * unit and scope ({@code game} or {@code visit}) of the limit that was exceeded, without numbers; the others do not
+     * have these fields.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record OwnLive(String source, List<String> audiences, String endsAt, String reason) {
+    public record OwnLive(String source, List<String> audiences, String endsAt, String reason, String penaltyType,
+                          String penaltyUnit, String penaltyScope) {
     }
 
     /**
@@ -196,12 +199,13 @@ public final class GameStatus {
     }
 
     /**
-     * A participant whose positions reach the hunters live; {@code source}: manual, geofence or speedhunt. For
-     * spectators, a participant's live upload to any audience, with the {@code audiences} it reaches now.
+     * A participant whose positions reach the hunters live; {@code source}: manual, geofence, speedhunt or penalty,
+     * which names its {@code penaltyType} and is a share of its own beside the others. For spectators, a
+     * participant's live upload to any audience, with the {@code audiences} it reaches now.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record LiveShare(long memberId, String name, String endsAt, String source, String reason,
-                            List<String> audiences) {
+                            List<String> audiences, String penaltyType) {
     }
 
     public record HunterView(SpeedhuntProgress speedhunt, List<Participant> participants, Limits limits,

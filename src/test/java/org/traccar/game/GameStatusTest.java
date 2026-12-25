@@ -418,8 +418,9 @@ public abstract class GameStatusTest extends GameTestBase {
         assertEquals(new GameStatus.Limits(3, 2.0, false, "warn", new GameStatus.RequestApprovals(true, false)),
                 hunter.limits());
         assertEquals(List.of(new GameStatus.LiveShare(game.ben().id(), "Player 2", liveUntil.toString(),
-                "speedhunt", null, null), new GameStatus.LiveShare(game.dora().id(), "Supporter 2",
-                T0.plus(Duration.ofMinutes(30)).toString(), "manual", "Left the zone", null)), hunter.liveShares());
+                "speedhunt", null, null, null), new GameStatus.LiveShare(game.dora().id(), "Supporter 2",
+                T0.plus(Duration.ofMinutes(30)).toString(), "manual", "Left the zone", null, null)),
+                hunter.liveShares());
         // The current speedhunt is the latest one while it runs.
         assertEquals(new GameStatus.SpeedhuntProgress(true, 1, 3, List.of(new GameStatus.PingTime(1,
                 T0.toString()))), hunter.speedhunt());
@@ -433,9 +434,10 @@ public abstract class GameStatusTest extends GameTestBase {
         // Spectators see every live share with display names and the audiences it reaches now: Carl's break
         // withholds the hunters, the only audience of his geofence live tracking.
         assertEquals(List.of(new GameStatus.LiveShare(game.ben().id(), game.ben().displayName(),
-                liveUntil.toString(), "speedhunt", null, List.of("hunters", "players", "supporters")),
+                liveUntil.toString(), "speedhunt", null, List.of("hunters", "players", "supporters"), null),
                 new GameStatus.LiveShare(game.dora().id(), game.dora().displayName(),
-                        T0.plus(Duration.ofMinutes(30)).toString(), "manual", "Left the zone", List.of("hunters"))),
+                        T0.plus(Duration.ofMinutes(30)).toString(), "manual", "Left the zone", List.of("hunters"),
+                        null)),
                 spectator.liveShares());
 
         // While the game is stopped, progress and live shares are inactive; the roster stays. Losing the lease
@@ -562,14 +564,15 @@ public abstract class GameStatusTest extends GameTestBase {
         assertEquals(Set.of(game.carl().id(), game.dora().id(), game.spectator().id()), statusTargets());
 
         GameStatus.PlayerView anna = player(game.anna());
-        assertEquals(List.of(new GameStatus.OwnLive("manual", List.of("hunters"), until.toString(), "Left the zone"),
-                new GameStatus.OwnLive("manual", List.of("players"), until.toString(), "Left the zone")), anna.live());
+        assertEquals(List.of(new GameStatus.OwnLive("manual", List.of("hunters"), until.toString(), "Left the zone",
+                null, null, null), new GameStatus.OwnLive("manual", List.of("players"), until.toString(),
+                "Left the zone", null, null, null)), anna.live());
         assertEquals(List.of(), anna.receiving());
         GameStatus.PlayerView ben = player(game.ben());
         assertEquals(List.of(), ben.live());
         assertEquals(List.of(new GameStatus.Receiving(game.anna().id(), game.anna().displayName(), "manual",
                 until.toString())), ben.receiving());
-        assertEquals(List.of(new GameStatus.OwnLive("geofence", List.of("supporters"), null, null)),
+        assertEquals(List.of(new GameStatus.OwnLive("geofence", List.of("supporters"), null, null, null, null, null)),
                 player(game.carl()).live());
         assertEquals(List.of(), player(game.carl()).receiving());
         assertEquals(List.of(new GameStatus.Receiving(game.carl().id(), game.carl().displayName(), "geofence",
@@ -636,9 +639,9 @@ public abstract class GameStatusTest extends GameTestBase {
         assertNoPrivateFields(statusOf(game.anna()));
         // Hunters see the speedhunt on the roster; spectators see the live shares with their audiences, by member.
         assertEquals(List.of(new GameStatus.LiveShare(game.ben().id(), game.ben().displayName(), null, "manual",
-                null, List.of("supporters")), new GameStatus.LiveShare(game.carl().id(), game.carl().displayName(),
-                until.toString(), "speedhunt", null, List.of("hunters", "players", "supporters"))),
-                spectator(game).liveShares());
+                null, List.of("supporters"), null), new GameStatus.LiveShare(game.carl().id(),
+                game.carl().displayName(), until.toString(), "speedhunt", null,
+                List.of("hunters", "players", "supporters"), null)), spectator(game).liveShares());
     }
 
     @Test
@@ -655,9 +658,10 @@ public abstract class GameStatusTest extends GameTestBase {
                 .results().getFirst().id();
         apply(session, live(GameState.MANUAL, anna, false, true, false, until, null));
 
-        var own = List.of(new GameStatus.OwnLive("manual", List.of("hunters"), until.toString(), "Left the zone"),
-                new GameStatus.OwnLive("manual", List.of("players"), until.toString(), null),
-                new GameStatus.OwnLive("manual", List.of("supporters"), null, null));
+        var own = List.of(new GameStatus.OwnLive("manual", List.of("hunters"), until.toString(), "Left the zone",
+                null, null, null),
+                new GameStatus.OwnLive("manual", List.of("players"), until.toString(), null, null, null, null),
+                new GameStatus.OwnLive("manual", List.of("supporters"), null, null, null, null, null));
         assertEquals(own, player(anna).live());
         assertEquals(List.of(new GameStatus.Receiving(anna.id(), anna.displayName(), "manual", until.toString())),
                 player(game.ben()).receiving());
@@ -670,7 +674,7 @@ public abstract class GameStatusTest extends GameTestBase {
         // Hunters see only the hunters stream.
         GameStatus.HunterView hunter = (GameStatus.HunterView) statusOf(game.hunter()).status();
         assertEquals(List.of(new GameStatus.LiveShare(anna.id(), "Player 1", until.toString(), "manual",
-                "Left the zone", null)), hunter.liveShares());
+                "Left the zone", null, null)), hunter.liveShares());
 
         // The supporters stream stopped and started again lists in its place: the same status and hash.
         String hash = statusOf(anna).hash();
@@ -684,7 +688,7 @@ public abstract class GameStatusTest extends GameTestBase {
         Instant later = until.plus(Duration.ofMinutes(15));
         String hunterHash = statusOf(game.hunter()).hash();
         apply(session, new GameOperation.LiveUploadChanged(hunters, later.toString(), null));
-        assertEquals(new GameStatus.OwnLive("manual", List.of("hunters"), later.toString(), null),
+        assertEquals(new GameStatus.OwnLive("manual", List.of("hunters"), later.toString(), null, null, null, null),
                 player(anna).live().getFirst());
         assertNotEquals(hash, statusOf(anna).hash());
         hunter = (GameStatus.HunterView) statusOf(game.hunter()).status();

@@ -760,6 +760,25 @@ public class GameSessionResource extends GameApiResource {
         return refusable(() -> transport.preview(id, input, actor));
     }
 
+    /** Starts the penalty of an exceeded limit that waits for a decision: a live ping to the hunters. */
+    @POST
+    @Path("{id}/transport/violations/{violationId}/penalty")
+    public Response penalizeTransport(@PathParam("id") long id, @PathParam("violationId") long violationId,
+                                      GameTransportService.Penalty input) throws Exception {
+        checkOperator();
+        String actor = actor();
+        return refusable(() -> transport.penalize(id, violationId, input, actor));
+    }
+
+    @POST
+    @Path("{id}/transport/violations/{violationId}/ignore")
+    public Response ignoreTransport(@PathParam("id") long id, @PathParam("violationId") long violationId)
+            throws Exception {
+        checkOperator();
+        String actor = actor();
+        return refusable(() -> transport.ignore(id, violationId, actor));
+    }
+
     // Effects -----------------------------------------------------------------------------------------------
 
     /**

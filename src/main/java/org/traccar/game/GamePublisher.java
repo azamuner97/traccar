@@ -82,7 +82,7 @@ public interface GamePublisher {
 
     void invalidate(Invalidation invalidation);
 
-    /** Push outbox rows queued by a delivery, to send after commit. */
+    /** Push outbox rows queued by a delivery or a notice of the server, to send after commit. */
     void pushes(List<Long> outboxIds);
 
     /** Temporary proximity access of these accounts changed: their device permissions are recomputed. */

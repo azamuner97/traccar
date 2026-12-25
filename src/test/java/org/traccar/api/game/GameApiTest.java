@@ -1365,9 +1365,45 @@ public abstract class GameApiTest extends GameTestBase {
         JsonNode preview = body(sessionsApi.previewTransport(session, new GameTransportService.PreviewInput(null,
                 anna.id(), "publicTransport", entered, "2026-01-15T12:05:00Z", 4, null)));
         assertTrue(preview.get("totals").get(0).get("over").asBoolean());
-        assertFalse(preview.get("asks").asBoolean());
-        long added = body(sessionsApi.addTransport(session, new GameTransportService.Add(anna.id(), "publicTransport",
-                entered, "2026-01-15T12:05:00Z", 4, "key-1"))).get("entryId").asLong();
+        assertTrue(preview.get("asks").asBoolean());
+        JsonNode exceeded = body(sessionsApi.addTransport(session, new GameTransportService.Add(anna.id(),
+                "publicTransport", entered, "2026-01-15T12:05:00Z", 4, "key-1")));
+        long added = exceeded.get("entryId").asLong();
+        long violation = exceeded.get("violations").get(0).get("id").asLong();
+        String after = "{\"id\": " + added + ", \"memberId\": " + anna.id() + ", \"type\": \"publicTransport\","
+                + " \"enteredAt\": \"2026-01-15T12:01:00Z\", \"leftAt\": \"2026-01-15T12:05:00Z\", \"stations\": 4,"
+                + " \"countedSeconds\": 240, \"timeLimitAt\": null, \"overFrom\": null, \"createdBy\": \"operator\","
+                + " \"changedBy\": null, \"changedAt\": null, \"revision\": 1}";
+        String by = exceeded.at("/violations/0/changeDetail/by").asText();
+        assertTrue(by.startsWith("Operator"), by);
+        assertEquals(json("[{\"id\": " + violation + ", \"memberId\": " + anna.id() + ", \"memberName\": \"Anna\","
+                + " \"type\": \"publicTransport\", \"entryId\": " + added + ", \"scope\": \"game\","
+                + " \"unit\": \"stations\", \"used\": 11, \"allowed\": 9, \"cause\": \"operator\","
+                + " \"changeDetail\": {\"before\": null, \"after\": " + after + ", \"by\": \"" + by + "\"},"
+                + " \"decision\": \"operator\", \"state\": \"waiting\", \"liveUploadId\": null, \"decidedBy\": null,"
+                + " \"decidedAt\": null, \"occurredAt\": \"2026-01-15T12:17:30Z\", \"clearedAt\": null}]"),
+                json(exceeded.get("violations").toString()));
+
+        // Only operators decide, and each violation once.
+        var untilLeft = new GameTransportService.Penalty(10, null);
+        as(anna);
+        assertCode(403, () -> sessionsApi.penalizeTransport(session, violation, untilLeft));
+        assertCode(403, () -> sessionsApi.ignoreTransport(session, violation));
+        asOperator();
+        assertCode(404, () -> sessionsApi.ignoreTransport(session, 987654));
+        assertCode(400, () -> sessionsApi.penalizeTransport(session, violation, null));
+        JsonNode finished = refusal(sessionsApi.penalizeTransport(session, violation, untilLeft), "changed");
+        assertEquals(added, finished.get("errors").get(0).get("entry").get("id").asLong());
+        JsonNode decided = body(sessionsApi.penalizeTransport(session, violation,
+                new GameTransportService.Penalty(10, 600))).get("violations").get(0);
+        assertEquals("penalized", decided.get("state").asText());
+        assertEquals(by, decided.get("decidedBy").asText());
+        assertEquals("2026-01-15T12:17:30Z", decided.get("decidedAt").asText());
+        assertEquals("penalty", ((JsonNode) sessionsApi.snapshot(session).getEntity())
+                .at("/state/liveUploads/0/purpose").asText());
+        refusal(sessionsApi.penalizeTransport(session, violation, new GameTransportService.Penalty(10, 600)),
+                "decided");
+        refusal(sessionsApi.ignoreTransport(session, violation), "decided");
         body(sessionsApi.editTransport(session, added, new GameTransportService.Edit(1L, "publicTransport", entered,
                 "2026-01-15T12:06:00Z", 1)));
         JsonNode outdated = refusal(sessionsApi.editTransport(session, added, new GameTransportService.Edit(1L,

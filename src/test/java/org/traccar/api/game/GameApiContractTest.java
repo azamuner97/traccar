@@ -232,6 +232,7 @@ public class GameApiContractTest {
                 Map.entry("GameTransportEdit", GameTransportService.Edit.class),
                 Map.entry("GameTransportPreviewInput", GameTransportService.PreviewInput.class),
                 Map.entry("GameTransportPreview", GameTransportService.Preview.class),
+                Map.entry("GameTransportPenalty", GameTransportService.Penalty.class),
                 Map.entry("GameJokerOverview", GameJokerService.Overview.class),
                 Map.entry("GameSnapshot", GameSnapshotService.Snapshot.class));
         schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));

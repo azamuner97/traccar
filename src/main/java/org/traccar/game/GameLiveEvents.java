@@ -17,7 +17,8 @@ import java.util.Set;
 
 /**
  * The execution events of server-run live uploads (plan phase 2, B5): category {@code live} for a participant's
- * uploads (live speedhunt ping, manual and geofence live tracking) and {@code relay} for live hunter relays, each
+ * uploads (live speedhunt ping, manual and geofence live tracking, penalties with their {@code penaltyType}) and
+ * {@code relay} for live hunter relays, each
  * with {@code data.type} {@code started}, {@code sample}, {@code waitingForLocation}, {@code changed} (a manual
  * upload's timer and reason) or {@code ended}. Unlike other outcomes of Tool-sent intents, starts, changes and stops
  * are events too: the upload lives on the server, so its log line is the server's. A {@code sample} is written when a
@@ -74,6 +75,12 @@ public final class GameLiveEvents {
             data.put("trackerId", member.trackerId());
         }
         data.put("displayName", name);
+        if (GameState.PENALTY.equals(upload.purpose())) {
+            var violation = GameTransportRepository.violationOf(transaction, sessionId, upload.id());
+            if (violation.isPresent()) {
+                data.put("penaltyType", violation.get().type());
+            }
+        }
         return name;
     }
 
@@ -86,6 +93,7 @@ public final class GameLiveEvents {
             case GameState.SPEEDHUNT_PING -> "Live Ping";
             case GameState.GEOFENCE_AUTO -> "Geofence live ping";
             case GameState.HUNTER_RELAY -> "Hunter live relay";
+            case GameState.PENALTY -> "Penalty live ping";
             default -> "Live ping";
         };
     }
@@ -320,6 +328,8 @@ public final class GameLiveEvents {
             case NO_JOKER -> "no Get hunter positions joker is left";
             case REPLACED -> "replaced with other targets";
             case GameExecutionService.GAME_STOPPED -> "the game was stopped";
+            case GameTransportPenalties.LEFT -> "the person left";
+            case GameTransportPenalties.DELETED -> "the entry was deleted";
             default -> endReason;
         };
     }

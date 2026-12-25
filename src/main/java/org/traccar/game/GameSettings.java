@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
 import java.sql.SQLException;
+import java.time.ZoneId;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -68,9 +69,11 @@ public final class GameSettings {
     private static final ObjectMapper READER = new ObjectMapper();
 
     private final JsonNode game;
+    private final String timeZone;
 
-    private GameSettings(JsonNode game) {
+    private GameSettings(JsonNode game, String timeZone) {
         this.game = game;
+        this.timeZone = timeZone;
     }
 
     /**
@@ -300,7 +303,14 @@ public final class GameSettings {
     /** The settings of a settings document; a missing or malformed one behaves like an empty document. */
     public static GameSettings of(JsonNode settings) {
         JsonNode game = settings == null ? null : settings.path("game_settings");
-        return new GameSettings(game == null || !game.isObject() ? JsonNodeFactory.instance.objectNode() : game);
+        String zone = settings == null ? "" : settings.path("local_tz").asText("").strip();
+        return new GameSettings(game == null || !game.isObject() ? JsonNodeFactory.instance.objectNode() : game,
+                ZoneId.getAvailableZoneIds().contains(zone) && !zone.startsWith("SystemV/") ? zone : "UTC");
+    }
+
+    /** The session's time zone ({@code local_tz}), in which people read times; UTC when it is unset or unknown. */
+    public String timeZone() {
+        return timeZone;
     }
 
     /**

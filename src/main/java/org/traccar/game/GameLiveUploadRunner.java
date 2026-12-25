@@ -27,11 +27,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * active row of tc_game_live_uploads ticks every {@code intervalSeconds} until its {@code deadline}, whatever the
  * controller lease does.
  * <ul>
- * <li><b>Participant uploads</b> (live speedhunt ping, manual and geofence live tracking) send one engine intent per
- * tick, on the paths {@code speedhunt}, {@code live} and {@code geofenceLive}, with the row's audiences and the latest
- * position, without a freshness wait. The first delivered sample of a live speedhunt ping applies
- * {@code pingDelivered} with the row's ping fields in the same transaction; every other delivered sample records
- * itself ({@code lastSampleAt}).</li>
+ * <li><b>Participant uploads</b> (live speedhunt ping, manual and geofence live tracking, penalties) send one engine
+ * intent per tick, on the paths {@code speedhunt}, {@code live}, {@code geofenceLive} and {@code penalty}, with the
+ * row's audiences and the latest position, without a freshness wait. The first delivered sample of a live speedhunt
+ * ping applies {@code pingDelivered} with the row's ping fields in the same transaction; every other delivered
+ * sample records itself ({@code lastSampleAt}).</li>
  * <li><b>Hunter relays</b> send one relay intent per tick to the recipient's per-hunter mirrors; the first tick that
  * delivers uses the row's "Get hunter positions" joker. Without a joker left (and no use beyond the allocation) the
  * relay ends ({@code noJoker}).</li>
@@ -181,6 +181,7 @@ public class GameLiveUploadRunner implements GameExecutionRunner<GameLiveUploadR
             case GameState.SPEEDHUNT_PING -> GamePingEngine.SPEEDHUNT;
             case GameState.GEOFENCE_AUTO -> GamePingEngine.GEOFENCE_LIVE;
             case GameState.HUNTER_RELAY -> GamePingEngine.RELAY;
+            case GameState.PENALTY -> GamePingEngine.PENALTY;
             default -> GamePingEngine.LIVE;
         };
     }
@@ -211,9 +212,15 @@ public class GameLiveUploadRunner implements GameExecutionRunner<GameLiveUploadR
             return;
         }
         GameState.LiveUpload upload;
+        GamePingEngine.Context context;
         try {
             upload = transactions.read(transaction -> GameStateRepository.upload(transaction, sessionId, uploadId)
                     .filter(GameState.LiveUpload::active).orElse(null));
+            // The type of a penalty never changes, whatever violation it belongs to.
+            context = upload == null || !GameState.PENALTY.equals(upload.purpose()) ? GamePingEngine.Context.NONE
+                    : GamePingEngine.Context.penalty(transactions.read(transaction -> GameTransportRepository
+                            .violationOf(transaction, sessionId, uploadId).map(GameTransport.Violation::type)
+                            .orElse(null)));
         } catch (Exception error) {
             inFlight.remove(uploadId);
             throw error;
@@ -227,7 +234,7 @@ public class GameLiveUploadRunner implements GameExecutionRunner<GameLiveUploadR
         Instant due = nextTicks.getOrDefault(uploadId, now);
         Instant next = due.plusSeconds(upload.intervalSeconds());
         nextTicks.put(uploadId, next.isAfter(now) ? next : now.plusSeconds(upload.intervalSeconds()));
-        engine.execute(sessionId, intent(upload), GamePingEngine.Context.NONE, hooks(sessionId, uploadId))
+        engine.execute(sessionId, intent(upload), context, hooks(sessionId, uploadId))
                 .whenComplete((outcome, error) -> {
                     inFlight.remove(uploadId);
                     if (error != null) {
@@ -266,6 +273,9 @@ public class GameLiveUploadRunner implements GameExecutionRunner<GameLiveUploadR
                 List<String> delivered = outcome.delivered() == null ? List.of() : outcome.delivered();
                 GameStateRepository.tick(transaction, sessionId, uploadId, outcome.status(), outcome.reason(),
                         delivered);
+                if (GameState.PENALTY.equals(upload.purpose()) && outcome.deliveredAny()) {
+                    GameTransportPenalties.delivered(transaction, publisher, sessionId, previous);
+                }
                 GameOperations.Result ping = outcome.operations() == null ? null : outcome.operations().stream()
                         .filter(result -> "pingDelivered".equals(result.operation())).findFirst().orElse(null);
                 GameJokerRepository.Reservation joker = upload.reservationId() != null

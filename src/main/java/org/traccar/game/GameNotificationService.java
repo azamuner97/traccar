@@ -31,8 +31,9 @@ import java.util.UUID;
  * <p>Audiences: {@code session} alerts reach every member, {@code hunters}/{@code nonHunters} a role
  * group (spectators count as hunters), {@code user} alerts one player, supporter or hunter about their own tracker
  * ({@code gpsSilent}: no location from it for a while; {@code playingFieldChanged}: its geofence is new, changed or
- * gone; hunter proximity alerts and {@code hunterPositionsReceived} only a player or supporter), and live-recipient
- * alerts one recipient about another participant whose positions they receive.
+ * gone; hunter proximity alerts, {@code hunterPositionsReceived} and the alerts about transport and buildings only a
+ * player or supporter), and live-recipient alerts one recipient about another participant whose positions they
+ * receive. {@link GameNotices} writes the alerts that the server sends by itself.
  */
 @Singleton
 public class GameNotificationService {
@@ -42,17 +43,27 @@ public class GameNotificationService {
     public static final String HUNTER_PROXIMITY_CLEAR = "hunterProximityClear";
     /** To each player or supporter a group hunter ping reached, except its holder; the message names the holder. */
     public static final String HUNTER_POSITIONS_RECEIVED = "hunterPositionsReceived";
+    /** Transport and buildings (API 22), from the server: a penalty started or ended, limit jokers were granted. */
+    public static final String TRANSPORT_PENALTY_STARTED = "transportPenaltyStarted";
+    public static final String TRANSPORT_PENALTY_ENDED = "transportPenaltyEnded";
+    public static final String TRANSPORT_JOKER_GRANTED = "transportJokerGranted";
     private static final Set<String> PARTICIPANT_TYPES = Set.of(
-            HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED);
+            HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED, TRANSPORT_PENALTY_STARTED,
+            TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED);
+    /** To those who receive a participant's positions live. */
+    public static final String LIVE_PING_RECEIVED = "livePingReceived";
+    public static final String LIVE_PING_ENDED = "livePingEnded";
+    /** The audience of an alert to one person about their own tracker. */
+    public static final String USER = "user";
 
     private static final Set<String> SESSION_TYPES = Set.of("speedhunt", "playerCaught", "notificationTest");
     private static final Set<String> TARGETED_TYPES = Set.of(
             "geofenceExit", "liveTrackingStarted", "liveTrackingStopped", "liveTrackingTargetsChanged",
             "participantProximityEnter", "participantProximityExit", "participantProximityConsequence",
             HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED, "gpsSilent",
-            "playingFieldChanged");
+            "playingFieldChanged", TRANSPORT_PENALTY_STARTED, TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED);
     private static final Set<String> LIVE_RECIPIENT_TYPES = Set.of(
-            "livePingReceived", "livePingEnded", "livePingTargetsChanged");
+            LIVE_PING_RECEIVED, LIVE_PING_ENDED, "livePingTargetsChanged");
     private static final Map<String, String> LIVE_AUDIENCES = Map.of(
             GameMember.HUNTER, "liveHunter", GameMember.PLAYER, "livePlayer",
             GameMember.SUPPORTER, "liveSupporter", GameMember.SPECTATOR, "liveSpectator");

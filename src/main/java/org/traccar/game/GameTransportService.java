@@ -121,19 +121,56 @@ public class GameTransportService {
     /**
      * The place where exceeded limits are handled: called once in the transaction of every change of entries, limit
      * jokers or transport settings, after the change is stored and its event written, and before the session
-     * revision advances. The session and the state of every subject's member are locked. Nothing happens here yet.
+     * revision advances. The session and the state of every subject's member are locked.
      */
     static void changed(GameTransaction transaction, GamePublisher publisher, long sessionId,
-                        GameTransport.Change change) throws SQLException {
+                        GameTransport.Change change) throws Exception {
+        GameTransportPenalties.changed(transaction, publisher, sessionId, change);
     }
 
     /**
      * Whether the operators would have to decide about a penalty after a change that is only previewed: nothing is
-     * locked or stored. No change asks for a decision yet.
+     * locked or stored.
      */
     static boolean asks(GameTransaction transaction, long sessionId, GameTransport.Change change)
             throws SQLException {
-        return false;
+        return GameTransportPenalties.asks(transaction, sessionId, change);
+    }
+
+    /** How an operator starts a penalty; without {@code durationSeconds} it runs until the person leaves. */
+    public record Penalty(Integer intervalSeconds, Integer durationSeconds) {
+    }
+
+    /** An operator starts the penalty of a violation that waits for a decision. */
+    public Overview penalize(long sessionId, long violationId, Penalty input, String operator) throws Exception {
+        required(input, "Penalty");
+        int interval = GameTransportPenalties.interval(input.intervalSeconds());
+        Integer duration = GameTransportPenalties.duration(input.durationSeconds());
+        return decide(sessionId, violationId, transaction -> {
+            GameTransportPenalties.penalize(transaction, publisher, sessionId, violationId, interval, duration,
+                    GameEventData.name(operator));
+            return null;
+        });
+    }
+
+    /** An operator decides that a violation has no consequence. */
+    public Overview ignore(long sessionId, long violationId, String operator) throws Exception {
+        return decide(sessionId, violationId, transaction -> {
+            GameTransportPenalties.ignore(transaction, publisher, sessionId, violationId,
+                    GameEventData.name(operator));
+            return null;
+        });
+    }
+
+    private Overview decide(long sessionId, long violationId, GameTransactions.Work<Void> decision) throws Exception {
+        return transactions.write(transaction -> {
+            transaction.lockSession(sessionId);
+            decision.run(transaction);
+            transaction.bumpSession();
+            announce(transaction, publisher, sessionId, List.of(GameTransportRepository.violation(transaction,
+                    sessionId, violationId).orElseThrow().memberId()));
+            return overview(transaction, sessionId, null);
+        });
     }
 
     // Publishing --------------------------------------------------------------------------------------------
@@ -163,7 +200,7 @@ public class GameTransportService {
     }
 
     private void store(GameTransaction transaction, long sessionId, long memberId, GameTransport.Change change)
-            throws SQLException {
+            throws Exception {
         changed(transaction, publisher, sessionId, change);
         transaction.bumpSession();
         announce(transaction, publisher, sessionId, Set.of(memberId));
@@ -339,7 +376,8 @@ public class GameTransportService {
         }
     }
 
-    private static boolean outOfTheGame(GameTransaction transaction, GameMember member) throws SQLException {
+    /** Whether a member is caught or retired. */
+    static boolean outOfTheGame(GameTransaction transaction, GameMember member) throws SQLException {
         return !member.active()
                 || GameStateRepository.activeCatch(transaction, member.gameSessionId(), member.id()).isPresent();
     }
@@ -706,14 +744,19 @@ public class GameTransportService {
 
     /**
      * An operator granted or took back limit jokers of a member, inside the transaction that stored them and holds
-     * the member's state lock.
+     * the member's state lock. The member is told about new ones.
      */
     static void jokersChanged(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
                               String type, GameTransportCounter before, int granted, String actor)
-            throws SQLException {
+            throws Exception {
+        GameTransportCounter after = before.withJokers(memberId, type, granted);
+        int quantity = granted - before.usage(memberId, type).granted();
+        if (quantity > 0) {
+            GameNotices.jokerGranted(transaction, publisher, sessionId, memberId, quantity,
+                    after.usage(memberId, type).jokers());
+        }
         changed(transaction, publisher, sessionId, new GameTransport.Change(GameTransport.CAUSE_JOKER, false, actor,
-                Set.of(new GameTransport.Subject(memberId, type)), before,
-                before.withJokers(memberId, type, granted), null, null, null, null, List.of()));
+                Set.of(new GameTransport.Subject(memberId, type)), before, after, null, null, null, null, List.of()));
         announce(transaction, publisher, sessionId, Set.of(memberId));
     }
 
@@ -742,7 +785,7 @@ public class GameTransportService {
     /** New settings were stored in this transaction, which holds the session lock and no member lock yet. */
     static void settingsChanged(GameTransaction transaction, GamePublisher publisher, long sessionId,
                                 GameTransport.Settings previous, GameTransport.Settings current)
-            throws SQLException {
+            throws Exception {
         if (previous.equals(current)) {
             return;
         }

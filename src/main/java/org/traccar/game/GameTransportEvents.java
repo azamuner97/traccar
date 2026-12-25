@@ -6,11 +6,14 @@
  */
 package org.traccar.game;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.Instant;
 
@@ -24,10 +27,15 @@ import java.time.Instant;
  * <li>{@code changed}: an entry was corrected {@code by} someone; {@code before} is the entry before it, and
  * {@code lowered} is true when it has fewer stations now.</li>
  * <li>{@code added} and {@code deleted}: an operator ({@code by}) added or deleted an entry.</li>
+ * <li>{@code exceeded}: a limit was exceeded; {@code violation} says which and what happens now, {@code entry} is
+ * the entry it belongs to, which can be another one than the changed one.</li>
+ * <li>{@code withinLimit}: the person is within the limit of {@code violation} again, because of {@code cause}.</li>
+ * <li>{@code decided}: an operator ({@code by}) started the penalty of a {@code violation} or ignored it.</li>
  * </ul>
  * Every event names {@code memberId}, {@code memberLabel}, {@code displayName}, {@code trackerId} (when bound),
- * {@code entryType} and the whole {@code entry} after the change (a deleted one as it was). The events go to
- * administrators only. The English {@code message} is the Tool's fallback.
+ * {@code entryType} and the whole {@code entry} after the change (a deleted one as it was; the events about a
+ * violation have none when its entry was deleted). The events go to administrators only. The English {@code message}
+ * is the Tool's fallback.
  */
 public final class GameTransportEvents {
 
@@ -36,6 +44,12 @@ public final class GameTransportEvents {
     public static final String CHANGED = "changed";
     public static final String ADDED = "added";
     public static final String DELETED = "deleted";
+    public static final String EXCEEDED = "exceeded";
+    public static final String WITHIN_LIMIT = "withinLimit";
+    public static final String DECIDED = "decided";
+
+    /** What a violation and its entry may take of an event; beyond it {@code changeDetail} is left out. */
+    private static final int MAX_VIOLATION = GameEvent.MAX_DATA - 1024;
 
     private static final ObjectMapper JSON = JsonMapper.builder()
             .addModule(new SimpleModule().addSerializer(Instant.class, ToStringSerializer.instance))
@@ -50,6 +64,11 @@ public final class GameTransportEvents {
         GameEventData data = new GameEventData(type);
         String name = data.person(transaction, sessionId, entry.memberId());
         return data.code("memberLabel", name).code("entryType", entry.type()).set("entry", JSON.valueToTree(entry));
+    }
+
+    /** An entry as the API shows it, or null. */
+    static JsonNode json(GameTransport.EntryView entry) {
+        return entry == null ? null : JSON.valueToTree(entry);
     }
 
     private static String name(GameTransaction transaction, long sessionId, GameTransport.EntryView entry)
@@ -114,6 +133,61 @@ public final class GameTransportEvents {
         data(transaction, sessionId, DELETED, entry).name("by", by)
                 .write(transaction, publisher, sessionId, GameEvent.TRANSPORT, "The " + title(entry) + " of "
                         + name(transaction, sessionId, entry) + " was deleted" + by(by) + ".");
+    }
+
+    // Violations --------------------------------------------------------------------------------------------
+
+    /** The data of an event about a violation; {@code entry} is the one it belongs to, or null. */
+    private static GameEventData data(GameTransaction transaction, long sessionId, String type,
+                                      GameTransport.Violation violation, GameTransport.EntryView entry)
+            throws SQLException {
+        GameEventData data = new GameEventData(type);
+        String name = data.person(transaction, sessionId, violation.memberId());
+        data.code("memberLabel", name).code("entryType", violation.type());
+        ObjectNode content = JSON.valueToTree(violation);
+        int size = content.toString().getBytes(StandardCharsets.UTF_8).length;
+        if (entry != null) {
+            JsonNode shown = json(entry);
+            data.set("entry", shown);
+            size += shown.toString().getBytes(StandardCharsets.UTF_8).length;
+        }
+        if (size > MAX_VIOLATION) {
+            content.remove("changeDetail");
+        }
+        return data.set("violation", content);
+    }
+
+    private static String name(GameTransport.Violation violation) {
+        return GameEventData.displayName(violation.memberName());
+    }
+
+    static void exceeded(GameTransaction transaction, GamePublisher publisher, long sessionId,
+                         GameTransport.Violation violation, GameTransport.EntryView entry) throws SQLException {
+        String then = violation.waiting() ? "; an operator decides"
+                : violation.liveUploadId() == null ? "; a live ping starts when the game runs" : "; a live ping runs";
+        data(transaction, sessionId, EXCEEDED, violation, entry)
+                .write(transaction, publisher, sessionId, GameEvent.TRANSPORT, name(violation)
+                        + " exceeded the limit for " + GameTransport.label(violation.type()) + ": "
+                        + GameTransport.exceededText(violation.unit(), violation.scope(), violation.used(),
+                                violation.allowed()) + then + ".");
+    }
+
+    static void withinLimit(GameTransaction transaction, GamePublisher publisher, long sessionId,
+                            GameTransport.Violation violation, GameTransport.EntryView entry, String cause)
+            throws SQLException {
+        data(transaction, sessionId, WITHIN_LIMIT, violation, entry).code("cause", cause)
+                .write(transaction, publisher, sessionId, GameEvent.TRANSPORT, name(violation)
+                        + " is within the limit for " + GameTransport.label(violation.type()) + " again.");
+    }
+
+    static void decided(GameTransaction transaction, GamePublisher publisher, long sessionId,
+                        GameTransport.Violation violation, GameTransport.EntryView entry, String by)
+            throws SQLException {
+        data(transaction, sessionId, DECIDED, violation, entry).name("by", by)
+                .write(transaction, publisher, sessionId, GameEvent.TRANSPORT,
+                        (GameTransport.PENALIZED.equals(violation.state()) ? "A penalty for " : "No penalty for ")
+                                + name(violation) + " (" + GameTransport.label(violation.type())
+                                + ") was decided" + by(by) + ".");
     }
 
 }

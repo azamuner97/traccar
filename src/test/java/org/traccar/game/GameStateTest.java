@@ -380,8 +380,8 @@ public abstract class GameStateTest extends GameTestBase {
         assertNotNull(state.liveUploads(session).stream().filter(item -> item.id() == relay).findFirst()
                 .orElseThrow().reservationId());
 
-        assertEquals(List.of(new GameStateRepository.LiveShare(anna.id(), "manual", null, "Too far out"),
-                new GameStateRepository.LiveShare(ben.id(), "geofence", clock.instant().plusSeconds(300), null)),
+        assertEquals(List.of(new GameStateRepository.LiveShare(anna.id(), "manual", null, "Too far out", null),
+                new GameStateRepository.LiveShare(ben.id(), "geofence", clock.instant().plusSeconds(300), null, null)),
                 state.liveShares(session));
 
         // The server runs live uploads whatever the lease does: a new controller epoch keeps every share.

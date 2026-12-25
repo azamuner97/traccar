@@ -347,9 +347,9 @@ public class GameMemberService {
     /**
      * Ends what a retiring member takes part in, so nothing waits for a member that can no longer act or be acted
      * on: its running speedhunt (terminated, and armed fakes on the pings it did not reach are returned), its active
-     * live uploads as their source or relay recipient, its hunter proximity joker ({@code retired}), and hunters'
-     * open requests on it. Its catch, breaks and history stay; its own requests and plans end through the binding
-     * hooks.
+     * live uploads as their source or relay recipient, its hunter proximity joker ({@code retired}), its open ride or
+     * building visit and the open decisions about its penalties, and hunters' open requests on it. Its catch, breaks
+     * and history stay; its own requests and plans end through the binding hooks.
      */
     private void endActivity(GameTransaction transaction, GameMember member) throws Exception {
         long sessionId = member.gameSessionId();
@@ -369,6 +369,7 @@ public class GameMemberService {
             }
             history = true;
         }
+        GameTransportPenalties.memberOut(transaction, publisher, sessionId, member, "Server");
         GameOperations uploads = new GameOperations(transaction, sessionId, "Server", null, publisher);
         for (GameState.LiveUpload upload : GameStateRepository.activeUploads(transaction, sessionId)) {
             if (Objects.equals(upload.sourceMemberId(), member.id())

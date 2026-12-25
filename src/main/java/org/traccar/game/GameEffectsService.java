@@ -320,13 +320,8 @@ public class GameEffectsService {
                         "The recipient is not a member of this session with an account"));
                 continue;
             }
-            long id = transaction.insert("INSERT INTO tc_game_push_outbox (deliveryrowid, gamesessionid,"
-                    + " recipientmemberid, userid, recipientlabel, notificator, subject, message, alertid, status,"
-                    + " createdat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rowId, sessionId, member.get().id(),
-                    member.get().userId(), member.get().displayName(),
-                    push.notificator() == null ? "traccar" : push.notificator(),
-                    push.subject() == null ? "" : push.subject(), push.message(), push.alertId(),
-                    GamePushOutbox.QUEUED, transaction.now());
+            long id = GamePushOutbox.queue(transaction, sessionId, rowId, member.get(), push.notificator(),
+                    push.subject(), push.message(), push.alertId());
             queued.add(id);
             pushes.add(new PushOutcome(id, member.get().id(), GamePushOutbox.QUEUED, null));
         }

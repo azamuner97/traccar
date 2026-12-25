@@ -35,12 +35,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Sends the pushes that effects deliveries queue (tc_game_push_outbox), after their commit, one attempt per
- * recipient. A row is marked {@code attempting} before the attempt and {@code sent} or {@code failed}
- * after it. After a restart, rows never attempted are sent; rows whose attempt outcome is unknown become
- * {@code uncertain} and are never retried, because a repeated push could reach the recipient twice. A repeated
- * delivery ID never queues its pushes again ({@link GameEffectsService}). A push that failed or became uncertain has a
- * {@code push} event in the transaction that records it.
+ * Sends the pushes that effects deliveries and the server's own notices ({@link GameNotices}, without a delivery)
+ * queue (tc_game_push_outbox), after their commit, one attempt per recipient. A row is marked {@code attempting}
+ * before the attempt and {@code sent} or {@code failed} after it. After a restart, rows never attempted are sent;
+ * rows whose attempt outcome is unknown become {@code uncertain} and are never retried, because a repeated push could
+ * reach the recipient twice. A repeated delivery ID never queues its pushes again ({@link GameEffectsService}). A push
+ * that failed or became uncertain has a {@code push} event in the transaction that records it.
  *
  * <p>The phone app shows a push that arrives while it is open as a bar of its own, below the banner with the same
  * text. The open app therefore reports the alerts it shows ({@link #shown}), and an alert's push waits a moment for
@@ -149,6 +149,20 @@ public class GamePushOutbox {
                 return connections.connected(userId);
             }
         };
+    }
+
+    /**
+     * Queues a push to a member with an account in the caller's transaction and returns its ID; the caller sends it
+     * after the commit ({@link GamePublisher#pushes}). {@code deliveryRowId} is the delivery that contains it, null for
+     * a notice of the server; without a {@code notificator} it goes to the account's phones.
+     */
+    static long queue(GameTransaction transaction, long sessionId, Long deliveryRowId, GameMember recipient,
+                      String notificator, String subject, String message, String alertId) throws SQLException {
+        return transaction.insert("INSERT INTO tc_game_push_outbox (deliveryrowid, gamesessionid, recipientmemberid,"
+                + " userid, recipientlabel, notificator, subject, message, alertid, status, createdat)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", deliveryRowId, sessionId, recipient.id(),
+                recipient.userId(), recipient.displayName(), notificator == null ? "traccar" : notificator,
+                subject == null ? "" : subject, message, alertId, QUEUED, transaction.now());
     }
 
     /**

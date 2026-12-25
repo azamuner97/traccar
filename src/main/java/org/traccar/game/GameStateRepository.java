@@ -428,16 +428,21 @@ public final class GameStateRepository {
 
     /**
      * A live share hunters see: a member whose positions an active live upload sends to hunters. {@code source} is
-     * {@code manual}, {@code geofence} or {@code speedhunt}; {@code reason} is the operator's text.
+     * {@code manual}, {@code geofence}, {@code speedhunt} or {@code penalty} (then with the {@code penaltyType}, null
+     * otherwise); {@code reason} is the operator's text, or that of the penalty.
      */
-    public record LiveShare(long memberId, String source, Instant endsAt, String reason) {
+    public record LiveShare(long memberId, String source, Instant endsAt, String reason, String penaltyType) {
     }
 
-    /** The source members see of a participant's live upload: {@code manual}, {@code geofence} or {@code speedhunt}. */
+    /**
+     * The source members see of a participant's live upload: {@code manual}, {@code geofence}, {@code penalty} or
+     * {@code speedhunt}.
+     */
     public static String shareSource(GameState.LiveUpload upload) {
         return switch (upload.purpose()) {
             case GameState.MANUAL -> "manual";
             case GameState.GEOFENCE_AUTO -> "geofence";
+            case GameState.PENALTY -> "penalty";
             default -> "speedhunt";
         };
     }
@@ -446,7 +451,8 @@ public final class GameStateRepository {
      * Hunter live shares, derived from the active live uploads that reach hunters, while the session's game runs.
      * The server runs live uploads whatever the controller lease does, so a share stays while its upload is active;
      * members who are caught or protected by a break, and uploads past their deadline, are not shown. One share per
-     * member (the oldest upload that reaches hunters), ordered by member.
+     * member (the oldest upload that reaches hunters), and one more for each penalty, which a break withholds only if
+     * its type's settings say so ({@link GameTransportPenalties#breakProtects}); ordered by member.
      */
     public static List<LiveShare> liveShares(GameTransaction transaction, long sessionId) throws SQLException {
         List<LiveShare> result = new ArrayList<>();
@@ -455,7 +461,11 @@ public final class GameStateRepository {
         }
         Instant now = transaction.now();
         Set<Long> included = new HashSet<>();
-        for (GameState.LiveUpload upload : activeUploads(transaction, sessionId)) {
+        List<GameState.LiveUpload> uploads = activeUploads(transaction, sessionId);
+        Map<Long, GameTransport.Violation> penalties = GameTransportPenalties.owners(transaction, sessionId, uploads);
+        GameTransport.Settings transport = penalties.isEmpty() ? null
+                : GameSettings.read(transaction, sessionId).transport();
+        for (GameState.LiveUpload upload : uploads) {
             if (!upload.toHunters() || GameState.HUNTER_RELAY.equals(upload.purpose())
                     || upload.deadline() != null && !upload.deadline().isAfter(now)) {
                 continue;
@@ -463,10 +473,13 @@ public final class GameStateRepository {
             long member = upload.sourceMemberId();
             boolean caught = activeCatch(transaction, sessionId, member).isPresent();
             boolean onBreak = activeBreak(transaction, sessionId, member).map(item -> item.protects(now)).orElse(false);
-            if (caught || onBreak || !included.add(member)) {
+            GameTransport.Violation penalty = penalties.get(upload.id());
+            if (caught || onBreak && GameTransportPenalties.breakProtects(transport, upload, penalty)
+                    || penalty == null && !included.add(member)) {
                 continue;
             }
-            result.add(new LiveShare(member, shareSource(upload), upload.deadline(), upload.reason()));
+            result.add(new LiveShare(member, shareSource(upload), upload.deadline(), upload.reason(),
+                    penalty == null ? null : penalty.type()));
         }
         result.sort(Comparator.comparingLong(LiveShare::memberId));
         return result;
