@@ -8,11 +8,11 @@ web app pinned by the `traccar-web` submodule.
 - **Server-owned sessions.** Game data model 2 stores sessions, stable member
   identities, tracker and account bindings, managed resources, and game state in
   Traccar. The matching Tool requires game-session API version 22.
-- **Game control.** One Tool instance holds the server-wide controller lease, and
-  one session can be running at a time. The server runs timetables, live uploads,
-  hunter relays, and break timers even if the Tool disconnects. The Tool sends
-  one-off ping intents to the server, which applies the game rules and routes
-  positions to the appropriate mirror devices.
+- **Game control.** One Tool instance holds the server-wide controller lease,
+  and one session can be running at a time. The server runs timetables, live
+  uploads, hunter relays, break timers, and ride and building limits even if the
+  Tool disconnects. The Tool sends one-off ping intents to the server, which
+  applies the game rules and routes positions to the appropriate mirror devices.
 - **Game actions.** The server tracks catches, speedhunts, requests, and break
   and fake-ping jokers. When break or fake-ping jokers are in use, hunters must
   see players and supporters through mirrors. Spectators can see real trackers.
@@ -36,16 +36,24 @@ web app pinned by the `traccar-web` submodule.
   page says when the result may be wrong because one is old. The server starts it now and ends it at its
   deadline, when its holder is caught or retired, or when an operator stops it.
   Its holder, operators and spectators see it; hunters never do.
+- **Transport and buildings.** Players and supporters record rides (public
+  transport, taxi, hitchhiking) and building visits; operators correct them. The
+  server counts them against per-person limits (rides, stations, or minutes of
+  running game, extended by limit jokers), sends reminders, and on an exceeded
+  limit starts a penalty, a live upload to hunters that breaks withhold only if
+  configured, or leaves it for an operator to decide. The Tool warns about
+  unregistered rides from the tracker's activity.
 - **Game reset.** The controlling Tool can reset a stopped game to play the same
-  session again: catches, speedhunts, breaks, requests, used jokers, and the
-  notification history are deleted, while granted jokers, the timetable, and the
-  log stay.
+  session again: catches, speedhunts, breaks, requests, rides and building
+  visits with their penalties, used jokers, and the notification history are
+  deleted, while granted jokers, the timetable, and the log stay.
 - **Session log.** One log per session holds the controlling Tool's entries and
   the server's own events: game state, timetable pings and edits, live tracking,
-  relays, breaks, requests, jokers, speedhunts, catches, control changes,
-  settings and member changes, and pushes that failed. Each server event is
-  written with the change it reports, so the log has it whatever caused it.
-  Only administrators read it; it holds no passwords and no account addresses.
+  relays, breaks, requests, jokers, speedhunts, catches, rides and building
+  visits, control changes, settings and member changes, and pushes that failed.
+  Each server event is written with the change it reports, so the log has it
+  whatever caused it. Only administrators read it; it holds no passwords and no
+  account addresses.
 - **Alerts and proximity.** The server archives game alerts by audience and
   queues native pushes. A phone whose open app already shows an alert gets no
   push of it; for that, a push waits 3 seconds while an app or browser of the
@@ -69,6 +77,9 @@ web app pinned by the `traccar-web` submodule.
   episodes and countdowns, whether a circle shows them, and their monitoring
   state. Spectators get all of it for every participant; the hunters' view is
   unchanged. A speedhunt's target looks the same as everyone else.
+- Players and supporters enter and leave rides and buildings on the Game page and
+  correct stations; spectators see everyone's entries. Taps made without a
+  connection wait in the browser and are sent with their original time.
 - Role and number badges identify participants on the map and in the device list.
   Device Setup writes the marker attributes, including the session ID used by
   the live map to hide caught participants and a member's own outgoing mirrors.
