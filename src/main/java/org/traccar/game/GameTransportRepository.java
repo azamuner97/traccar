@@ -151,13 +151,13 @@ public final class GameTransportRepository {
     static GameTransport.Entry close(GameTransaction transaction, long sessionId, GameTransport.Entry entry,
                                      String by) throws SQLException {
         return update(transaction, sessionId, entry.with(entry.type(), entry.enteredAt(),
-                leaveTime(transaction, entry), entry.stations()), by);
+                leaveTime(entry, transaction.now()), entry.stations()), by);
     }
 
-    /** Now, and always after the entry's start. */
-    static Instant leaveTime(GameTransaction transaction, GameTransport.Entry entry) {
+    /** The time of leaving, always after the entry's start. */
+    static Instant leaveTime(GameTransport.Entry entry, Instant left) {
         Instant earliest = entry.enteredAt().plusMillis(1);
-        return transaction.now().isBefore(earliest) ? earliest : transaction.now();
+        return left.isBefore(earliest) ? earliest : left;
     }
 
     /** Deletes an entry; its violations stay without it. */

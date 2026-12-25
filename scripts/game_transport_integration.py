@@ -178,9 +178,11 @@ class Transport(Game):
         return api.request("POST", f"/game-transport/entries/{entry_id}/leave", fields,
                            credentials=self.credentials[who])
 
-    def stations(self, who, entry_id, number):
-        return api.request("PUT", f"/game-transport/entries/{entry_id}/stations", {"stations": number},
-                           credentials=self.credentials[who])
+    def stations(self, who, entry_id, number, shown=False):
+        if shown is False:
+            shown = next(item for item in self.own_person(who)["entries"] if item["id"] == entry_id)["stations"]
+        return api.request("PUT", f"/game-transport/entries/{entry_id}/stations",
+                           {"stations": number, "expectedStations": shown}, credentials=self.credentials[who])
 
     def live(self, who):
         return self.status(who)["status"]["live"]
@@ -492,6 +494,11 @@ def audit_example(game):
 
     # A later correction of the first ride exceeds the limit again: the operator decides.
     game.stations("anna", first, 6)
+    # The same tap again, after a lost answer, changes nothing; one that builds on an older number is refused.
+    game.stations("anna", first, 6, shown=4)
+    error = refused("PUT", f"/game-transport/entries/{first}/stations", "changed",
+                    {"stations": 9, "expectedStations": 4}, credentials=game.credentials["anna"])
+    assert error["entry"]["stations"] == 6, error
     violation = game.violation("anna", state="waiting")
     assert (violation["cause"], violation["decision"], violation["used"], violation["allowed"],
             violation["entryId"], violation["liveUploadId"]) == (
@@ -803,14 +810,33 @@ def audit_operator_entries(game):
     assert snapshot["violations"] == overview["violations"] and "entryId" not in snapshot, snapshot
 
 
+def audit_slow_tap(game):
+    """A tap for now that was on its way for long keeps its time; one for another account is refused."""
+    game.refused_enter("sue", "otherMember", "taxi", memberId=game.member_id("anna"))
+    remove_entries(game, "sue")  # They would overlap.
+    tapped = api.iso(seconds=-30)
+    ride = api.request("POST", "/game-transport/entries", {
+        "type": "taxi", "clientKey": key(), "tappedAt": tapped, "memberId": game.member_id("sue")},
+        credentials=game.credentials["sue"])["entryId"]
+    left = api.iso(seconds=-20)
+    game.leave("sue", ride, tappedAt=left)
+    [entry] = game.own_person("sue")["entries"]
+    assert (moment(entry["enteredAt"]), moment(entry["leftAt"])) == (moment(tapped), moment(left)), entry
+    remove_entries(game, "sue")
+    game.expect_alerts()
+
+
+def remove_entries(game, who):
+    for entry in game.entries(who):
+        api.request("DELETE", f"{game.path}/entries/{entry['id']}?expectedRevision={entry['revision']}")
+    game.events()
+
+
 def audit_reminders(game):
     """The server reminds Sue, once each: of the stations of a ride she left, and of a visit that is open for a while and
     almost over."""
     game.settings["open_reminder_minutes"] = 1
     game.configure(building={"supporter_visit_amount": 3})
-    for entry in game.entries("sue"):  # They would overlap.
-        api.request("DELETE", f"{game.path}/entries/{entry['id']}?expectedRevision={entry['revision']}")
-    game.events()
     ride = game.enter("sue", "publicTransport", entered=api.iso(minutes=-20), left=api.iso(minutes=-19))["entryId"]
     visit = game.enter("sue", "building", entered=api.iso(seconds=-65))["entryId"]
     alerts = []
@@ -866,13 +892,14 @@ def main():
         audit_stop_and_start(game, visit, violation_id, waiting_id)
         audit_catch(game, waiting_id)
         audit_operator_entries(game)
+        audit_slow_tap(game)
         audit_reminders(game)
         audit_reset(game)
         print(f"MySQL/HTTP transport audit passed in {time.monotonic() - begun:.0f} s: API version {API_VERSION}, "
               "the concept's example (joker, automatic penalty, Change line, leaving, correction), operator "
               "decisions, time up in a building, breaks with and without protection, game stop and start, catch, "
-              "operator entries with preview and revisions, late and repeated taps, refusals, reminders, reset, what "
-              "each role reads, log events and the server's alerts.")
+              "operator entries with preview and revisions, late, slow and repeated taps, refusals, reminders, reset, "
+              "what each role reads, log events and the server's alerts.")
     finally:
         fixtures.remove()
         api.delete_game_sessions()

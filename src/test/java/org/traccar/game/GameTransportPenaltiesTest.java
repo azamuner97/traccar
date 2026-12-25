@@ -168,7 +168,8 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
 
     private long enter(GameMember member, String type, Integer stations, Instant at,
                        GameTransportService.LeaveFirst leave) throws Exception {
-        return transport.enter(member, new GameTransportService.Enter(type, stations, time(at), null, key(), leave))
+        return transport.enter(member, new GameTransportService.Enter(type, stations, time(at), null, key(), leave,
+                        null, null))
                 .entryId();
     }
 
@@ -177,7 +178,9 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
     }
 
     private void stations(GameMember member, long id, int stations) throws Exception {
-        transport.changeStations(member, id, new GameTransportService.Stations(stations));
+        Integer shown = transport.own(member).members().getFirst().entries().stream()
+                .filter(entry -> entry.id() == id).findFirst().orElseThrow().stations();
+        transport.changeStations(member, id, new GameTransportService.Stations(stations, shown));
     }
 
     private void leave(GameMember member, long id) throws Exception {
@@ -426,7 +429,7 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
     void rule2EnteringAboveTheLimitStartsThePenaltyAndTheSameTapAgainDoesNothing() throws Exception {
         Game game = game();
         String key = key();
-        var tap = new GameTransportService.Enter(PT, 12, null, null, key, null);
+        var tap = new GameTransportService.Enter(PT, 12, null, null, key, null, null, null);
         long ride = transport.enter(game.anna(), tap).entryId();
         assertViolation(violation(game), ride, "game", 12, 9, "enter", AUTOMATIC, PENALIZED);
         assertNull(violation(game).changeDetail().get("before").textValue());
@@ -528,7 +531,7 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
         long left = enter(game.ben(), BUILDING, null, ago(10), null);
         scheduler.shutdown();
         clock.advance(Duration.ofMinutes(8));
-        transport.leave(game.ben(), left, new GameTransportService.Leave(null, ago(1).toString()));
+        transport.leave(game.ben(), left, new GameTransportService.Leave(null, ago(1).toString(), null));
         startServer();
         seconds(1);
         List<GameTransport.Violation> violations = violations(game);
@@ -639,7 +642,7 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
         Game game = game();
         // Stations given with Leave, and corrected after it.
         long ride = enter(game.anna(), PT, 8);
-        transport.leave(game.anna(), ride, new GameTransportService.Leave(10, null));
+        transport.leave(game.anna(), ride, new GameTransportService.Leave(10, null, null));
         assertViolation(violation(game), ride, "game", 10, 9, "leave", "operator", WAITING);
         long rideOfBen = enter(game.ben(), PT, 8);
         leave(game.ben(), rideOfBen);
@@ -647,7 +650,7 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
         assertViolation(violations(game).getLast(), rideOfBen, "game", 11, 9, "correction", "operator", WAITING);
         // A saved tap of a finished ride.
         long late = transport.enter(game.carl(), new GameTransportService.Enter(PT, 12, time(ago(20)), time(ago(10)),
-                key(), null)).entryId();
+                key(), null, null, null)).entryId();
         assertViolation(violations(game).getLast(), late, "game", 12, 9, "late", "operator", WAITING);
         assertEquals(List.of(), penalties(game));
 

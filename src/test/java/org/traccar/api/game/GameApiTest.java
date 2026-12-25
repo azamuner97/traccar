@@ -1282,7 +1282,7 @@ public abstract class GameApiTest extends GameTestBase {
     private Response enterTransport(String type, Integer stations, GameTransportService.LeaveFirst leave)
             throws Exception {
         return transportApi.enter(new GameTransportService.Enter(type, stations, null, null,
-                UUID.randomUUID().toString().replace("-", ""), leave));
+                UUID.randomUUID().toString().replace("-", ""), leave, null, null));
     }
 
     @Test
@@ -1419,8 +1419,13 @@ public abstract class GameApiTest extends GameTestBase {
         refusal(sessionsApi.updateSettings(session, new GameSessionResource.DocumentUpdate(1L, 1,
                 json("{\"game_settings\": {}}"))), "limitInUse", "limitInUse");
         as(anna);
-        body(transportApi.leave(visitId, new GameTransportService.Leave(null, null)));
-        body(transportApi.stations(rideId, new GameTransportService.Stations(2)));
+        body(transportApi.leave(visitId, new GameTransportService.Leave(null, null, null)));
+        assertEquals(7, refusal(transportApi.stations(rideId, new GameTransportService.Stations(2, 6)), "changed")
+                .get("errors").get(0).get("entry").get("stations").asInt());
+        body(transportApi.stations(rideId, new GameTransportService.Stations(2, 7)));
+        // The page of another account on the same phone.
+        refusal(transportApi.enter(new GameTransportService.Enter("taxi", null, null, null, "other-account", null,
+                null, carl.id())), "otherMember");
     }
 
 }

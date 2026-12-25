@@ -165,7 +165,8 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
     }
 
     private long enter(GameMember member, String type) throws Exception {
-        return transport.enter(member, new GameTransportService.Enter(type, null, null, null, key(), null)).entryId();
+        return transport.enter(member, new GameTransportService.Enter(type, null, null, null, key(), null,
+                null, null)).entryId();
     }
 
     private void leave(GameMember member, long id) throws Exception {
@@ -173,7 +174,9 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
     }
 
     private void stations(GameMember member, long id, Integer stations) throws Exception {
-        transport.changeStations(member, id, new GameTransportService.Stations(stations));
+        Integer shown = transport.own(member).members().getFirst().entries().stream()
+                .filter(entry -> entry.id() == id).findFirst().orElseThrow().stations();
+        transport.changeStations(member, id, new GameTransportService.Stations(stations, shown));
     }
 
     private long add(Game game, GameMember member, String type, Instant from, Instant to) throws Exception {
@@ -437,7 +440,7 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
         down(600);
         seconds(5);
         leave(game.anna(), ride);
-        transport.leave(game.ben(), given, new GameTransportService.Leave(3, null));
+        transport.leave(game.ben(), given, new GameTransportService.Leave(3, null, null));
         leave(game.carl(), entered);
         down(298);
         seconds(1);

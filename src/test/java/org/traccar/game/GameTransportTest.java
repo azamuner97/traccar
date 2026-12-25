@@ -117,7 +117,7 @@ public abstract class GameTransportTest extends GameTestBase {
 
     private static GameTransportService.Enter tap(String type, Integer stations, Instant enteredAt, Instant leftAt,
                                                   GameTransportService.LeaveFirst leave) {
-        return new GameTransportService.Enter(type, stations, time(enteredAt), time(leftAt), key(), leave);
+        return new GameTransportService.Enter(type, stations, time(enteredAt), time(leftAt), key(), leave, null, null);
     }
 
     private long enter(GameMember member, String type) throws Exception {
@@ -209,8 +209,8 @@ public abstract class GameTransportTest extends GameTestBase {
     void aRideIsEnteredAndLeft() throws Exception {
         Game game = game();
         long revision = memberRevision(game.anna().id());
-        String key = key();
-        var entered = transport.enter(game.anna(), new GameTransportService.Enter(PT, 3, null, null, key, null));
+        var first = new GameTransportService.Enter(PT, 3, null, null, key(), null, null, game.anna().id());
+        var entered = transport.enter(game.anna(), first);
         long id = entered.entryId();
         assertEquals(new GameTransport.EntryView(id, game.anna().id(), PT, clock.instant(), null, 3, 0, null, null,
                 "member", null, null, 1), entry(entered, id));
@@ -224,7 +224,7 @@ public abstract class GameTransportTest extends GameTestBase {
         assertEquals(game.anna().displayName(), entered.members().getFirst().name());
 
         minutes(5);
-        var left = transport.leave(game.anna(), id, new GameTransportService.Leave(4, null));
+        var left = transport.leave(game.anna(), id, new GameTransportService.Leave(4, null, null));
         assertEquals(new GameTransport.EntryView(id, game.anna().id(), PT, ago(5), clock.instant(), 4, 300, null,
                 null, "member", game.anna().displayName(), clock.instant(), 2), entry(left, id));
         assertEquals(4L, total(game, game.anna(), PT).used());
@@ -233,11 +233,10 @@ public abstract class GameTransportTest extends GameTestBase {
         // Both taps sent again change nothing.
         publisher.clear();
         long session = revision(game.session());
-        assertEquals(id, transport.enter(game.anna(), new GameTransportService.Enter(PT, 3, null, null, key, null))
-                .entryId());
+        assertEquals(id, transport.enter(game.anna(), first).entryId());
         minutes(1);
-        assertEquals(entry(left, id), entry(transport.leave(game.anna(), id, new GameTransportService.Leave(9, null)),
-                id));
+        assertEquals(entry(left, id), entry(transport.leave(game.anna(), id,
+                new GameTransportService.Leave(9, null, null)), id));
         assertEquals(session, revision(game.session()));
         assertEquals(List.of(), publisher.events);
         assertEquals(List.of(), publisher.invalidations);
@@ -262,12 +261,13 @@ public abstract class GameTransportTest extends GameTestBase {
         for (GameMember reader : List.of(game.hunter(), game.spectator())) {
             assertStatus(403, () -> enter(reader, TAXI));
             assertStatus(403, () -> leave(reader, ride));
-            assertStatus(403, () -> transport.changeStations(reader, ride, new GameTransportService.Stations(1)));
+            assertStatus(403, () -> transport.changeStations(reader, ride, new GameTransportService.Stations(1, null)));
         }
         // Another member's entry answers like a missing one.
         assertStatus(404, () -> leave(game.ben(), ride));
         assertStatus(404, () -> leave(game.ben(), 987654));
-        assertStatus(404, () -> transport.changeStations(game.ben(), ride, new GameTransportService.Stations(1)));
+        assertStatus(404, () -> transport.changeStations(game.ben(), ride,
+                new GameTransportService.Stations(1, null)));
         assertStatus(404, () -> transport.enter(game.ben(), tap(TAXI, null, null, null,
                 new GameTransportService.LeaveFirst(ride, null))));
     }
@@ -284,7 +284,7 @@ public abstract class GameTransportTest extends GameTestBase {
                 barrier.await();
                 try {
                     return transport.enter(member, new GameTransportService.Enter(TAXI, null, null, null,
-                            same ? key : key(), null)).entryId();
+                            same ? key : key(), null, null, null)).entryId();
                 } catch (GameTransport.Refused refused) {
                     return refused.errors().getFirst().code();
                 }
@@ -365,20 +365,21 @@ public abstract class GameTransportTest extends GameTestBase {
         assertStatus(400, () -> enter(game.anna(), PT, 1000));
         for (String key : new String[] {null, "", "with space", "x".repeat(65)}) {
             assertStatus(400, () -> transport.enter(game.anna(), new GameTransportService.Enter(TAXI, null, null, null,
-                    key, null)));
+                    key, null, null, null)));
         }
         assertStatus(400, () -> transport.enter(game.anna(), new GameTransportService.Enter(TAXI, null, "yesterday",
-                null, key(), null)));
+                null, key(), null, null, null)));
         assertStatus(400, () -> transport.enter(game.anna(), tap(TAXI, null, null, null,
                 new GameTransportService.LeaveFirst(null, null))));
         // A key names one entry of one member.
         String key = key();
-        transport.enter(game.anna(), new GameTransportService.Enter(TAXI, null, null, null, key, null));
+        transport.enter(game.anna(), new GameTransportService.Enter(TAXI, null, null, null, key, null, null, null));
         assertStatus(409, () -> transport.enter(game.ben(), new GameTransportService.Enter(TAXI, null, null, null,
-                key, null)));
+                key, null, null, null)));
         long taxi = transport.own(game.anna()).members().getFirst().entries().getFirst().id();
-        assertStatus(400, () -> transport.leave(game.anna(), taxi, new GameTransportService.Leave(3, null)));
-        assertStatus(400, () -> transport.changeStations(game.anna(), taxi, new GameTransportService.Stations(3)));
+        assertStatus(400, () -> transport.leave(game.anna(), taxi, new GameTransportService.Leave(3, null, null)));
+        assertStatus(400, () -> transport.changeStations(game.anna(), taxi,
+                new GameTransportService.Stations(3, null)));
         assertStatus(400, () -> transport.changeStations(game.anna(), taxi, null));
     }
 
@@ -394,12 +395,12 @@ public abstract class GameTransportTest extends GameTestBase {
         long second = enter(game.anna(), TAXI);
         minutes(10);
         assertRefused("order", () -> transport.leave(game.anna(), second, new GameTransportService.Leave(null,
-                time(ago(10)))));
+                time(ago(10)), null)));
         assertRefused("future", () -> transport.leave(game.anna(), second, new GameTransportService.Leave(null,
-                time(ago(-2)))));
+                time(ago(-2)), null)));
         // The phone saved the tap.
         assertEquals(ago(4), entry(transport.leave(game.anna(), second, new GameTransportService.Leave(null,
-                time(ago(4)))), second).leftAt());
+                time(ago(4)), null)), second).leftAt());
 
         // While the game is stopped, entries stay open and can be left.
         long third = enter(game.anna(), TAXI);
@@ -410,6 +411,52 @@ public abstract class GameTransportTest extends GameTestBase {
         leave(game.anna(), third);
         assertEquals(clock.instant(), entry(game, third).leftAt());
         assertFalse(transport.own(game.anna()).running());
+    }
+
+    /** The phone gave up waiting and saved the tap, but the request still arrives, long after it was sent. */
+    @Test
+    void aTapThatWasOnItsWayForLongKeepsItsTime() throws Exception {
+        Game game = game();
+        String entered = time(clock.instant());
+        var late = new GameTransportService.Enter(BUILDING, null, null, null, key(), null, entered, null);
+        clock.advance(Duration.ofSeconds(45));
+        long visit = transport.enter(game.anna(), late).entryId();
+        assertEquals(clock.instant().minusSeconds(45), entry(game, visit).enteredAt());
+        // The person left 20 s after entering; this tap follows from the queue of the phone.
+        Instant left = clock.instant().minusSeconds(25);
+        transport.leave(game.anna(), visit, new GameTransportService.Leave(null, time(left), null));
+        assertEquals(left, entry(game, visit).leftAt());
+
+        // Up to 15 s the server's own time counts.
+        minutes(1);
+        long ride = transport.enter(game.anna(), new GameTransportService.Enter(PT, 2, null, null, key(), null,
+                time(clock.instant().minusSeconds(15)), null)).entryId();
+        assertEquals(clock.instant(), entry(game, ride).enteredAt());
+        // Leaving late, also with a phone clock that is behind: never before the start.
+        clock.advance(Duration.ofSeconds(40));
+        String tapped = time(clock.instant().minusSeconds(30));
+        long second = transport.enter(game.anna(), new GameTransportService.Enter(PT, 1, null, null, key(),
+                new GameTransportService.LeaveFirst(ride, null), tapped, null)).entryId();
+        assertEquals(clock.instant().minusSeconds(30), entry(game, ride).leftAt());
+        assertEquals(clock.instant().minusSeconds(30), entry(game, second).enteredAt());
+        Instant start = entry(game, second).enteredAt();
+        assertEquals(start.plusMillis(1), entry(transport.leave(game.anna(), second, new GameTransportService.Leave(
+                null, null, time(start.minusSeconds(3)))), second).leftAt());
+        long third = enter(game.anna(), TAXI);
+        clock.advance(Duration.ofSeconds(20));
+        long fourth = transport.enter(game.anna(), new GameTransportService.Enter(PT, null, null, null, key(),
+                new GameTransportService.LeaveFirst(third, null), time(clock.instant().minusSeconds(25)), null))
+                .entryId();
+        assertEquals(entry(game, third).leftAt(), entry(game, fourth).enteredAt());
+        assertEquals(entry(game, third).enteredAt().plusMillis(1), entry(game, third).leftAt());
+    }
+
+    @Test
+    void aTapForAnotherAccountIsRefused() throws Exception {
+        Game game = game();
+        assertRefused("otherMember", () -> transport.enter(game.ben(), new GameTransportService.Enter(TAXI, null, null,
+                null, key(), null, null, game.anna().id())));
+        assertEquals(List.of(), transport.own(game.ben()).members().getFirst().entries());
     }
 
     @Test
@@ -485,25 +532,32 @@ public abstract class GameTransportTest extends GameTestBase {
         assertEquals(1, total(game, game.anna(), PT).missingStations());
         publisher.clear();
         minutes(1);
-        transport.changeStations(game.anna(), id, new GameTransportService.Stations(5));
+        transport.changeStations(game.anna(), id, new GameTransportService.Stations(5, null));
         assertEquals(5, entry(game, id).stations());
         assertEquals(2, entry(game, id).revision());
         assertEquals(game.anna().displayName(), entry(game, id).changedBy());
         assertFalse(events().getLast().data().path("lowered").asBoolean());
-        transport.changeStations(game.anna(), id, new GameTransportService.Stations(3));
+        transport.changeStations(game.anna(), id, new GameTransportService.Stations(3, 5));
         assertTrue(events().getLast().data().path("lowered").asBoolean());
         assertEquals(5, events().getLast().data().path("before").path("stations").asInt());
         assertEquals(3, events().getLast().data().path("entry").path("stations").asInt());
-        // The same number changes nothing.
-        transport.changeStations(game.anna(), id, new GameTransportService.Stations(3));
+        // The same tap again changes nothing.
+        transport.changeStations(game.anna(), id, new GameTransportService.Stations(3, 5));
         assertEquals(3, entry(game, id).revision());
         assertEquals(2, events().size());
-        assertStatus(400, () -> transport.changeStations(game.anna(), id, new GameTransportService.Stations(1000)));
+        assertStatus(400, () -> transport.changeStations(game.anna(), id,
+                new GameTransportService.Stations(1000, 3)));
+        // Someone corrected it since the phone showed 5: this tap does not undo that.
+        assertRefused("changed", () -> transport.changeStations(game.anna(), id,
+                new GameTransportService.Stations(8, 5)));
+        assertRefused("changed", () -> transport.changeStations(game.anna(), id,
+                new GameTransportService.Stations(8, null)));
+        assertEquals(3, entry(game, id).stations());
         // Also after the ride, after the game stopped, and to a missing number.
         minutes(1);
         leave(game.anna(), id);
         stop(game);
-        transport.changeStations(game.anna(), id, new GameTransportService.Stations(null));
+        transport.changeStations(game.anna(), id, new GameTransportService.Stations(null, 3));
         assertNull(entry(game, id).stations());
         assertTrue(events().getLast().data().path("lowered").asBoolean());
     }
@@ -520,7 +574,7 @@ public abstract class GameTransportTest extends GameTestBase {
         assertRefused("caught", () -> enter(game.ben(), TAXI));
         assertRefused("caught", () -> leave(game.anna(), ride));
         assertRefused("caught", () -> transport.changeStations(game.anna(), ride,
-                new GameTransportService.Stations(1)));
+                new GameTransportService.Stations(1, null)));
         // They still see their entries, and leaving again an entry that ended is no error.
         assertEquals(1, transport.own(game.anna()).members().getFirst().entries().size());
         leave(game.ben(), finished);
@@ -715,7 +769,7 @@ public abstract class GameTransportTest extends GameTestBase {
     void changesAreNeverAnnouncedToHunters() throws Exception {
         Game game = game();
         long ride = enter(game.anna(), PT, 2);
-        transport.changeStations(game.anna(), ride, new GameTransportService.Stations(3));
+        transport.changeStations(game.anna(), ride, new GameTransportService.Stations(3, 2));
         minutes(1);
         leave(game.anna(), ride);
         transport.edit(game.session(), ride, edit(3, PT, ago(1), ago(0.5), 3), OPERATOR);
@@ -745,7 +799,7 @@ public abstract class GameTransportTest extends GameTestBase {
         Game game = game();
         long id = enter(game.anna(), PT, 2);
         minutes(3);
-        transport.leave(game.anna(), id, new GameTransportService.Leave(3, null));
+        transport.leave(game.anna(), id, new GameTransportService.Leave(3, null, null));
         for (GameEvent event : events()) {
             JsonNode data = event.data();
             assertEquals(game.anna().id(), data.path("memberId").asLong());
@@ -920,7 +974,7 @@ public abstract class GameTransportTest extends GameTestBase {
 
         minutes(1);
         GameTransport.Change stations = reportedOnce("stations", true, () -> transport.changeStations(anna, first,
-                new GameTransportService.Stations(12)));
+                new GameTransportService.Stations(12, 4)));
         assertFalse(stations.before().usage(anna.id(), PT).over());
         assertTrue(stations.after().usage(anna.id(), PT).over());
         assertEquals(10L, stations.after().usage(anna.id(), PT).exceeded().getFirst().apiAllowed());
@@ -938,11 +992,11 @@ public abstract class GameTransportTest extends GameTestBase {
 
         minutes(1);
         GameTransport.Change left = reportedOnce("leave", true, () -> transport.leave(anna, second,
-                new GameTransportService.Leave(3, null)));
+                new GameTransportService.Leave(3, null, null)));
         assertEquals(15, used(left.after(), anna, PT));
         assertTrue(left.previous().open());
         reportedOnce("correction", true, () -> transport.changeStations(anna, second,
-                new GameTransportService.Stations(2)));
+                new GameTransportService.Stations(2, 3)));
         assertEquals(TAXI, reportedOnce("late", true, () -> saved(anna, TAXI, ago(30), ago(20))).entry().type());
 
         GameTransport.Change edited = reportedOnce("operator", false, () -> transport.edit(game.session(), second,
@@ -968,7 +1022,7 @@ public abstract class GameTransportTest extends GameTestBase {
         // Nothing is reported when nothing changes, or when it is only previewed.
         assertEquals(List.of(), reported(() -> leave(anna, first)));
         assertEquals(List.of(), reported(() -> transport.changeStations(anna, first,
-                new GameTransportService.Stations(12))));
+                new GameTransportService.Stations(12, 4))));
         assertEquals(List.of(), reported(() -> transport.preview(game.session(), new GameTransportService.PreviewInput(
                 null, anna.id(), TAXI, time(ago(10)), time(ago(5)), null, null), OPERATOR)));
     }

@@ -56,17 +56,27 @@ public class GameTransportService {
     public record LeaveFirst(Long entryId, Integer stations) {
     }
 
-    /** A tap on {@code Enter}, now without {@code enteredAt}; {@code leftAt} makes a finished entry. */
+    /**
+     * A tap on {@code Enter}, now without {@code enteredAt}; {@code leftAt} makes a finished entry. {@code tappedAt}
+     * is when the phone was tapped, for a tap that arrives late. {@code memberId} names whom the tap is for: another
+     * account can have signed in on the same phone.
+     */
     public record Enter(String type, Integer stations, String enteredAt, String leftAt, String clientKey,
-                        LeaveFirst leave) {
+                        LeaveFirst leave, String tappedAt, Long memberId) {
     }
 
-    /** A tap on {@code Leave}, now without {@code leftAt}; without {@code stations} their number stays. */
-    public record Leave(Integer stations, String leftAt) {
+    /**
+     * A tap on {@code Leave}, now without {@code leftAt} (see {@code tappedAt} of {@link Enter}); without
+     * {@code stations} their number stays.
+     */
+    public record Leave(Integer stations, String leftAt, String tappedAt) {
     }
 
-    /** The number of stations of an entry; null when it is missing. */
-    public record Stations(Integer stations) {
+    /**
+     * The number of stations of an entry, and the one the phone showed before; null when it is missing. Another
+     * stored number means that someone corrected it meanwhile, or that this tap is older than a later one.
+     */
+    public record Stations(Integer stations, Integer expectedStations) {
     }
 
     /** An operator's new entry; without {@code leftAt} it is open. */
@@ -323,6 +333,11 @@ public class GameTransportService {
                 && !time.isAfter(now.plusSeconds(GameTransport.FUTURE_TOLERANCE_SECONDS)) ? now : time;
     }
 
+    /** When a tap for now happened: at its arrival, unless it was on its way for long. */
+    private static Instant tapped(Instant tappedAt, Instant now) {
+        return tappedAt != null && tappedAt.isBefore(now.minusSeconds(GameTransport.TAP_SECONDS)) ? tappedAt : now;
+    }
+
     private static boolean late(Instant time, Instant now) {
         return time.plusSeconds(GameTransport.LATE_SECONDS).isBefore(now);
     }
@@ -451,7 +466,11 @@ public class GameTransportService {
         String key = clientKey(input.clientKey());
         Instant enteredAt = GameTime.parseOptional(input.enteredAt(), "enteredAt");
         Instant leftAt = GameTime.parseOptional(input.leftAt(), "leftAt");
+        Instant tappedAt = GameTime.parseOptional(input.tappedAt(), "tappedAt");
         Long leaveId = input.leave() == null ? null : required(input.leave().entryId(), "leave.entryId");
+        if (input.memberId() != null && input.memberId() != owner.id()) {
+            throw new GameTransport.Refused(GameTransport.OTHER_MEMBER, "Another account is signed in");
+        }
         return transactions.write(transaction -> {
             long sessionId = owner.gameSessionId();
             GameMember member = lock(transaction, owner);
@@ -463,7 +482,7 @@ public class GameTransportService {
             GameTransportCounter before = GameTransportRepository.counter(transaction, sessionId, member);
             activeType(before, type);
             Instant now = transaction.now();
-            Instant start = enteredAt == null ? now : present(enteredAt, now);
+            Instant start = enteredAt == null ? tapped(tappedAt, now) : present(enteredAt, now);
             List<GameTransport.Refusal> errors = new ArrayList<>();
 
             GameTransport.Entry endedPrevious = null;
@@ -473,6 +492,9 @@ public class GameTransportService {
                 GameTransport.Entry open = owned(transaction, member, leaveId);
                 Integer count = stations(open.type(), input.leave().stations());
                 if (open.open()) {
+                    if (enteredAt == null && !start.isAfter(open.enteredAt())) {
+                        start = open.enteredAt().plusMillis(1);
+                    }
                     if (start.isAfter(open.enteredAt())) {
                         ended = open.with(open.type(), open.enteredAt(), start,
                                 count == null ? open.stations() : count);
@@ -520,6 +542,7 @@ public class GameTransportService {
         participant(owner);
         Integer count = input == null ? null : input.stations();
         Instant leftAt = input == null ? null : GameTime.parseOptional(input.leftAt(), "leftAt");
+        Instant tappedAt = input == null ? null : GameTime.parseOptional(input.tappedAt(), "tappedAt");
         return transactions.write(transaction -> {
             long sessionId = owner.gameSessionId();
             GameMember member = lock(transaction, owner);
@@ -530,10 +553,12 @@ public class GameTransportService {
             }
             inGame(transaction, member);
             GameTransportCounter before = GameTransportRepository.counter(transaction, sessionId, member);
+            Instant now = transaction.now();
+            Instant tapped = tapped(tappedAt, now);
             GameTransport.Entry entry = previous.with(previous.type(), previous.enteredAt(),
-                    leftAt == null ? GameTransportRepository.leaveTime(transaction, previous)
-                            : present(leftAt, transaction.now()), count == null ? previous.stations() : count);
-            if (leftAt != null) {
+                    leftAt == null ? GameTransportRepository.leaveTime(previous, tapped) : present(leftAt, now),
+                    count == null ? previous.stations() : count);
+            if (leftAt != null || tapped.isBefore(now)) {
                 refuse(check(before.without(entryId), entry));
             }
             String actor = member.displayName();
@@ -546,10 +571,14 @@ public class GameTransportService {
         });
     }
 
-    /** A participant corrects the number of stations of an open or finished ride; null means missing. */
+    /**
+     * A participant corrects the number of stations of an open or finished ride; null means missing. It is refused
+     * if another number than the one they saw is stored.
+     */
     public OwnDocument changeStations(GameMember owner, long entryId, Stations input) throws Exception {
         participant(owner);
         Integer count = required(input, "Stations").stations();
+        Integer expected = input.expectedStations();
         return transactions.write(transaction -> {
             long sessionId = owner.gameSessionId();
             GameMember member = lock(transaction, owner);
@@ -563,6 +592,9 @@ public class GameTransportService {
             }
             inGame(transaction, member);
             GameTransportCounter before = GameTransportRepository.counter(transaction, sessionId, member);
+            if (!Objects.equals(previous.stations(), expected)) {
+                throw outdated(before, entryId);
+            }
             String actor = member.displayName();
             GameTransport.Entry entry = GameTransportRepository.update(transaction, sessionId,
                     previous.with(previous.type(), previous.enteredAt(), previous.leftAt(), count), actor);

@@ -76,6 +76,7 @@ public final class GameTransport {
     public static final String LIMIT_IN_USE = "limitInUse";
     public static final String GAME_STOPPED = "gameStopped";
     public static final String DECIDED = "decided";
+    public static final String OTHER_MEMBER = "otherMember";
 
     /** The states of a violation. */
     public static final String WAITING = "waiting";
@@ -86,6 +87,11 @@ public final class GameTransport {
     public static final int MAX_STATIONS = 999;
     /** A time up to this far ahead counts as now; the clocks of phones differ. */
     public static final int FUTURE_TOLERANCE_SECONDS = 60;
+    /**
+     * A tap for now that arrives within this time counts from its arrival, a later one from the phone's time of the
+     * tap: that time is only as exact as the phone's idea of the server's clock.
+     */
+    public static final int TAP_SECONDS = 15;
     /** A tap that arrives later than this after its time is {@code late} in its event. */
     public static final int LATE_SECONDS = 60;
 

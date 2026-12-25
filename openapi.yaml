@@ -5832,9 +5832,9 @@ paths:
       operationId: enterGameTransport
       summary: A player or supporter enters a ride or building (API 22)
       description: >-
-        Refusals: notRunning, future, order, overlap, openEntry, inactive and caught. A clientKey that already made an
-        entry of the member answers the current state with that entry's entryId, before any refusal; one of another
-        member's entry answers 409. leave ends the open entry at the same moment, all or nothing; an entry it names
+        Refusals: notRunning, future, order, overlap, openEntry, inactive, caught and otherMember. A clientKey that
+        already made an entry of the member answers the current state with that entry's entryId, before any refusal
+        but otherMember; one of another member's entry answers 409. leave ends the open entry at the same moment, all or nothing; an entry it names
         that has ended already stays as it is. Spectators and hunters get 403.
       tags: [Game Members]
       requestBody:
@@ -5864,7 +5864,7 @@ paths:
       summary: A player or supporter leaves (API 22)
       description: >-
         Works while the game is stopped too. An entry that has ended already stays as it is and is answered. Refusals:
-        caught, and for leftAt future, order and overlap. Another member's entry answers 404.
+        caught, and for leftAt or a late tap future, order and overlap. Another member's entry answers 404.
       tags: [Game Members]
       requestBody:
         content:
@@ -5889,8 +5889,9 @@ paths:
       operationId: changeGameTransportStations
       summary: A player or supporter corrects the number of stations of an own ride, open or finished (API 22)
       description: >-
-        Works while the game is stopped too. The only refusal is caught. Another member's entry answers 404, an entry
-        of another type than publicTransport 400.
+        Works while the game is stopped too. Refusals: caught, and changed if another number than expectedStations is
+        stored; the same number as the stored one changes nothing. Another member's entry answers 404, an entry of
+        another type than publicTransport 400.
       tags: [Game Members]
       requestBody:
         required: true
@@ -9813,6 +9814,18 @@ components:
             stations:
               type: [integer, 'null']
               description: Its number of stations; unchanged when it is missing
+        tappedAt:
+          description: >-
+            When the phone was tapped, for a tap without enteredAt: it counts instead of now if the request arrives
+            more than 15 s later
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        memberId:
+          description: Whom the tap is for; refused with otherMember if another account is signed in
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
     GameTransportLeave:
       type: object
       properties:
@@ -9827,6 +9840,13 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
+        tappedAt:
+          description: >-
+            When the phone was tapped, for a tap without leftAt: it counts instead of now if the request arrives more
+            than 15 s later
+          oneOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
     GameTransportStations:
       type: object
       properties:
@@ -9835,6 +9855,11 @@ components:
           minimum: 0
           maximum: 999
           description: Null when the number is missing
+        expectedStations:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 999
+          description: The number the phone showed before; null when it was missing
     GameTransportAdd:
       type: object
       required: [memberId, type, enteredAt, clientKey]
@@ -9945,14 +9970,15 @@ components:
               code:
                 type: string
                 enum: [notRunning, future, order, overlap, openEntry, inactive, caught, changed, noLimit, limitInUse,
-                  gameStopped, decided]
+                  gameStopped, decided, otherMember]
                 description: >-
                   notRunning: the game did not run at the time of entering. future: a time lies more than 60 s ahead.
                   order: the end is not after the start. overlap and openEntry: another entry (entry) lies in this
                   time, or is still open. inactive: the type is off. caught: the member is out of the game. changed:
-                  the entry has a newer revision (entry). noLimit: a joker of a type without a limit for the member.
+                  the entry has a newer revision, or another number of stations than expected (entry). noLimit: a joker of a type without a limit for the member.
                   limitInUse: the limit of a type with entries or jokers cannot change. gameStopped: a penalty can
                   start only while the game runs. decided: nobody has to decide about the violation any more.
+                  otherMember: the tap is for another member than the account that is signed in.
               message:
                 type: string
               entry:
