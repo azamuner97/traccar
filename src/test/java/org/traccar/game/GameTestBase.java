@@ -436,6 +436,14 @@ public abstract class GameTestBase {
         return member;
     }
 
+    /**
+     * Settles every queued push without sending it: the tests of a class share a database, and granted jokers queue
+     * pushes, which an outbox that sends all queued pushes would find.
+     */
+    protected void settlePushes() throws SQLException {
+        execute("UPDATE tc_game_push_outbox SET status = 'sent' WHERE status = 'queued'");
+    }
+
     /** Makes the controller lease active under {@code epoch}, and {@code session}'s game the running one. */
     protected void lease(long session, long epoch) throws SQLException {
         execute("DELETE FROM tc_game_controller WHERE id = 1");

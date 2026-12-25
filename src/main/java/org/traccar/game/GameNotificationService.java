@@ -31,9 +31,10 @@ import java.util.UUID;
  * <p>Audiences: {@code session} alerts reach every member, {@code hunters}/{@code nonHunters} a role
  * group (spectators count as hunters), {@code user} alerts one player, supporter or hunter about their own tracker
  * ({@code gpsSilent}: no location from it for a while; {@code playingFieldChanged}: its geofence is new, changed or
- * gone; hunter proximity alerts, {@code hunterPositionsReceived} and the alerts about transport and buildings only a
- * player or supporter), and live-recipient alerts one recipient about another participant whose positions they
- * receive. {@link GameNotices} writes the alerts that the server sends by itself.
+ * gone; {@code jokerGranted}: new jokers, a hunter's in the hunters' pool; hunter proximity alerts,
+ * {@code hunterPositionsReceived} and the alerts about transport and buildings only a player or supporter), and
+ * live-recipient alerts one recipient about another participant whose positions they receive. {@link GameNotices}
+ * writes the alerts that the server sends by itself.
  */
 @Singleton
 public class GameNotificationService {
@@ -51,6 +52,11 @@ public class GameNotificationService {
     public static final String TRANSPORT_PENALTY_ENDED = "transportPenaltyEnded";
     public static final String TRANSPORT_JOKER_GRANTED = "transportJokerGranted";
     public static final String TRANSPORT_REMINDER = "transportReminder";
+    /**
+     * From the server: an operator granted jokers, to their holder (a player or supporter), or speedhunt jokers, to
+     * every hunter of the pool. Limit jokers have {@link #TRANSPORT_JOKER_GRANTED}.
+     */
+    public static final String JOKER_GRANTED = "jokerGranted";
     private static final Set<String> PARTICIPANT_TYPES = Set.of(
             HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED, TRANSPORT_PENALTY_STARTED,
             TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED, TRANSPORT_REMINDER);
@@ -66,7 +72,7 @@ public class GameNotificationService {
             "participantProximityEnter", "participantProximityExit", "participantProximityConsequence",
             HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED, "gpsSilent",
             "playingFieldChanged", TRANSPORT_PENALTY_STARTED, TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED,
-            TRANSPORT_REMINDER);
+            TRANSPORT_REMINDER, JOKER_GRANTED);
     private static final Set<String> LIVE_RECIPIENT_TYPES = Set.of(
             LIVE_PING_RECEIVED, LIVE_PING_ENDED, "livePingTargetsChanged");
     private static final Map<String, String> LIVE_AUDIENCES = Map.of(

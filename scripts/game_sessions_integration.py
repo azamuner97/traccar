@@ -609,6 +609,17 @@ def audit_requests(game, tool_source):
         audit_tool_requests(tool_source, game)
 
 
+def granted_alerts(game, key):
+    """The texts of the member's alerts about granted jokers, without their time; each has its push."""
+    items = [item for item in api.page(game.id, game.credentials[key], limit=500)["items"]
+             if item["type"] == "jokerGranted"]
+    for item in items:
+        assert item["recipientMemberId"] == item["sourceMemberId"] == game.member_id(key), item
+        assert api.sql(f"SELECT subject FROM tc_game_push_outbox WHERE gamesessionid={game.id}"
+                       f" AND recipientmemberid={game.member_id(key)} AND alertid='{item['id']}'") == "Jokers", item
+    return [item["message"].split("] ", 1)[1] for item in items]
+
+
 def audit_jokers(game):
     """Get hunter positions jokers: grants, reservations, consumption, over-allocation and release."""
     change = f"/game-sessions/{game.id}/jokers/change"
@@ -678,7 +689,10 @@ def audit_jokers(game):
     game.effects(operations=[{"type": "release", "memberId": game.member_id("anna")}], expected=409)
     kinds = game.ledger("hunterPositions")
     assert kinds[:7] == ["release", "reserve", "grant", "overuse", "use", "reserve", "grant"], kinds
+    told = granted_alerts(game, "anna")
+    assert told[-1].startswith("You have 2 more jokers to get the "), told
     game.change("anna", "hunterPositions", -1)
+    assert granted_alerts(game, "anna") == told, "jokers taken back are not told"
     game.reconcile()
 
 
@@ -698,8 +712,12 @@ def audit_speedhunt_jokers(game):
     assert pool["overAllocated"] == pool_before["overAllocated"] + 1 and pool["available"] == 0, pool
     game.end_run("ben", "completed")
     assert game.ledger("speedhunt")[0] == "overuse"
-    # The following audits ping too: leave jokers in the pool.
-    game.change(None, "speedhunt", 5)
+    # The following audits ping too: leave jokers in the pool. Every hunter is told about them, and nobody else.
+    told, others = granted_alerts(game, "hunter"), granted_alerts(game, "anna")
+    receipt = game.change(None, "speedhunt", 5)
+    assert granted_alerts(game, "hunter") == told + [
+        f"Your group has 5 more speedhunt jokers. {receipt['available']} available."], granted_alerts(game, "hunter")
+    assert granted_alerts(game, "anna") == others, "the hunters' pool is private"
     game.reconcile()
 
 

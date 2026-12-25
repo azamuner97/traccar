@@ -5013,7 +5013,8 @@ paths:
         hitchhiking and building), with the quantity in the unit of the type's limit; the answer is then their row
         (GameTransportJokers). They extend the limit per game at once and are never reserved or booked as used. A
         grant needs an active type with a limit per game for the member (422 noLimit); a revocation above
-        available answers 409.
+        available answers 409. Every grant is told to the holder, or for the pool to every hunter, by an alert with a
+        push (jokerGranted, for limit jokers transportJokerGranted); a revocation is not.
       tags: [Game Effects]
       requestBody:
         required: true
@@ -10612,7 +10613,7 @@ components:
         (speedhunt; participantProximityConsequence to hunters only), user (geofenceExit, liveTrackingStarted,
         liveTrackingStopped, liveTrackingTargetsChanged, participantProximityEnter, participantProximityExit,
         participantProximityConsequence, hunterProximityEnter, hunterProximityClear, gpsSilent,
-        playingFieldChanged, hunterPositionsReceived, transportPenaltyStarted, transportPenaltyEnded,
+        playingFieldChanged, jokerGranted, hunterPositionsReceived, transportPenaltyStarted, transportPenaltyEnded,
         transportJokerGranted, transportReminder; recipientMemberId equals sourceMemberId and is a player,
         supporter or hunter, for hunterPositionsReceived and the transport types a player or supporter, for hunterProximityEnter and
         hunterProximityClear a player or supporter: the hunter proximity joker's holder) and liveHunter,
@@ -10629,7 +10630,9 @@ components:
         (subject "Hunter positions"). The server writes and pushes some alerts itself, without a delivery (API 22):
         transportPenaltyStarted and transportPenaltyEnded tell a player or supporter that a penalty for an exceeded
         limit started, and that the last one ended (subject "Live tracking"); transportJokerGranted that they got limit
-        jokers (subject "Transport and buildings"); and livePingReceived and livePingEnded tell hunters and spectators
+        jokers (subject "Transport and buildings"); jokerGranted that an operator granted them other jokers, or tells
+        every hunter that the pool got speedhunt jokers, how many and how many are available (subject "Jokers"); and
+        livePingReceived and livePingEnded tell hunters and spectators
         of a penalty, when its first position reached the hunters and when no penalty of the person reaches them any
         more. The Tool sends none of these for a live upload with purpose penalty. transportReminder reminds a player
         or supporter about a ride or building visit: the server sends and pushes it (subject "Transport and buildings")

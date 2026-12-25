@@ -40,10 +40,16 @@ public final class GameJokerEvents {
     private GameJokerEvents() {
     }
 
-    /** "break joker of 10 min", "2 fake ping jokers", inside a sentence. */
+    /** "one break joker of 10 min", "2 fake ping jokers", inside a sentence. */
     private static String joker(GameTransaction transaction, long sessionId, String type, int durationSeconds,
                                 int quantity) throws SQLException {
-        String count = quantity == 1 ? "one " : quantity + " ";
+        return (quantity == 1 ? "one " : quantity + " ") + noun(transaction, sessionId, type, durationSeconds,
+                quantity);
+    }
+
+    /** "break joker of 10 min", or "fake ping jokers" for a {@code quantity} of several, inside a sentence. */
+    static String noun(GameTransaction transaction, long sessionId, String type, int durationSeconds,
+                       int quantity) throws SQLException {
         String noun = quantity == 1 ? "joker" : "jokers";
         String text = switch (type) {
             case GameJokerRepository.HUNTER_POSITIONS -> noun + " to get the "
@@ -52,10 +58,11 @@ public final class GameJokerEvents {
                     + GameMemberRepository.hunters(transaction, sessionId, "hunter") + " ping " + noun;
             case GameJokerRepository.FAKE_PING -> "fake ping " + noun;
             case GameJokerRepository.BREAK -> "break " + noun;
-            case GameJokerRepository.HUNTER_PROXIMITY -> "hunter proximity " + noun;
+            case GameJokerRepository.HUNTER_PROXIMITY ->
+                    GameMemberRepository.hunters(transaction, sessionId, "hunter") + " proximity " + noun;
             default -> "speedhunt " + noun;
         };
-        return count + text + (durationSeconds == GameJokerRepository.UNTIMED ? ""
+        return text + (durationSeconds == GameJokerRepository.UNTIMED ? ""
                 : " of " + GameBreakEvents.minutes(Instant.EPOCH, Instant.EPOCH.plusSeconds(durationSeconds))
                         + " min");
     }

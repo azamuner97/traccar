@@ -525,7 +525,7 @@ public class GameJokerService {
      * Grants (positive quantity) or revokes (negative) unused jokers; revoking never takes used or reserved ones.
      * Timed types change the inventory of one duration ({@link Change}): a grant needs a duration or a default in the
      * settings, a hunter proximity joker grant also an alert radius, and a revocation needs a duration while the
-     * member holds unused jokers of several.
+     * member holds unused jokers of several. A grant is told to the holder, or to every hunter for the pool.
      */
     public Inventory change(long sessionId, Change change, String actor) throws Exception {
         quantity(change);
@@ -569,7 +569,12 @@ public class GameJokerService {
             transaction.bumpSession();
             notifyOwners(transaction, sessionId, change.memberId() == null ? Set.of() : Set.of(change.memberId()),
                     change.memberId() == null);
-            return inventory(transaction, sessionId, change.memberId(), type, duration);
+            Inventory inventory = inventory(transaction, sessionId, change.memberId(), type, duration);
+            if (change.quantity() > 0) {
+                GameNotices.jokersGranted(transaction, publisher, sessionId, change.memberId(), type, duration,
+                        change.quantity(), inventory.available());
+            }
+            return inventory;
         });
     }
 

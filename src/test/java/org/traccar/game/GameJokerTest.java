@@ -432,6 +432,101 @@ public abstract class GameJokerTest extends GameTestBase {
         assertReconciled(session);
     }
 
+    // Notices -----------------------------------------------------------------------------------------------
+
+    /** The texts of the alerts a member sees, without their time. */
+    private List<String> told(long session, GameMember member) throws Exception {
+        return new GameNotificationService(transactions, publisher).list(session, null, null, 0, member).items()
+                .stream().map(item -> item.message().replaceFirst("^\\[\\d\\d:\\d\\d:\\d\\d] ", "")).toList();
+    }
+
+    private void huntersGroup(long session, String name) throws Exception {
+        long group = insert("INSERT INTO tc_groups (name) VALUES (?)", name);
+        execute("INSERT INTO tc_game_session_groups (gamesessionid, groupid, purpose, state)"
+                + " VALUES (?, ?, 'hunter', 'active')", session, group);
+    }
+
+    @Test
+    void grantedJokersAreToldToTheirHolderWithAPush() throws Exception {
+        long session = running("{\"break_duration_minutes\": 20, \"hunter_proximity_radius_m\": 150,"
+                + " \"hunter_proximity_duration_minutes\": 5}");
+        GameMember anna = bound(session, "player");
+        GameMember ben = bound(session, "supporter");
+        GameMember hunter = bound(session, "hunter");
+        GameMember spectator = bound(session, "spectator");
+        publisher.clear();
+        grant(session, anna, GameJokerRepository.BREAK, 2);
+        assertEquals(1, publisher.pushes.size());
+        assertEquals(1, number("SELECT COUNT(*) FROM tc_game_push_outbox WHERE id = ? AND userid = ?"
+                + " AND subject = 'Jokers' AND deliveryrowid IS NULL", publisher.pushes.getFirst(), anna.userId()));
+        assertEquals(Set.of(anna.id()), publisher.topic(GamePublisher.NOTIFICATIONS).getFirst().members());
+        change(session, anna, GameJokerRepository.BREAK, 1, 600);
+        grant(session, anna, GameJokerRepository.BREAK, 1);
+        grant(session, anna, GameJokerRepository.HUNTER_PROXIMITY, 1);
+        huntersGroup(session, "Tschugger");
+        grant(session, anna, GameJokerRepository.HUNTER_PROXIMITY, 1);
+        grant(session, anna, GameJokerRepository.HUNTER_POSITIONS, 1);
+        grant(session, anna, GameJokerRepository.GROUP_HUNTER_PING, 2);
+        grant(session, ben, GameJokerRepository.FAKE_PING, 3);
+        // The count is of the jokers of the same duration, as in the app.
+        assertEquals(List.of("You have 2 more break jokers of 20 min. 2 available.",
+                "You have 1 more break joker of 10 min. 1 available.",
+                "You have 1 more break joker of 20 min. 3 available.",
+                "You have 1 more hunter proximity joker of 5 min. 1 available.",
+                "You have 1 more Tschugger proximity joker of 5 min. 2 available.",
+                "You have 1 more joker to get the Tschugger positions. 1 available.",
+                "You have 2 more group Tschugger ping jokers. 2 available."), told(session, anna));
+        assertEquals(List.of("You have 3 more fake ping jokers. 3 available."), told(session, ben));
+        assertEquals(List.of(), told(session, hunter));
+        assertEquals(List.of(), told(session, spectator));
+        assertEquals(List.of("jokerGranted"), strings("SELECT DISTINCT type FROM tc_game_notifications"
+                + " WHERE gamesessionid = ?", session));
+
+        // Jokers taken back and refused grants are not told.
+        publisher.clear();
+        grant(session, ben, GameJokerRepository.FAKE_PING, -1);
+        assertStatus(409, () -> grant(session, ben, GameJokerRepository.FAKE_PING, -5));
+        assertStatus(400, () -> change(session, ben, GameJokerRepository.FAKE_PING, 1, 600));
+        assertEquals(List.of(), publisher.pushes);
+        assertEquals(1, told(session, ben).size());
+
+        // Without an account there is nobody to tell; the grant counts all the same.
+        members.unbindAccount(session, ben.id());
+        publisher.clear();
+        assertEquals(3, change(session, ben, GameJokerRepository.FAKE_PING, 1, null).available());
+        assertEquals(List.of(), publisher.pushes);
+    }
+
+    @Test
+    void newSpeedhuntJokersAreToldToEveryHunterOfThePool() throws Exception {
+        long session = running(SETTINGS);
+        GameMember anna = bound(session, "player");
+        GameMember first = bound(session, "hunter");
+        GameMember second = bound(session, "hunter");
+        GameMember retired = bound(session, "hunter");
+        GameMember spectator = bound(session, "spectator");
+        plan(session, "hunter");
+        members.retire(session, retired.id());
+        publisher.clear();
+        grant(session, null, GameJokerRepository.SPEEDHUNT, 3);
+        // One announcement and one batch of pushes for all of them.
+        assertEquals(2, publisher.pushes.size());
+        assertEquals(List.of(Set.of(first.id(), second.id())), publisher.topic(GamePublisher.NOTIFICATIONS).stream()
+                .map(GamePublisher.Invalidation::members).toList());
+        assertNotNull(hunt(first, GameRequest.STATIC_PING, anna));
+        grant(session, null, GameJokerRepository.SPEEDHUNT, 1);
+        grant(session, null, GameJokerRepository.SPEEDHUNT, -2);
+        // The joker held for the open request is not available.
+        for (GameMember hunter : List.of(first, second)) {
+            assertEquals(List.of("Your group has 3 more speedhunt jokers. 3 available.",
+                    "Your group has 1 more speedhunt joker. 3 available."), told(session, hunter));
+        }
+        assertEquals(List.of(), told(session, anna));
+        assertEquals(List.of(), told(session, spectator));
+        assertEquals(4, number("SELECT COUNT(*) FROM tc_game_push_outbox WHERE gamesessionid = ?"
+                + " AND subject = 'Jokers'", session));
+    }
+
     // Durations ---------------------------------------------------------------------------------------------
 
     private GameJokerService.Inventory change(long session, GameMember member, String type, int quantity,

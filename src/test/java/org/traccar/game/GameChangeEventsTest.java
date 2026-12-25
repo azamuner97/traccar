@@ -147,6 +147,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
         clock.set(T0);
         execute("UPDATE tc_game_controller SET state = 'free', userid = NULL, instanceid = NULL WHERE id = 1");
         execute("UPDATE tc_game_session_state SET state = 'stopped', runningkey = NULL WHERE runningkey = 1");
+        settlePushes();
         pushError = null;
         publisher.clear();
     }

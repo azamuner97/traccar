@@ -63,7 +63,9 @@ web app pinned by the `traccar-web` submodule.
   circles to hunters and spectators. The Tool also publishes each proximity
   episode's phase and deadline and each participant's monitoring state (outside
   the playing field, stale or missing GPS) under short leases. A participant
-  whose location has not arrived for a while can get a push about it.
+  whose location has not arrived for a while can get a push about it. The server
+  itself tells people with a push about jokers an operator grants them, and all
+  hunters about new speedhunt jokers in their pool.
 - **Drawings.** Drawing access follows session membership. Players, supporters,
   and hunters can opt into sharing within their role. Spectators have read-only
   access to their session's drawings.

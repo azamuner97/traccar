@@ -608,6 +608,7 @@ public abstract class GameEffectsTest extends GameTestBase {
         GameMember unbound = plan(game.session(), "player");
         jokers.change(game.session(), new GameJokerService.Change(game.ben().id(), GameJokerRepository.BREAK, 1,
                 null, null), "Operator");
+        settlePushes();
         String generation = notifications.initialize(game.session()).generation();
         var request = requests.submit(game.ben(), new GameRequestService.Submission(GameRequest.BREAK, null, null,
                 null));
@@ -648,8 +649,8 @@ public abstract class GameEffectsTest extends GameTestBase {
         var replayed = deliver(game.session(), delivery);
         assertEquals(List.of(GamePushOutbox.SENT, GamePushOutbox.FAILED, GamePushOutbox.REJECTED),
                 replayed.pushes().stream().map(GameEffectsService.PushOutcome::status).toList());
-        assertEquals(2, number("SELECT COUNT(*) FROM tc_game_push_outbox WHERE gamesessionid = ?",
-                game.session()));
+        assertEquals(2, number("SELECT COUNT(*) FROM tc_game_push_outbox WHERE gamesessionid = ?"
+                + " AND deliveryrowid IS NOT NULL", game.session()));
 
         // A push whose alert was archived before is not queued again.
         var again = deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null,
@@ -679,6 +680,7 @@ public abstract class GameEffectsTest extends GameTestBase {
 
     @Test
     void aPushLeavesOutThePhoneWhoseAppShowsItsAlert() throws Exception {
+        settlePushes();
         Game game = game();
         long anna = game.anna().userId();
         long ben = game.ben().userId();

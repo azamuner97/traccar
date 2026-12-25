@@ -31,6 +31,7 @@ final class GameNotices {
     /** What a push notification is titled. */
     static final String LIVE_TRACKING = "Live tracking";
     static final String TRANSPORT = "Transport and buildings";
+    static final String JOKERS = "Jokers";
 
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
@@ -50,11 +51,11 @@ final class GameNotices {
     }
 
     /**
-     * Sends one text about {@code sourceId} to each recipient, as an alert with a push. Must run in a transaction that
-     * holds the session lock, before the source or a recipient is retired in it.
+     * Sends one text about {@code sourceId} (null: about each recipient themselves) to each recipient, as an alert with
+     * a push. Must run in a transaction that holds the session lock, before the source or a recipient is retired in it.
      */
     private static void send(GameTransaction transaction, GamePublisher publisher, long sessionId, String type,
-                             List<GameMember> recipients, long sourceId, String subject, String text)
+                             List<GameMember> recipients, Long sourceId, String subject, String text)
             throws SQLException {
         String generation = GameNotificationService.initialize(transaction, sessionId).generation();
         ZoneId zone = zone(transaction, sessionId);
@@ -67,10 +68,11 @@ final class GameNotices {
                 continue;
             }
             String id = UUID.randomUUID().toString();
+            long source = sourceId == null ? recipient.id() : sourceId;
             GameNotificationService.create(transaction, sessionId, generation, new GameNotificationService.Alert(id,
-                    type, recipient.id() == sourceId ? GameNotificationService.USER
+                    type, recipient.id() == source ? GameNotificationService.USER
                             : GameNotificationService.liveRecipientAudience(recipient.role()), now.toString(),
-                    zone.getId(), message, recipient.id(), sourceId));
+                    zone.getId(), message, recipient.id(), source));
             told.add(recipient.id());
             pushes.add(GamePushOutbox.queue(transaction, sessionId, null, recipient, null, subject, message, id));
         }
@@ -207,6 +209,23 @@ final class GameNotices {
         } + ". " + row.used() + " of " + row.allowed() + " used.";
         person(transaction, publisher, sessionId, memberId, GameNotificationService.TRANSPORT_JOKER_GRANTED,
                 TRANSPORT, text);
+    }
+
+    /**
+     * Tells the holder of {@code quantity} new jokers: "You have 2 more break jokers of 20 min. 3 available."; without
+     * a {@code memberId} every hunter about the pool they share: "Your group has 1 more speedhunt joker. 4 available."
+     * {@code available} counts the unused jokers of this type and duration, the new ones included.
+     */
+    static void jokersGranted(GameTransaction transaction, GamePublisher publisher, long sessionId, Long memberId,
+                              String type, int durationSeconds, int quantity, int available) throws SQLException {
+        List<GameMember> holders = memberId != null
+                ? GameMemberRepository.find(transaction, sessionId, memberId).stream().toList()
+                : GameMemberRepository.list(transaction, sessionId).stream()
+                        .filter(member -> GameMember.HUNTER.equals(member.role())).toList();
+        send(transaction, publisher, sessionId, GameNotificationService.JOKER_GRANTED, holders, null, JOKERS,
+                (memberId == null ? "Your group has " : "You have ") + quantity + " more "
+                        + GameJokerEvents.noun(transaction, sessionId, type, durationSeconds, quantity) + ". "
+                        + available + " available.");
     }
 
 }
