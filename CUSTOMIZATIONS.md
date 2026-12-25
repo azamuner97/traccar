@@ -57,12 +57,13 @@ web app pinned by the `traccar-web` submodule.
 - **Alerts and proximity.** The server archives game alerts by audience and
   queues native pushes. A phone whose open app already shows an alert gets no
   push of it; for that, a push waits 3 seconds while an app or browser of the
-  account is connected. Proximity can temporarily grant players and supporters
-  read access to nearby peers' trackers and show anonymous location circles to
-  hunters and spectators. The Tool also publishes each proximity episode's
-  phase and deadline and each participant's monitoring state (outside the
-  playing field, stale or missing GPS) under short leases. A participant whose
-  location has not arrived for a while can get a push about it.
+  account is connected. Several accounts get their pushes at the same time, one
+  account's go out in order. Proximity can temporarily grant players and
+  supporters read access to nearby peers' trackers and show anonymous location
+  circles to hunters and spectators. The Tool also publishes each proximity
+  episode's phase and deadline and each participant's monitoring state (outside
+  the playing field, stale or missing GPS) under short leases. A participant
+  whose location has not arrived for a while can get a push about it.
 - **Drawings.** Drawing access follows session membership. Players, supporters,
   and hunters can opt into sharing within their role. Spectators have read-only
   access to their session's drawings.

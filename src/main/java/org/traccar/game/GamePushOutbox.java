@@ -28,8 +28,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +44,10 @@ import java.util.concurrent.TimeUnit;
  * rows whose attempt outcome is unknown become {@code uncertain} and are never retried, because a repeated push could
  * reach the recipient twice. A repeated delivery ID never queues its pushes again ({@link GameEffectsService}). A push
  * that failed or became uncertain has a {@code push} event in the transaction that records it.
+ *
+ * <p>The push service takes about half a second for each push, so several accounts get theirs at the same time, and an
+ * alert to everybody does not reach the last phone much later than the first. An account's own pushes go out one
+ * after the other, in order.
  *
  * <p>The phone app shows a push that arrives while it is open as a bar of its own, below the banner with the same
  * text. The open app therefore reports the alerts it shows ({@link #shown}), and an alert's push waits a moment for
@@ -62,6 +69,8 @@ public class GamePushOutbox {
 
     /** How long a push waits for an open app to report its alert ({@link #shown}). */
     private static final Duration WAIT = Duration.ofSeconds(3);
+    /** How many accounts get a push at the same time. */
+    private static final int SENDERS = 8;
 
     /** Delivers pushes to an account's phones. */
     @FunctionalInterface
@@ -98,6 +107,13 @@ public class GamePushOutbox {
         thread.setDaemon(true);
         return thread;
     });
+    private final ExecutorService senders = Executors.newFixedThreadPool(SENDERS, runnable -> {
+        Thread thread = new Thread(runnable, "game-push-sender");
+        thread.setDaemon(true);
+        return thread;
+    });
+    /** The last push handed to the senders for each account that still has one there. */
+    private final Map<Long, CompletableFuture<Void>> last = new ConcurrentHashMap<>();
     /** The phones (push tokens) on whose screen an alert was, for as long as its push may still wait. */
     private final Cache<ShownAlert, Set<String>> shown = CacheBuilder.newBuilder()
             .expireAfterWrite(Duration.ofMinutes(1)).maximumSize(10_000).build();
@@ -175,55 +191,82 @@ public class GamePushOutbox {
     }
 
     /**
-     * Sends the given queued pushes in the background, in order. An alert's push to an account with a connected app
-     * waits {@link #WAIT}, so that an open app can report the alert first; every other push goes at once.
+     * Sends the given queued pushes in the background, those of one account in order. An alert's push to an account
+     * with a connected app waits {@link #WAIT}, so that an open app can report the alert first; every other push goes
+     * at once.
      */
     public void dispatch(List<Long> ids) {
         if (!ids.isEmpty()) {
-            executor.submit(() -> ids.forEach(id -> {
-                if (mayBeShown(id)) {
-                    executor.schedule(() -> attempt(id), wait.toMillis(), TimeUnit.MILLISECONDS);
-                } else {
-                    attempt(id);
-                }
-            }));
+            executor.execute(() -> ids.forEach(this::dispatch));
         }
     }
 
-    private boolean mayBeShown(long id) {
+    private void dispatch(long id) {
+        Long userId = null;
+        boolean mayBeShown = false;
         try {
-            return transactions.read(transaction -> transaction.first(ROWS + " WHERE id = ?", GamePushOutbox::row, id))
-                    .filter(row -> row.alertId() != null && row.userId() != null && sender.connected(row.userId()))
-                    .isPresent();
+            Row row = transactions.read(transaction ->
+                    transaction.first(ROWS + " WHERE id = ?", GamePushOutbox::row, id)).orElse(null);
+            if (row != null && row.userId() != null) {
+                userId = row.userId();
+                mayBeShown = row.alertId() != null && sender.connected(userId);
+            }
         } catch (Exception error) {
             LOGGER.warn("Game push {} could not be read; it does not wait", id, error);
-            return false;
+        }
+        Long account = userId;
+        if (mayBeShown) {
+            executor.schedule(() -> handOver(id, account), wait.toMillis(), TimeUnit.MILLISECONDS);
+        } else {
+            handOver(id, account);
         }
     }
 
-    /** Sends every queued push in the background. */
+    /** Has a sender attempt the push, after the pushes of the same account that were handed over before it. */
+    private void handOver(long id, Long userId) {
+        if (userId == null) {
+            senders.execute(() -> attempt(id));
+            return;
+        }
+        // Also after an attempt that broke off with an error, or the account would get no push any more.
+        CompletableFuture<Void> next = last.compute(userId, (account, previous) ->
+                (previous == null ? CompletableFuture.<Void>completedFuture(null) : previous)
+                        .handleAsync((done, error) -> {
+                            attempt(id);
+                            return null;
+                        }, senders));
+        next.whenComplete((done, error) -> {
+            last.remove(userId, next);
+            if (error != null) {
+                LOGGER.warn("Game push {} broke off", id, error);
+            }
+        });
+    }
+
+    /** Sends every queued push in the background, those of one account in order. */
     public void dispatchQueued() {
-        executor.submit(this::sendQueued);
+        executor.execute(() -> queued().forEach(row -> handOver(row.id(), row.userId())));
     }
 
-    /** Sends every queued push on the calling thread; returns how many were attempted. */
+    /** Sends every queued push on the calling thread, one after the other; returns how many were attempted. */
     public int sendQueued() {
-        List<Long> ids;
-        try {
-            ids = transactions.read(transaction -> transaction.list(
-                    "SELECT id FROM tc_game_push_outbox WHERE status = ? ORDER BY id", rows -> rows.getLong(1),
-                    QUEUED));
-        } catch (Exception error) {
-            LOGGER.warn("Game push outbox scan failed", error);
-            return 0;
-        }
         int attempted = 0;
-        for (long id : ids) {
-            if (attempt(id)) {
+        for (Row row : queued()) {
+            if (attempt(row.id())) {
                 attempted += 1;
             }
         }
         return attempted;
+    }
+
+    private List<Row> queued() {
+        try {
+            return transactions.read(transaction -> transaction.list(
+                    ROWS + " WHERE status = ? ORDER BY id", GamePushOutbox::row, QUEUED));
+        } catch (Exception error) {
+            LOGGER.warn("Game push outbox scan failed", error);
+            return List.of();
+        }
     }
 
     /** Marks pushes interrupted by a restart as uncertain; they are never retried. */

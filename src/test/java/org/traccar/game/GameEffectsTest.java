@@ -13,6 +13,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -717,6 +720,78 @@ public abstract class GameEffectsTest extends GameTestBase {
         awaitSent(unreported);
         assertEquals(List.of(game.anna().userId() + ":traccar:wait-1[]",
                 game.anna().userId() + ":traccar:wait-3"), sent.subList(2, sent.size()));
+    }
+
+    /** Queues a push without an alert, and answers its row. */
+    private long plainPush(Game game, GameMember member, String message) throws Exception {
+        return deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null, null,
+                List.of(new GameEffectsService.PushInput(member.id(), null, message, null, null)), null, null,
+                null)).pushes().getFirst().id();
+    }
+
+    @Test
+    void severalAccountsGetTheirPushesAtTheSameTime() throws Exception {
+        Game game = game();
+        // Each push ends only once the other account's is under way too.
+        CountDownLatch together = new CountDownLatch(2);
+        GamePushOutbox parallel = new GamePushOutbox(transactions,
+                (userId, notificator, subject, message, shownOn) -> {
+                    together.countDown();
+                    if (!together.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("The other account had to wait");
+                    }
+                    return 0;
+                }, () -> publisher, Duration.ZERO);
+        long anna = plainPush(game, game.anna(), "Both");
+        long ben = plainPush(game, game.ben(), "Both");
+        parallel.dispatch(List.of(anna, ben));
+        awaitSent(anna);
+        awaitSent(ben);
+    }
+
+    @Test
+    void anAccountsPushesGoOutOneAfterTheOther() throws Exception {
+        Game game = game();
+        AtomicInteger underWay = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        GamePushOutbox ordered = new GamePushOutbox(transactions,
+                (userId, notificator, subject, message, shownOn) -> {
+                    most.accumulateAndGet(underWay.incrementAndGet(), Math::max);
+                    // The first takes longest, so that a later one would overtake it.
+                    Thread.sleep(message.equals("0") ? 200 : 5);
+                    sent.add(message);
+                    underWay.decrementAndGet();
+                    if (message.equals("1")) {
+                        throw new AssertionError("Broke off");
+                    }
+                    return 0;
+                }, () -> publisher, Duration.ZERO);
+        List<Long> rows = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            rows.add(plainPush(game, game.anna(), String.valueOf(i)));
+        }
+        ordered.dispatch(rows.subList(0, 3));
+        ordered.dispatch(rows.subList(3, 6));
+        awaitSent(rows.getLast());
+        // One that broke off does not hold up those after it.
+        assertEquals(List.of("0", "1", "2", "3", "4", "5"), sent);
+        assertEquals(1, most.get());
+        assertEquals(1, ordered.markInterrupted());
+    }
+
+    @Test
+    void pushesLeftQueuedByARestartAreSentInOrder() throws Exception {
+        Game game = game();
+        long first = plainPush(game, game.anna(), "First");
+        long second = plainPush(game, game.anna(), "Second");
+        long other = plainPush(game, game.ben(), "Other");
+        outbox.dispatchQueued();
+        awaitSent(first);
+        awaitSent(second);
+        awaitSent(other);
+        String anna = game.anna().userId() + ":";
+        assertEquals(List.of(anna + "traccar:First", anna + "traccar:Second"),
+                sent.stream().filter(line -> line.startsWith(anna)).toList());
     }
 
     @Test
