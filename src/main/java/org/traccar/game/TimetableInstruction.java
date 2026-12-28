@@ -28,8 +28,8 @@ import java.util.regex.Pattern;
  * {@code 2H}; {@code p} names all three), and the real position to the remaining audiences;</li>
  * <li>anything else is invalid, including {@code lat,lon|b}.</li>
  * </ul>
- * Content is trimmed. Unlike the Tool, the server also accepts lowercase target codes and stores every valid cell
- * in its canonical spelling ({@code P} → {@code p}, {@code 2h} → {@code 2H}, {@code 47.1 , 8.5 | 2p} →
+ * Content is trimmed and letter case doesn't matter, as in the Tool. Every valid cell is stored in its canonical
+ * spelling ({@code P} → {@code p}, {@code 2h} → {@code 2H}, {@code 47.1 , 8.5 | 2p} →
  * {@code 47.1,8.5|2P}, {@code 47.1,8.5|P} → {@code 47.1,8.5|p}); coordinate numbers keep their digits.
  */
 public record TimetableInstruction(Kind kind, String canonical, List<String> audiences, Double latitude,

@@ -9995,7 +9995,8 @@ components:
         of the game state or of the timetable execution toggle invalidates `game-status`. Changes that only some
         members' "Now" fields show (a manual or geofence live upload toward players or supporters, a live hunter
         relay, a one-off relay delivery, a proximity phase or monitoring change, a lease that expires) invalidate
-        `game-status` for those members and the spectators only, never for hunters. The "Now" fields hold stable
+        `game-status` for those members and the spectators only, never for hunters. A penalty that starts or ends
+        also invalidates it for hunters, unless a break withholds the penalty from them. The "Now" fields hold stable
         values only (phases, absolute deadlines, booleans), never a lease expiry, so a lease renewal changes no
         hash.
       properties:
@@ -10510,7 +10511,9 @@ components:
           $ref: '#/components/schemas/NullableId'
         liveShares:
           type: array
-          description: One per participant whose positions reach the hunters live, ordered by member
+          description: >-
+            One per participant whose positions reach the hunters live, plus one per penalty (API 22), ordered by
+            member
           items:
             $ref: '#/components/schemas/GameLiveShare'
     GameSpectatorView:
