@@ -164,7 +164,7 @@ public abstract class GameJokerTest extends GameTestBase {
 
         grant(session, anna, GameJokerRepository.HUNTER_POSITIONS, 1);
         long rejected = submit(anna, GameRequest.HUNTER_POSITIONS, null).id();
-        requests.decide(session, rejected, "reject", "No", null);
+        requests.decide(session, rejected, "reject", GameText.of("No", null), null);
         long cancelled = submit(anna, GameRequest.HUNTER_POSITIONS, null).id();
         assertStatus(403, () -> requests.cancel(ben, cancelled));
         assertEquals(GameRequest.CANCELLED, requests.cancel(anna, cancelled).status());
@@ -179,6 +179,84 @@ public abstract class GameJokerTest extends GameTestBase {
                 Set.of(anna.id()))));
     }
 
+    private static List<String> texts(GameRequest request) {
+        return java.util.Arrays.asList(request.status(), request.message(), request.messageDe());
+    }
+
+    /** What a member reads when the server refuses a call. */
+    private static GameErrors.Refusal refused(org.junit.jupiter.api.function.Executable executable) {
+        return assertInstanceOf(GameErrors.Refusal.class,
+                assertThrows(WebApplicationException.class, executable).getResponse().getEntity());
+    }
+
+    @Test
+    void requestersReadAnswersInBothLanguages() throws Exception {
+        long session = running(SETTINGS);
+        GameMember anna = bound(session, "player");
+        GameMember hunter = bound(session, "hunter");
+        GameMember spectator = bound(session, "spectator");
+        grant(session, anna, GameJokerRepository.HUNTER_POSITIONS, 1);
+        grant(session, null, GameJokerRepository.SPEEDHUNT, 1);
+
+        long waiting = submit(anna, GameRequest.HUNTER_POSITIONS, null).id();
+        assertEquals(java.util.Arrays.asList("pending", null, null), texts(requests.list(anna, 0).getFirst()));
+        requests.decide(session, waiting, "await", GameText.of("Waiting", "Wartet"), "Only for the operator");
+        assertEquals(List.of("pending", "Waiting", "Wartet"), texts(requests.list(anna, 0).getFirst()));
+        requests.decide(session, waiting, "approve", null, null);
+        assertEquals(java.util.Arrays.asList("approved", null, null), texts(requests.list(anna, 0).getFirst()));
+        requests.decide(session, waiting, "reject", GameText.of("No", "Nein"), null);
+        assertEquals(List.of("rejected", "No", "Nein"), texts(requests.list(anna, 0).getFirst()));
+
+        // A text without a German version stays English for everyone.
+        long failed = submit(anna, GameRequest.HUNTER_POSITIONS, null).id();
+        deliver(session, List.of(new GameRequestService.Completion(failed, GameRequest.FAILED, "Broken", null)));
+        assertEquals(java.util.Arrays.asList("failed", "Broken", null), texts(requests.list(anna, 0).getFirst()));
+        long sent = submit(anna, GameRequest.HUNTER_POSITIONS, null).id();
+        requests.claim(session, sent, EPOCH);
+        deliver(session, List.of(new GameRequestService.Completion(sent, GameRequest.SUCCEEDED, "Sent", "Gesendet",
+                "detail")));
+        assertEquals(List.of("succeeded", "Sent", "Gesendet"), texts(requests.list(anna, 0).getFirst()));
+
+        // What the server itself ends reads in both languages too; hunters get no text in either.
+        long hunt = hunt(hunter, GameRequest.STATIC_PING, anna).id();
+        requests.decide(session, hunt, "await", GameText.of("Waiting", "Wartet"), null);
+        assertEquals(java.util.Arrays.asList("pending", null, null), texts(requests.list(hunter, 0).getFirst()));
+        assertEquals(List.of("pending", "Waiting", "Wartet"), texts(requests.list(spectator, 0).getFirst()));
+        requests.cancel(hunter, hunt);
+        assertEquals(List.of("cancelled", "Cancelled by the requester", "Selbst abgebrochen"),
+                texts(requests.list(spectator, 0).getFirst()));
+        grant(session, anna, GameJokerRepository.HUNTER_POSITIONS, 1);
+        submit(anna, GameRequest.HUNTER_POSITIONS, null);
+        apply(session, new GameOperation.Catch(anna.id(), null));
+        assertEquals(List.of("cancelled", "You are out of the game", "Du bist nicht mehr im Spiel"),
+                texts(requests.list(anna, 0).getFirst()));
+    }
+
+    @Test
+    void membersReadRefusalsInBothLanguages() throws Exception {
+        long session = running("{\"pings_per_speedhunt\": 3}");
+        GameMember anna = bound(session, "player");
+        GameMember hunter = bound(session, "hunter");
+
+        assertEquals(new GameErrors.Refusal("No joker of this type is available", "Du hast keinen solchen Joker mehr"),
+                refused(() -> submit(anna, GameRequest.HUNTER_POSITIONS, null)));
+        assertEquals(new GameErrors.Refusal("No break joker is available", "Du hast keinen Pausen-Joker mehr"),
+                refused(() -> submit(anna, GameRequest.BREAK, null)));
+        assertEquals("Es ist kein Speedhunt-Joker mehr übrig; frag die Spielleitung nach weiteren",
+                refused(() -> hunt(hunter, GameRequest.STATIC_PING, anna)).messageDe());
+        assertEquals("Du kannst keine Joker einsetzen",
+                refused(() -> submit(hunter, GameRequest.BREAK, null)).messageDe());
+        assertEquals("Diese Anfrage gibt es nicht mehr", refused(() -> requests.cancel(anna, 999999)).messageDe());
+        assertEquals("Diese Planung gibt es nicht mehr", refused(() -> jokers.cancel(anna, 999999)).messageDe());
+        grant(session, anna, GameJokerRepository.FAKE_PING, 1);
+        assertEquals("Eine Speedhunt hat 3 Pings; wähl einen davon", refused(() -> submit(anna, GameRequest.FAKE_PING,
+                "{\"pingNumber\": 4, \"latitude\": 47, \"longitude\": 8}")).messageDe());
+        grant(session, anna, GameJokerRepository.HUNTER_POSITIONS, 1);
+        submit(anna, GameRequest.HUNTER_POSITIONS, null);
+        assertEquals("Du hast für diesen Joker schon eine offene Anfrage",
+                refused(() -> submit(anna, GameRequest.HUNTER_POSITIONS, null)).messageDe());
+    }
+
     @Test
     void requestsAreAuthorizedFromMembershipAndRefusedWhileNoToolRunsTheGame() throws Exception {
         long session = session(SETTINGS);
@@ -188,8 +266,8 @@ public abstract class GameJokerTest extends GameTestBase {
         GameMember foreign = bound(session(), "player");
         grant(session, anna, GameJokerRepository.HUNTER_POSITIONS, 1);
 
-        assertEquals(GameRequestService.NOT_RUNNING, message(() -> submit(anna, GameRequest.HUNTER_POSITIONS,
-                null)));
+        assertEquals(GameRequestService.NOT_RUNNING.english(),
+                message(() -> submit(anna, GameRequest.HUNTER_POSITIONS, null)));
         lease(session(), EPOCH);
         assertStatus(409, () -> hunt(hunter, GameRequest.STATIC_PING, anna));
         lease(session, EPOCH);
@@ -205,7 +283,8 @@ public abstract class GameJokerTest extends GameTestBase {
         assertStatus(400, () -> requests.submit(hunter, new GameRequestService.Submission(GameRequest.STATIC_PING,
                 foreign.id(), 1L, null)));
         long revision = members.get(session, anna.id()).stateRevision();
-        assertEquals(GameRequestService.STALE, message(() -> requests.submit(hunter,
+        assertEquals(GameRequestService.STALE.english(),
+                message(() -> requests.submit(hunter,
                 new GameRequestService.Submission(GameRequest.TERMINATE, anna.id(), revision - 1, null))));
 
         // A member without a tracker uses no jokers.
@@ -255,7 +334,7 @@ public abstract class GameJokerTest extends GameTestBase {
         assertTrue(requests.list(ben, 0).isEmpty());
         assertNull(requests.list(anna, 0).getFirst().detail());
 
-        assertEquals(Boolean.TRUE, requests.decide(session, terminate.id(), "await", "Waiting", null)
+        assertEquals(Boolean.TRUE, requests.decide(session, terminate.id(), "await", GameText.of("Waiting", null), null)
                 .approvalRequired());
         assertEquals(GameRequest.APPROVED, requests.decide(session, terminate.id(), "approve", null, null).status());
         assertStatus(409, () -> requests.decide(session, terminate.id(), "await", null, null));
@@ -303,13 +382,13 @@ public abstract class GameJokerTest extends GameTestBase {
         GameMember hunter = bound(session, "hunter");
         publisher.clear();
 
-        assertEquals(GameRequestService.NO_SPEEDHUNT_JOKER,
+        assertEquals(GameRequestService.NO_SPEEDHUNT_JOKER.english(),
                 message(() -> hunt(hunter, GameRequest.STATIC_PING, anna)));
         grant(session, null, GameJokerRepository.SPEEDHUNT, 1);
         assertEquals(Set.of(hunter.id()), publisher.topic(GamePublisher.JOKERS).getLast().members());
         var request = hunt(hunter, GameRequest.LIVE_PING, anna);
-        assertEquals(GameRequestService.NO_SPEEDHUNT_JOKER, message(() -> hunt(hunter, GameRequest.STATIC_PING,
-                ben)));
+        assertEquals(GameRequestService.NO_SPEEDHUNT_JOKER.english(),
+                message(() -> hunt(hunter, GameRequest.STATIC_PING, ben)));
         succeed(session, request.id());
         assertEquals(1, pool(session).reserved());
         assertTrue(jokers.pool(session).reservations().getFirst().armed());
@@ -337,8 +416,8 @@ public abstract class GameJokerTest extends GameTestBase {
         GameMember carla = bound(noLive, "player");
         GameMember hugo = bound(noLive, "hunter");
         grant(noLive, null, GameJokerRepository.SPEEDHUNT, 1);
-        assertEquals(GameRequestService.LIVE_DURATION_REQUIRED, message(() -> hunt(hugo, GameRequest.LIVE_PING,
-                carla)));
+        assertEquals(GameRequestService.LIVE_DURATION_REQUIRED.english(),
+                message(() -> hunt(hugo, GameRequest.LIVE_PING, carla)));
     }
 
     @Test
@@ -351,8 +430,8 @@ public abstract class GameJokerTest extends GameTestBase {
             grant(session, null, GameJokerRepository.SPEEDHUNT, 5);
             apply(session, ping(anna, 1, GameState.REAL), new GameOperation.RunEnded(anna.id(),
                     GameState.TERMINATED, null));
-            assertEquals(GameRequestService.REPEAT_SPEEDHUNT, message(() -> hunt(hunter, GameRequest.STATIC_PING,
-                    anna, "{\"confirmConsecutive\": true}")));
+            assertEquals(GameRequestService.REPEAT_SPEEDHUNT.english(), message(() -> hunt(hunter,
+                    GameRequest.STATIC_PING, anna, "{\"confirmConsecutive\": true}")));
         }
         long session = running("{\"limit_enforcement\": \"warn\"}");
         GameMember anna = bound(session, "player");
@@ -396,15 +475,20 @@ public abstract class GameJokerTest extends GameTestBase {
         // While any speedhunt runs, the target and everybody else get the same answer.
         long upload = apply(session, new GameOperation.LiveUploadStarted(GameState.SPEEDHUNT_PING, anna.id(), null,
                 true, true, true, 30, null, null, null, null, true, null, null)).results().getFirst().id();
-        assertEquals(GameRequestService.BREAK_UNAVAILABLE, message(() -> submit(anna, GameRequest.BREAK, null)));
-        assertEquals(GameRequestService.BREAK_UNAVAILABLE, message(() -> submit(ben, GameRequest.BREAK, null)));
+        assertEquals(GameRequestService.BREAK_UNAVAILABLE.english(),
+                message(() -> submit(anna, GameRequest.BREAK, null)));
+        assertEquals(GameRequestService.BREAK_UNAVAILABLE.english(),
+                message(() -> submit(ben, GameRequest.BREAK, null)));
         apply(session, new GameOperation.LiveUploadEnded(upload, null), ping(anna, 1, GameState.REAL));
-        assertEquals(GameRequestService.BREAK_UNAVAILABLE, message(() -> submit(anna, GameRequest.BREAK, null)));
-        assertEquals(GameRequestService.BREAK_UNAVAILABLE, message(() -> submit(ben, GameRequest.BREAK, null)));
+        assertEquals(GameRequestService.BREAK_UNAVAILABLE.english(),
+                message(() -> submit(anna, GameRequest.BREAK, null)));
+        assertEquals(GameRequestService.BREAK_UNAVAILABLE.english(),
+                message(() -> submit(ben, GameRequest.BREAK, null)));
         // A planned break may be requested meanwhile: it waits at its start while a speedhunt runs.
         var planned = submit(ben, GameRequest.BREAK, "{\"startsAt\": \"" + clock.instant().plusSeconds(3600)
                 + "\"}");
-        assertEquals(GameRequestService.BREAK_OVERLAP, message(() -> submit(ben, GameRequest.BREAK,
+        assertEquals(GameRequestService.BREAK_OVERLAP.english(),
+                message(() -> submit(ben, GameRequest.BREAK,
                 "{\"startsAt\": \"" + clock.instant().plusSeconds(3700) + "\"}")));
         apply(session, new GameOperation.RunEnded(anna.id(), GameState.TERMINATED, null));
 
@@ -438,6 +522,11 @@ public abstract class GameJokerTest extends GameTestBase {
     private List<String> told(long session, GameMember member) throws Exception {
         return new GameNotificationService(transactions, publisher).list(session, null, null, 0, member).items()
                 .stream().map(item -> item.message().replaceFirst("^\\[\\d\\d:\\d\\d:\\d\\d] ", "")).toList();
+    }
+
+    private List<String> toldInGerman(long session, GameMember member) throws Exception {
+        return new GameNotificationService(transactions, publisher).list(session, null, null, 0, member).items()
+                .stream().map(item -> item.messageDe().replaceFirst("^\\[\\d\\d:\\d\\d:\\d\\d] ", "")).toList();
     }
 
     private void huntersGroup(long session, String name) throws Exception {
@@ -477,6 +566,14 @@ public abstract class GameJokerTest extends GameTestBase {
                 "You have 1 more joker to get the Tschugger positions. 1 available.",
                 "You have 2 more group Tschugger ping jokers. 2 available."), told(session, anna));
         assertEquals(List.of("You have 3 more fake ping jokers. 3 available."), told(session, ben));
+        assertEquals(List.of("Du hast 2 weitere Pausen-Joker à 20 Minuten. 2 verfügbar.",
+                "Du hast 1 weiteren Pausen-Joker à 10 Minuten. 1 verfügbar.",
+                "Du hast 1 weiteren Pausen-Joker à 20 Minuten. 3 verfügbar.",
+                "Du hast 1 weiteren Joker für eine Nähewarnung vor den Jäger à 5 Minuten. 1 verfügbar.",
+                "Du hast 1 weiteren Joker für eine Nähewarnung vor den Tschugger à 5 Minuten. 2 verfügbar.",
+                "Du hast 1 weiteren Joker für die Positionen der Tschugger. 1 verfügbar.",
+                "Du hast 2 weitere Gruppen-Ping-Joker für die Positionen der Tschugger. 2 verfügbar."),
+                toldInGerman(session, anna));
         assertEquals(List.of(), told(session, hunter));
         assertEquals(List.of(), told(session, spectator));
         assertEquals(List.of("jokerGranted"), strings("SELECT DISTINCT type FROM tc_game_notifications"
@@ -520,6 +617,8 @@ public abstract class GameJokerTest extends GameTestBase {
         for (GameMember hunter : List.of(first, second)) {
             assertEquals(List.of("Your group has 3 more speedhunt jokers. 3 available.",
                     "Your group has 1 more speedhunt joker. 3 available."), told(session, hunter));
+            assertEquals(List.of("Deine Gruppe hat 3 weitere Speedhunt-Joker. 3 verfügbar.",
+                    "Deine Gruppe hat 1 weiteren Speedhunt-Joker. 3 verfügbar."), toldInGerman(session, hunter));
         }
         assertEquals(List.of(), told(session, anna));
         assertEquals(List.of(), told(session, spectator));
@@ -718,7 +817,8 @@ public abstract class GameJokerTest extends GameTestBase {
         assertEquals(300, now.parameters().get("durationSeconds").asInt());
         // Its open request counts with that duration in overlap checks.
         change(session, carla, GameJokerRepository.BREAK, 1, 600);
-        assertEquals(GameRequestService.BREAK_OVERLAP, message(() -> submit(carla, GameRequest.BREAK,
+        assertEquals(GameRequestService.BREAK_OVERLAP.english(),
+                message(() -> submit(carla, GameRequest.BREAK,
                 "{\"durationSeconds\": 600, \"startsAt\": \"" + clock.instant().plusSeconds(299) + "\"}")));
         succeed(session, now.id(), new GameOperation.BreakStarted(now.id()));
         var active = state.snapshot(session).breaks().stream().filter(GameState.Break::active).findFirst()
@@ -755,7 +855,8 @@ public abstract class GameJokerTest extends GameTestBase {
         assertEquals(revision, memberRevision(anna.id()));
         assertTrue(publisher.topic(GamePublisher.STATUS).isEmpty());
 
-        assertEquals(GameRequestService.BREAK_OVERLAP, message(() -> submit(anna, GameRequest.BREAK,
+        assertEquals(GameRequestService.BREAK_OVERLAP.english(),
+                message(() -> submit(anna, GameRequest.BREAK,
                 "{\"startsAt\": \"" + start.plusSeconds(300) + "\"}")));
         assertStatus(409, () -> jokers.planBreak(session, anna.id(), start.minusSeconds(300).toString(), null, false,
                 "Operator"));

@@ -283,6 +283,7 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
         assertEquals("user", alert.audience());
         assertEquals(game.anna().id(), alert.sourceMemberId());
         assertEquals("[14:13:00] " + BUILDING_LEFT, alert.message());
+        assertEquals("[14:13:00] Gebäude: noch 2 Minuten.", alert.messageDe());
         assertEquals(1, publisher.pushes.size());
         assertEquals("Transport and buildings|" + alert.message(),
                 text("SELECT CONCAT(subject, '|', message) FROM tc_game_push_outbox WHERE id = ?",
@@ -584,6 +585,8 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
         down(1);
         seconds(1);
         assertReminded(game, game.anna(), STATIONS_TEXT);
+        assertEquals("[14:14:00] Bitte trag die Stationen deiner Fahrt um 14:00 nach.",
+                alerts(game, game.anna()).getLast().messageDe());
         assertEquals(List.of(STATIONS, TIME, LONG), kinds());
         assertEquals(1, marked("openremindedat", visit));
     }
@@ -624,6 +627,12 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
         assertReminded(game, game.anna(), "You have been on public transport since 14:00. Did you forget to leave?");
         assertReminded(game, game.ben(), "You have been in a taxi since 14:00. Did you forget to leave?");
         assertReminded(game, game.carl(), "You have been in a building since 14:00. Did you forget to leave?");
+        assertEquals("[14:05:00] Du bist seit 14:00 mit dem ÖV unterwegs. Hast du vergessen, dich auszutragen?",
+                alerts(game, game.anna()).getLast().messageDe());
+        assertEquals("[14:05:00] Du bist seit 14:00 im Taxi unterwegs. Hast du vergessen, dich auszutragen?",
+                alerts(game, game.ben()).getLast().messageDe());
+        assertEquals("[14:05:00] Du bist seit 14:00 in einem Gebäude. Hast du vergessen, dich auszutragen?",
+                alerts(game, game.carl()).getLast().messageDe());
     }
 
     @Test
@@ -780,20 +789,20 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
         String text = "[14:00:00] Are you in a vehicle? Please register your ride.";
         for (GameMember member : List.of(game.anna(), game.carl())) {
             assertTrue(notifications.create(game.session(), generation, new GameNotificationService.Alert(key(),
-                    "transportReminder", "user", clock.instant().toString(), "Europe/Zurich", text, member.id(),
+                    "transportReminder", "user", clock.instant().toString(), "Europe/Zurich", text, null, member.id(),
                     member.id())).created());
             assertReminded(game, member, "Are you in a vehicle? Please register your ride.");
         }
         for (GameMember member : List.of(game.hunter(), game.spectator())) {
             assertStatus(400, () -> notifications.create(game.session(), generation,
                     new GameNotificationService.Alert(key(), "transportReminder", "user",
-                            clock.instant().toString(), "Europe/Zurich", text, member.id(), member.id())));
+                            clock.instant().toString(), "Europe/Zurich", text, null, member.id(), member.id())));
         }
         assertStatus(400, () -> notifications.create(game.session(), generation, new GameNotificationService.Alert(
-                key(), "transportReminder", "user", clock.instant().toString(), "Europe/Zurich", text,
+                key(), "transportReminder", "user", clock.instant().toString(), "Europe/Zurich", text, null,
                 game.anna().id(), game.ben().id())));
         assertStatus(400, () -> notifications.create(game.session(), generation, new GameNotificationService.Alert(
-                key(), "transportReminder", "session", clock.instant().toString(), "Europe/Zurich", text, null,
+                key(), "transportReminder", "session", clock.instant().toString(), "Europe/Zurich", text, null, null,
                 null)));
     }
 

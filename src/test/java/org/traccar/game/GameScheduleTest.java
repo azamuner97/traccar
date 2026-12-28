@@ -181,13 +181,13 @@ public abstract class GameScheduleTest extends GameTestBase {
 
     private static GameNotificationService.Alert alert(String id) {
         return new GameNotificationService.Alert(id, "speedhunt", "session", "2026-01-01T12:00:00Z", "UTC",
-                "Speedhunt started", null, null);
+                "Speedhunt started", null, null, null);
     }
 
     private static GameNotificationService.Alert alert(String id, String type, String audience, Long recipient,
                                                        Long source) {
         return new GameNotificationService.Alert(id, type, audience, "2026-01-01T12:00:00Z", "Europe/Zurich",
-                "Message " + id, recipient, source);
+                "Message " + id, null, recipient, source);
     }
 
     @Test
@@ -225,26 +225,26 @@ public abstract class GameScheduleTest extends GameTestBase {
         notifications.create(session, state.generation(), alert("one"));
         assertStatus(409, () -> notifications.create(session, state.generation(),
                 new GameNotificationService.Alert("one", "playerCaught", "session", "2026-01-01T12:00:00Z", "UTC",
-                        "Alice was caught", null, null)));
+                        "Alice was caught", null, null, null)));
         assertStatus(400, () -> notifications.list(session, null, "-1", 100, null));
         assertStatus(400, () -> notifications.list(session, null, null, 501, null));
         assertStatus(400, () -> notifications.create(session, state.generation(),
                 new GameNotificationService.Alert("a", "speedhunt", "participants", "2026-01-01T12:00:00Z", "UTC",
-                        "message", null, null)));
+                        "message", null, null, null)));
         assertStatus(400, () -> notifications.create(session, state.generation(),
                 new GameNotificationService.Alert("a", "speedhunt", "session",
-                        clock.instant().plusSeconds(120).toString(), "UTC", "message", null, null)));
+                        clock.instant().plusSeconds(120).toString(), "UTC", "message", null, null, null)));
         assertTrue(notifications.create(session, state.generation(), alert("CaseId")).created());
         assertTrue(notifications.create(session, state.generation(), alert("caseid")).created());
         assertFalse(notifications.create(session, state.generation(), alert("CaseId")).created());
         for (String zone : new String[] {"GMT+02:00", "+02:00", "SystemV/EST5EDT"}) {
             assertStatus(400, () -> notifications.create(session, state.generation(),
                     new GameNotificationService.Alert("invalid", "speedhunt", "session", "2026-01-01T12:00:00Z",
-                            zone, "message", null, null)));
+                            zone, "message", null, null, null)));
         }
         assertStatus(400, () -> notifications.create(session, state.generation(),
                 new GameNotificationService.Alert("invalid", "speedhunt", "session", "1900-01-01T12:00:00Z", "UTC",
-                        "message", null, null)));
+                        "message", null, null, null)));
         assertEquals(3, notifications.list(session, null, null, 100, null).items().size());
     }
 

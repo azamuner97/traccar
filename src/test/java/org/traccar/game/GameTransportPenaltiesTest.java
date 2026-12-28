@@ -304,6 +304,12 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
                 .map(item -> item.message().replaceFirst("^\\[\\d\\d:\\d\\d:\\d\\d] ", "")).toList();
     }
 
+    private void assertToldInGerman(Game game, GameMember member, String... texts) throws Exception {
+        String generation = notifications.initialize(game.session()).generation();
+        assertEquals(List.of(texts), notifications.list(game.session(), generation, null, 100, member).items()
+                .stream().map(item -> item.messageDe().replaceFirst("^\\[\\d\\d:\\d\\d:\\d\\d] ", "")).toList());
+    }
+
     private void assertTold(Game game, GameMember member, String... texts) throws Exception {
         assertEquals(List.of(texts), told(game, member));
     }
@@ -1569,7 +1575,7 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
 
         // The server restarts before the attempt: the push is sent then, once.
         GamePushOutbox.Sender sender = (userId, notificator, subject, message, shownOn) -> {
-            sent.add(userId + ":" + message + ":" + String.join(",", shownOn));
+            sent.add(userId + ":" + message.english() + ":" + String.join(",", shownOn));
             return shownOn.size();
         };
         GamePushOutbox outbox = new GamePushOutbox(transactions, sender, () -> publisher, Duration.ZERO);
@@ -1603,6 +1609,10 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
         seconds(1);
         assertTold(game, game.hunter(), "Live ping from Anna (Player 1): Penalty: public transport.",
                 "Live ping from anna (Supporter 2): Penalty: public transport.");
+        assertToldInGerman(game, game.hunter(), "Live-Ping von Anna (Spieler 1): Strafe: ÖV.",
+                "Live-Ping von anna (Unterstützer 2): Strafe: ÖV.");
+        assertToldInGerman(game, game.anna(), "ÖV: 10 von 9 Stationen. Ein Live-Ping an die Tschugger hat begonnen."
+                + " Er endet, sobald du aussteigst.");
     }
 
     @Test
@@ -1619,6 +1629,10 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
         assertTold(game, game.anna(), "You have 15 more minutes in buildings. 4 of 45 used.",
                 "You have 3 more stations. 4 of 12 used.",
                 "You have 1 more station. 4 of 13 used.", "You have 1 more taxi ride. 0 of 2 used.");
+        assertToldInGerman(game, game.anna(), "Du hast 15 weitere Minuten in Gebäuden. 4 von 45 verbraucht.",
+                "Du hast 3 weitere Stationen. 4 von 12 verbraucht.",
+                "Du hast 1 weitere Station. 4 von 13 verbraucht.",
+                "Du hast 1 weitere Taxi-Fahrt. 0 von 2 verbraucht.");
         assertEquals(List.of("transportJokerGranted"), strings("SELECT DISTINCT type FROM tc_game_notifications"
                 + " WHERE gamesessionid = ?", game.session()));
         assertEquals("Transport and buildings", text("SELECT DISTINCT subject FROM tc_game_push_outbox"

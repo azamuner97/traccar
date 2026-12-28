@@ -82,14 +82,17 @@ public class GameNotificationService {
     public record State(long gameSessionId, String generation, Instant resetAt, long revision) {
     }
 
-    /** An alert as the Tool archives it; {@code occurredAt} is an ISO-8601 instant. */
+    /**
+     * An alert as the Tool archives it; {@code occurredAt} is an ISO-8601 instant. {@code message} is English,
+     * {@code messageDe} the same in German; without it everyone reads {@code message}.
+     */
     public record Alert(String id, String type, String audience, String occurredAt, String timeZone, String message,
-                        Long recipientMemberId, Long sourceMemberId) {
+                        String messageDe, Long recipientMemberId, Long sourceMemberId) {
     }
 
     public record Entry(String id, String type, String audience, Instant occurredAt, String timeZone,
-                        String message, Long recipientMemberId, String recipientLabel, Long sourceMemberId,
-                        String sourceLabel, String generation, Instant createdAt) {
+                        String message, String messageDe, Long recipientMemberId, String recipientLabel,
+                        Long sourceMemberId, String sourceLabel, String generation, Instant createdAt) {
     }
 
     public record Creation(String generation, Entry item, boolean created) {
@@ -122,7 +125,9 @@ public class GameNotificationService {
     static Instant validate(Alert alert, Instant now) {
         if (alert == null || alert.id() == null || !alert.id().matches("[A-Za-z0-9_-]{1,64}")
                 || alert.type() == null || alert.message() == null || alert.message().isBlank()
-                || alert.message().length() > 8192 || alert.timeZone() == null || alert.timeZone().length() > 64
+                || alert.message().length() > 8192
+                || alert.messageDe() != null && (alert.messageDe().isBlank() || alert.messageDe().length() > 8192)
+                || alert.timeZone() == null || alert.timeZone().length() > 64
                 || alert.timeZone().startsWith("SystemV/")
                 || !ZoneId.getAvailableZoneIds().contains(alert.timeZone())) {
             throw GameErrors.invalid("Invalid game notification");
@@ -230,13 +235,14 @@ public class GameNotificationService {
     private static Entry entry(ResultSet rows) throws SQLException {
         return new Entry(rows.getString("alertid"), rows.getString("type"), rows.getString("audience"),
                 GameTime.get(rows, "occurredat"), rows.getString("timezone"), rows.getString("message"),
-                GameTransaction.longOrNull(rows, "recipientmemberid"), rows.getString("recipientlabel"),
+                rows.getString("messagede"), GameTransaction.longOrNull(rows, "recipientmemberid"),
+                rows.getString("recipientlabel"),
                 GameTransaction.longOrNull(rows, "sourcememberid"), rows.getString("sourcelabel"),
                 rows.getString("generation"), GameTime.get(rows, "createdat"));
     }
 
     private static final String ENTRIES = "SELECT alertid, type, audience, occurredat, timezone, message,"
-            + " recipientmemberid, recipientlabel, sourcememberid, sourcelabel, generation, createdat, id"
+            + " messagede, recipientmemberid, recipientlabel, sourcememberid, sourcelabel, generation, createdat, id"
             + " FROM tc_game_notifications";
 
     public Creation create(long sessionId, String expected, Alert alert) throws Exception {
@@ -308,6 +314,7 @@ public class GameNotificationService {
             boolean same = stored.type().equals(alert.type()) && stored.audience().equals(alert.audience())
                     && stored.occurredAt().equals(occurred) && stored.timeZone().equals(alert.timeZone())
                     && stored.message().equals(alert.message())
+                    && java.util.Objects.equals(stored.messageDe(), alert.messageDe())
                     && java.util.Objects.equals(stored.recipientMemberId(), alert.recipientMemberId())
                     && java.util.Objects.equals(stored.sourceMemberId(), alert.sourceMemberId());
             if (!same) {
@@ -317,11 +324,12 @@ public class GameNotificationService {
         }
         transaction.insert("INSERT INTO tc_game_notifications (gamesessionid, generation, alertid, type, audience,"
                 + " recipientmemberid, recipientlabel, sourcememberid, sourcelabel, occurredat, timezone, message,"
-                + " createdat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sessionId, expected, alert.id(),
-                alert.type(), alert.audience(), alert.recipientMemberId(), recipientLabel, alert.sourceMemberId(),
-                sourceLabel, occurred, alert.timeZone(), alert.message(), transaction.now());
+                + " messagede, createdat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sessionId, expected,
+                alert.id(), alert.type(), alert.audience(), alert.recipientMemberId(), recipientLabel,
+                alert.sourceMemberId(), sourceLabel, occurred, alert.timeZone(), alert.message(), alert.messageDe(),
+                transaction.now());
         return new Creation(expected, new Entry(alert.id(), alert.type(), alert.audience(), occurred,
-                alert.timeZone(), alert.message(), alert.recipientMemberId(), recipientLabel,
+                alert.timeZone(), alert.message(), alert.messageDe(), alert.recipientMemberId(), recipientLabel,
                 alert.sourceMemberId(), sourceLabel, expected, transaction.now()), true);
     }
 

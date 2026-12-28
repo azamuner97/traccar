@@ -76,6 +76,12 @@ final class GameTransportPenalties {
         return REASON + GameTransport.label(type);
     }
 
+    /** A {@link #reason} in German: "Strafe: ÖV". */
+    static String germanReason(String reason) {
+        return GameTransport.TYPES.stream().filter(type -> reason(type).equals(reason)).findFirst()
+                .map(type -> "Strafe: " + GameTransport.germanLabel(type)).orElse(reason);
+    }
+
     /** The violation each penalty belongs to, by live upload. */
     static Map<Long, GameTransport.Violation> owners(List<GameTransport.Violation> violations) {
         Map<Long, GameTransport.Violation> result = new HashMap<>();

@@ -20,18 +20,26 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import org.traccar.game.GameMember;
 import org.traccar.game.GameNotificationService;
+import org.traccar.game.GamePushLanguages;
 import org.traccar.game.GamePushOutbox;
+import org.traccar.model.User;
+import org.traccar.storage.query.Columns;
+import org.traccar.storage.query.Condition;
+import org.traccar.storage.query.Request;
 
 /**
  * The game notification journal of data model 2, keyed by game session.
  * Members read the current generation of their own session (resolved from their membership), filtered by their
- * role and member, and report the alerts their phone shows; operators read and archive any session's journal and
- * reset it. {@code GameControllerFilter} fences every operator write.
+ * role and member, and report the alerts and the language their phone shows; operators read and archive any
+ * session's journal and reset it. {@code GameControllerFilter} fences every operator write.
  */
 @Path("game-notifications")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)
 public class GameNotificationResource extends GameApiResource {
+
+    /** A push token: they are stored in one list, separated by commas. */
+    private static final String TOKEN = "[^,\\s]{1,4096}";
 
     public record CreateRequest(Long gameSessionId, String generation, GameNotificationService.Alert alert) {
     }
@@ -43,8 +51,15 @@ public class GameNotificationResource extends GameApiResource {
     public record ShownRequest(String alertId, String token) {
     }
 
+    /** The language the app shows, and the push token of the phone it runs on. */
+    public record LanguageRequest(String language, String token) {
+    }
+
     @Inject
     private GameNotificationService notifications;
+
+    @Inject
+    private GamePushLanguages languages;
 
     @Inject
     private GamePushOutbox outbox;
@@ -84,10 +99,29 @@ public class GameNotificationResource extends GameApiResource {
     public void shown(ShownRequest request) throws Exception {
         caller();
         if (request == null || request.alertId() == null || !request.alertId().matches("[A-Za-z0-9_-]{1,64}")
-                || request.token() == null || !request.token().matches("[^,\\s]{1,4096}")) {
+                || request.token() == null || !request.token().matches(TOKEN)) {
             throw new BadRequestException("alertId and token are required");
         }
         outbox.shown(getUserId(), request.alertId(), request.token());
+    }
+
+    /**
+     * The caller's app on the phone with this push token shows this language, so the phone gets its game pushes in it
+     * ({@link GamePushLanguages}). Also an account that takes part in no game yet can report it; the phone must be
+     * registered for the account.
+     */
+    @POST
+    @Path("language")
+    public void language(LanguageRequest request) throws Exception {
+        if (request == null || request.language() == null || !request.language().matches("[A-Za-z_-]{2,16}")
+                || request.token() == null || !request.token().matches(TOKEN)) {
+            throw new BadRequestException("language and token are required");
+        }
+        User user = storage.getObject(User.class, new Request(
+                new Columns.All(), new Condition.Equals("id", getUserId())));
+        if (user == null || !languages.report(user, request.token(), request.language())) {
+            throw new BadRequestException("The phone is not registered for this account");
+        }
     }
 
     /** Starts the session's first generation; an initialized session keeps its own. */

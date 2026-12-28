@@ -35,6 +35,7 @@ import org.traccar.game.GameResource;
 import org.traccar.game.GameResourceService;
 import org.traccar.game.GameSessionService;
 import org.traccar.game.GameSnapshotService;
+import org.traccar.game.GameText;
 import org.traccar.game.GameTimetableService;
 import org.traccar.game.GameTransportService;
 
@@ -120,7 +121,7 @@ public class GameSessionResource extends GameApiResource {
     public record TestEvent(String message) {
     }
 
-    public record RequestDecision(String decision, String message, String detail) {
+    public record RequestDecision(String decision, String message, String messageDe, String detail) {
     }
 
     /**
@@ -610,7 +611,8 @@ public class GameSessionResource extends GameApiResource {
                                   RequestDecision decision) throws Exception {
         checkOperator();
         required(decision, "Decision required");
-        return json(requests.decide(id, requestId, decision.decision(), decision.message(), decision.detail()));
+        return json(requests.decide(id, requestId, decision.decision(),
+                GameText.of(decision.message(), decision.messageDe()), decision.detail()));
     }
 
     @POST

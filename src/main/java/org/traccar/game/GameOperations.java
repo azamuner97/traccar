@@ -486,7 +486,7 @@ public final class GameOperations {
      */
     private void memberOut(long memberId) throws Exception {
         var settled = GameRequestRepository.cancelOpen(transaction, publisher, session, memberId,
-                GameRequest.CANCELLED, "You are out of the game");
+                GameRequest.CANCELLED, GameRequestService.OUT_OF_GAME);
         if (!settled.members().isEmpty() || settled.pool()) {
             requestsChanged = true;
         }

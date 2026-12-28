@@ -11,9 +11,11 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -24,14 +26,19 @@ import java.util.UUID;
  * after the commit (or after a restart, if it had not been attempted) and skips a phone that shows the alert.
  *
  * <p>They look like the Tool's notices: the text starts with the time in the session's time zone, group names come
- * from the session, and only active members with an account receive one.
+ * from the session, only active members with an account receive one, and each is written in English and German
+ * ({@link GameText}), with the words the web app uses.
  */
 final class GameNotices {
 
     /** What a push notification is titled. */
-    static final String LIVE_TRACKING = "Live tracking";
-    static final String TRANSPORT = "Transport and buildings";
-    static final String JOKERS = "Jokers";
+    static final GameText LIVE_TRACKING = new GameText("Live tracking", "Live-Tracking");
+    static final GameText TRANSPORT = new GameText("Transport and buildings", "Fahrten und Gebäude");
+    static final GameText JOKERS = new GameText("Jokers", "Joker");
+
+    /** What a role without a group is called in German. */
+    private static final Map<String, String> GERMAN_ROLES = Map.of(
+            GameMember.PLAYER, "Spieler", GameMember.SUPPORTER, "Unterstützer", GameMember.HUNTER, "Jäger");
 
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
@@ -55,12 +62,13 @@ final class GameNotices {
      * a push. Must run in a transaction that holds the session lock, before the source or a recipient is retired in it.
      */
     private static void send(GameTransaction transaction, GamePublisher publisher, long sessionId, String type,
-                             List<GameMember> recipients, Long sourceId, String subject, String text)
+                             List<GameMember> recipients, Long sourceId, GameText subject, GameText text)
             throws SQLException {
         String generation = GameNotificationService.initialize(transaction, sessionId).generation();
         ZoneId zone = zone(transaction, sessionId);
         Instant now = transaction.now();
-        String message = "[" + STAMP.format(now.atZone(zone)) + "] " + text;
+        String stamp = "[" + STAMP.format(now.atZone(zone)) + "] ";
+        GameText message = new GameText(stamp + text.english(), stamp + text.german());
         Set<Long> told = new HashSet<>();
         List<Long> pushes = new ArrayList<>();
         for (GameMember recipient : recipients) {
@@ -72,7 +80,7 @@ final class GameNotices {
             GameNotificationService.create(transaction, sessionId, generation, new GameNotificationService.Alert(id,
                     type, recipient.id() == source ? GameNotificationService.USER
                             : GameNotificationService.liveRecipientAudience(recipient.role()), now.toString(),
-                    zone.getId(), message, recipient.id(), source));
+                    zone.getId(), message.english(), message.german(), recipient.id(), source));
             told.add(recipient.id());
             pushes.add(GamePushOutbox.queue(transaction, sessionId, null, recipient, null, subject, message, id));
         }
@@ -85,7 +93,7 @@ final class GameNotices {
 
     /** Tells a player or supporter something about themselves. */
     static void person(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
-                       String type, String subject, String text) throws SQLException {
+                       String type, GameText subject, GameText text) throws SQLException {
         send(transaction, publisher, sessionId, type, GameMemberRepository.find(transaction, sessionId, memberId)
                 .stream().toList(), memberId, subject, text);
     }
@@ -99,15 +107,29 @@ final class GameNotices {
     static void penaltyStarted(GameTransaction transaction, GamePublisher publisher, long sessionId,
                                GameTransport.Violation violation, GameState.LiveUpload upload,
                                GameState.Break pause, boolean breakProtects) throws SQLException {
-        String hunters = GameMemberRepository.hunters(transaction, sessionId, "the hunters");
-        String text = title(violation.type()) + ": " + GameTransport.exceededText(violation.unit(),
-                violation.scope(), violation.used(), violation.allowed()) + ". A live ping to " + hunters
-                + " started. " + (upload.deadline() == null ? "It ends when you leave."
-                        : "It ends at " + clock(transaction, sessionId, upload.deadline()) + ".");
-        if (pause != null) {
-            text += breakProtects ? " Your break hides you from it until "
-                    + clock(transaction, sessionId, pause.deadline()) + "." : " Your break does not hide you from it.";
-        }
+        GameText hunters = hunters(transaction, sessionId);
+        GameText exceeded = GameTransport.exceeded(violation.unit(), violation.scope(), violation.used(),
+                violation.allowed());
+        String deadline = upload.deadline() == null ? null : clock(transaction, sessionId, upload.deadline());
+        String breakEnd = pause == null ? null : clock(transaction, sessionId, pause.deadline());
+        boolean building = GameTransport.BUILDING.equals(violation.type());
+        GameText text = GameText.write(say -> {
+            String result = say.of(title(violation.type()) + ": " + exceeded.english() + ". A live ping to "
+                            + hunters.english() + " started. ",
+                    GameTransport.germanLabel(violation.type()) + ": " + exceeded.german() + ". Ein Live-Ping an "
+                            + hunters.german() + " hat begonnen. ")
+                    + (deadline == null
+                            ? say.of("It ends when you leave.",
+                                    "Er endet, sobald du " + (building ? "rausgehst." : "aussteigst."))
+                            : say.of("It ends at ", "Er endet um ") + deadline + ".");
+            if (pause == null) {
+                return result;
+            }
+            return result + (breakProtects
+                    ? say.of(" Your break hides you from it until ", " Deine Pause schützt dich davor bis ") + breakEnd
+                            + "."
+                    : say.of(" Your break does not hide you from it.", " Deine Pause schützt dich nicht davor."));
+        });
         person(transaction, publisher, sessionId, violation.memberId(),
                 GameNotificationService.TRANSPORT_PENALTY_STARTED, LIVE_TRACKING, text);
     }
@@ -115,10 +137,12 @@ final class GameNotices {
     /** Tells a person that their last penalty ended; {@code tracked}: live tracking still shows them to the hunters. */
     static void penaltyEnded(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
                              boolean tracked) throws SQLException {
-        String hunters = GameMemberRepository.hunters(transaction, sessionId, "the hunters");
+        GameText hunters = hunters(transaction, sessionId);
         person(transaction, publisher, sessionId, memberId, GameNotificationService.TRANSPORT_PENALTY_ENDED,
-                LIVE_TRACKING, "The live ping to " + hunters + " has ended."
-                        + (tracked ? " Another live ping to " + hunters + " still runs." : ""));
+                LIVE_TRACKING, new GameText("The live ping to " + hunters.english() + " has ended."
+                        + (tracked ? " Another live ping to " + hunters.english() + " still runs." : ""),
+                        "Der Live-Ping an " + hunters.german() + " ist beendet."
+                        + (tracked ? " Ein anderer Live-Ping an " + hunters.german() + " läuft noch." : "")));
     }
 
     /**
@@ -128,24 +152,38 @@ final class GameNotices {
     static void penaltyLivePing(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
                                 String reason) throws SQLException {
         List<GameMember> members = GameMemberRepository.list(transaction, sessionId);
-        String name = name(transaction, sessionId, members, memberId);
+        GameText name = name(transaction, sessionId, members, memberId);
         send(transaction, publisher, sessionId, reason == null ? GameNotificationService.LIVE_PING_ENDED
                 : GameNotificationService.LIVE_PING_RECEIVED, members.stream()
                         .filter(member -> GameMember.HUNTER.equals(member.role())
                                 || GameMember.SPECTATOR.equals(member.role())).toList(), memberId, LIVE_TRACKING,
-                reason == null ? "The penalty live ping from " + name + " has ended."
-                        : "Live ping from " + name + ": " + reason + ".");
+                reason == null ? new GameText("The penalty live ping from " + name.english() + " has ended.",
+                                "Der Live-Ping von " + name.german() + " wegen einer Strafe ist beendet.")
+                        : new GameText("Live ping from " + name.english() + ": " + reason + ".",
+                                "Live-Ping von " + name.german() + ": " + GameTransportPenalties.germanReason(reason)
+                                        + "."));
+    }
+
+    /** The hunters as a live ping reaches them: "Tschugger" and "die Tschugger", or the role word without a group. */
+    private static GameText hunters(GameTransaction transaction, long sessionId) throws SQLException {
+        return new GameText(GameMemberRepository.hunters(transaction, sessionId, "the hunters"),
+                "die " + GameMemberRepository.hunters(transaction, sessionId, "Jäger"));
     }
 
     /** A person's name, with their group and number when another active member has the same one, as the Tool does. */
-    private static String name(GameTransaction transaction, long sessionId, List<GameMember> members, long memberId)
+    private static GameText name(GameTransaction transaction, long sessionId, List<GameMember> members, long memberId)
             throws SQLException {
         GameMember person = members.stream().filter(member -> member.id() == memberId).findFirst().orElseThrow();
         boolean shared = members.stream().anyMatch(member -> member.active() && member.id() != memberId
                 && plain(member).equals(plain(person)));
-        return !shared ? person.displayName() : person.displayName() + " ("
-                + GameMemberRepository.groupLabel(GameMemberRepository.groupNames(transaction, sessionId), person)
-                + ")";
+        if (!shared) {
+            return new GameText(person.displayName(), person.displayName());
+        }
+        Map<String, String> groups = GameMemberRepository.groupNames(transaction, sessionId);
+        Map<String, String> german = new HashMap<>(GERMAN_ROLES);
+        german.putAll(groups);
+        return new GameText(person.displayName() + " (" + GameMemberRepository.groupLabel(groups, person) + ")",
+                person.displayName() + " (" + GameMemberRepository.groupLabel(german, person) + ")");
     }
 
     private static String plain(GameMember member) {
@@ -155,7 +193,7 @@ final class GameNotices {
     // Reminders ---------------------------------------------------------------------------------------------
 
     private static void reminder(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
-                                 String text) throws SQLException {
+                                 GameText text) throws SQLException {
         person(transaction, publisher, sessionId, memberId, GameNotificationService.TRANSPORT_REMINDER, TRANSPORT,
                 text);
     }
@@ -164,27 +202,33 @@ final class GameNotices {
     static void timeAlmostUp(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
                              String type, long minutes) throws SQLException {
         reminder(transaction, publisher, sessionId, memberId,
-                title(type) + ": " + GameTransport.amount(GameTransport.MINUTES, minutes) + " left.");
+                new GameText(title(type) + ": " + GameTransport.amount(GameTransport.MINUTES, minutes) + " left.",
+                        GameTransport.germanLabel(type) + ": noch " + minutes + " "
+                                + GameTransport.germanUnit(GameTransport.MINUTES, minutes) + "."));
     }
 
     /** Asks for the number of stations of the ride entered at {@code enteredAt}. */
     static void stationsMissing(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
                                 Instant enteredAt) throws SQLException {
-        reminder(transaction, publisher, sessionId, memberId, "Please enter the number of stations of your ride at "
-                + clock(transaction, sessionId, enteredAt) + ".");
+        String time = clock(transaction, sessionId, enteredAt);
+        reminder(transaction, publisher, sessionId, memberId, new GameText(
+                "Please enter the number of stations of your ride at " + time + ".",
+                "Bitte trag die Stationen deiner Fahrt um " + time + " nach."));
     }
 
     /** "You have been in a building since 14:02. Did you forget to leave?" */
     static void stillOpen(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
                           String type, Instant enteredAt) throws SQLException {
-        String where = switch (type) {
-            case GameTransport.BUILDING -> "in a building";
-            case GameTransport.PUBLIC_TRANSPORT -> "on public transport";
-            case GameTransport.TAXI -> "in a taxi";
-            default -> GameTransport.label(type);
+        GameText where = switch (type) {
+            case GameTransport.BUILDING -> new GameText("in a building", "in einem Gebäude");
+            case GameTransport.PUBLIC_TRANSPORT -> new GameText("on public transport", "mit dem ÖV unterwegs");
+            case GameTransport.TAXI -> new GameText("in a taxi", "im Taxi unterwegs");
+            default -> new GameText(GameTransport.label(type), "per Autostopp unterwegs");
         };
-        reminder(transaction, publisher, sessionId, memberId, "You have been " + where + " since "
-                + clock(transaction, sessionId, enteredAt) + ". Did you forget to leave?");
+        String since = clock(transaction, sessionId, enteredAt);
+        reminder(transaction, publisher, sessionId, memberId, new GameText(
+                "You have been " + where.english() + " since " + since + ". Did you forget to leave?",
+                "Du bist seit " + since + " " + where.german() + ". Hast du vergessen, dich auszutragen?"));
     }
 
     // Jokers ------------------------------------------------------------------------------------------------
@@ -201,14 +245,43 @@ final class GameNotices {
     static void jokerGranted(GameTransaction transaction, GamePublisher publisher, long sessionId, long memberId,
                              int quantity, GameTransport.JokerRow row) throws SQLException {
         String label = GameTransport.label(row.type());
-        String text = "You have " + quantity + " more " + switch (row.unit()) {
+        String english = "You have " + quantity + " more " + switch (row.unit()) {
             case GameTransport.STATIONS -> quantity == 1 ? "station" : "stations";
             case GameTransport.RIDES -> label + (quantity == 1 ? " ride" : " rides");
             default -> (quantity == 1 ? "minute" : "minutes")
                     + (GameTransport.BUILDING.equals(row.type()) ? " in buildings" : " for " + label);
         } + ". " + row.used() + " of " + row.allowed() + " used.";
+        String unit = GameTransport.germanUnit(row.unit(), quantity);
+        String german = "Du hast " + quantity + " weitere " + switch (row.unit()) {
+            case GameTransport.STATIONS -> unit;
+            case GameTransport.RIDES -> GameTransport.germanLabel(row.type()) + "-" + unit;
+            default -> unit + switch (row.type()) {
+                case GameTransport.BUILDING -> " in Gebäuden";
+                case GameTransport.PUBLIC_TRANSPORT -> " für den ÖV";
+                default -> " für " + GameTransport.germanLabel(row.type());
+            };
+        } + ". " + row.used() + " von " + row.allowed() + " verbraucht.";
         person(transaction, publisher, sessionId, memberId, GameNotificationService.TRANSPORT_JOKER_GRANTED,
-                TRANSPORT, text);
+                TRANSPORT, new GameText(english, german));
+    }
+
+    /** "Pausen-Joker à 20 Minuten": what a holder gets, as {@link GameJokerEvents#noun} says it in English. */
+    private static String germanJoker(GameTransaction transaction, long sessionId, String type, int durationSeconds)
+            throws SQLException {
+        String hunters = GameMemberRepository.hunters(transaction, sessionId, "Jäger");
+        String joker = switch (type) {
+            case GameJokerRepository.HUNTER_POSITIONS -> "Joker für die Positionen der " + hunters;
+            case GameJokerRepository.GROUP_HUNTER_PING -> "Gruppen-Ping-Joker für die Positionen der " + hunters;
+            case GameJokerRepository.FAKE_PING -> "Fake-Ping-Joker";
+            case GameJokerRepository.BREAK -> "Pausen-Joker";
+            case GameJokerRepository.HUNTER_PROXIMITY -> "Joker für eine Nähewarnung vor den " + hunters;
+            default -> "Speedhunt-Joker";
+        };
+        if (durationSeconds == GameJokerRepository.UNTIMED) {
+            return joker;
+        }
+        String minutes = GameBreakEvents.minutes(Instant.EPOCH, Instant.EPOCH.plusSeconds(durationSeconds));
+        return joker + " à " + minutes.replace('.', ',') + (minutes.equals("1") ? " Minute" : " Minuten");
     }
 
     /**
@@ -223,9 +296,13 @@ final class GameNotices {
                 : GameMemberRepository.list(transaction, sessionId).stream()
                         .filter(member -> GameMember.HUNTER.equals(member.role())).toList();
         send(transaction, publisher, sessionId, GameNotificationService.JOKER_GRANTED, holders, null, JOKERS,
-                (memberId == null ? "Your group has " : "You have ") + quantity + " more "
+                new GameText((memberId == null ? "Your group has " : "You have ") + quantity + " more "
                         + GameJokerEvents.noun(transaction, sessionId, type, durationSeconds, quantity) + ". "
-                        + available + " available.");
+                        + available + " available.",
+                        (memberId == null ? "Deine Gruppe hat " : "Du hast ") + quantity
+                        + (quantity == 1 ? " weiteren " : " weitere ")
+                        + germanJoker(transaction, sessionId, type, durationSeconds) + ". " + available
+                        + " verfügbar."));
     }
 
 }

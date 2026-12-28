@@ -56,7 +56,12 @@ public class GameJokerService {
     static final int BOUND_FAKES_OVERVIEW = 50;
     /** How long an ended hunter proximity joker stays in the operators' overview. */
     static final long ENDED_HUNTER_PROXIMITY_SECONDS = 3600;
-    public static final String RADIUS_REQUIRED = "Set an alert radius in the game settings first";
+    public static final GameText RADIUS_REQUIRED = new GameText("Set an alert radius in the game settings first",
+            "Es ist noch kein Warnradius eingestellt; frag die Spielleitung");
+    static final GameText INVALID_DURATION = new GameText("A joker duration is a whole number of seconds from 1 to "
+            + GameJokerRepository.MAX_DURATION_SECONDS, "Eine Dauer liegt zwischen 1 Sekunde und 24 Stunden");
+    private static final GameText TOO_LATE = new GameText("This can no longer be cancelled",
+            "Das lässt sich nicht mehr abbrechen");
     public static final String RADIUS_IN_USE = "The alert radius cannot be cleared while members hold, have reserved"
             + " or have on hunter proximity jokers";
 
@@ -218,12 +223,23 @@ public class GameJokerService {
         return GameJokerRepository.HUNTER_PROXIMITY.equals(type) ? "hunter proximity" : type;
     }
 
+    /** The answer to a member who has no joker of a timed type, or none of the duration they chose. */
+    private static GameText noJoker(String type, List<Integer> available) {
+        String german = GameJokerRepository.HUNTER_PROXIMITY.equals(type) ? "Joker für die Nähewarnung"
+                : "Pausen-Joker";
+        if (available.isEmpty()) {
+            return new GameText("No " + label(type) + " joker is available", "Du hast keinen " + german + " mehr");
+        }
+        String choices = choices(available);
+        return new GameText("No " + label(type) + " joker of this duration is available; choose " + choices,
+                "Du hast keinen " + german + " mit dieser Dauer; wähl " + choices);
+    }
+
     /** A duration a client gave: null, or whole seconds from 1 to 24 h (400 otherwise). */
     static Integer durationParameter(Integer durationSeconds) {
         if (durationSeconds != null && (durationSeconds < 1
                 || durationSeconds > GameJokerRepository.MAX_DURATION_SECONDS)) {
-            throw GameErrors.invalid("A joker duration is a whole number of seconds from 1 to "
-                    + GameJokerRepository.MAX_DURATION_SECONDS);
+            throw GameErrors.invalid(INVALID_DURATION);
         }
         return durationSeconds;
     }
@@ -266,17 +282,17 @@ public class GameJokerService {
             if (available.contains(requested) || overAllocate) {
                 return requested;
             }
-            throw GameErrors.conflict(available.isEmpty() ? "No " + label(type) + " joker is available"
-                    : "No " + label(type) + " joker of this duration is available; choose " + choices(available));
+            throw GameErrors.conflict(noJoker(type, available));
         }
         if (available.size() == 1) {
             return available.get(0);
         }
         if (available.size() > 1) {
-            throw GameErrors.conflict("Choose a duration: " + choices(available));
+            throw GameErrors.conflict(new GameText("Choose a duration: " + choices(available),
+                    "Wähl eine Dauer: " + choices(available)));
         }
         if (!overAllocate) {
-            throw GameErrors.conflict("No " + label(type) + " joker is available");
+            throw GameErrors.conflict(noJoker(type, available));
         }
         return defaultDuration(transaction, sessionId, type);
     }
@@ -905,19 +921,20 @@ public class GameJokerService {
             GameMemberRepository.caller(transaction, owner);
             var reservation = GameJokerRepository.reservation(transaction, sessionId, reservationId)
                     .filter(item -> item.memberId() != null && item.memberId() == owner.id())
-                    .orElseThrow(() -> GameErrors.notFound("Joker reservation not found"));
+                    .orElseThrow(() -> GameErrors.notFound(new GameText("Joker reservation not found",
+                            "Diese Planung gibt es nicht mehr")));
             if (!reservation.armed()) {
-                throw GameErrors.conflict("This can no longer be cancelled");
+                throw GameErrors.conflict(TOO_LATE);
             }
             Optional<GameState.Break> pause = GameStateRepository.breakOfReservation(transaction, sessionId,
                     reservationId);
             if (pause.isPresent()) {
                 if (!pause.get().pending()) {
-                    throw GameErrors.conflict("This can no longer be cancelled");
+                    throw GameErrors.conflict(TOO_LATE);
                 }
                 GameStateRepository.finishBreak(transaction, sessionId, pause.get().id(), GameState.CANCELLED);
             } else if (GameJokerRepository.plan(transaction, sessionId, reservationId).isEmpty()) {
-                throw GameErrors.conflict("This can no longer be cancelled");
+                throw GameErrors.conflict(TOO_LATE);
             }
             GameJokerRepository.release(transaction, publisher, reservation, owner.displayName(),
                     "Cancelled by the owner");

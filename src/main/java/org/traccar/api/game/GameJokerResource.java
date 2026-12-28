@@ -8,15 +8,16 @@ package org.traccar.api.game;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
+import org.traccar.game.GameErrors;
 import org.traccar.game.GameJokerService;
 import org.traccar.game.GameMember;
+import org.traccar.game.GameText;
 
 /**
  * A player's or supporter's own jokers, or for hunters the shared pool of speedhunt jokers. Unused inventories,
@@ -32,7 +33,7 @@ public class GameJokerResource extends GameApiResource {
     private GameMember owner() throws Exception {
         GameMember member = caller();
         if (!GameMember.hasState(member.role())) {
-            throw new ForbiddenException("Jokers belong to players and supporters");
+            throw GameErrors.forbidden(new GameText("Jokers belong to players and supporters", "Du hast keine Joker"));
         }
         return member;
     }

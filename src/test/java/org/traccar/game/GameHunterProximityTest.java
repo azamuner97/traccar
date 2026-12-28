@@ -304,8 +304,8 @@ public abstract class GameHunterProximityTest extends GameTestBase {
         GameMember anna = game.anna();
         long first = byRequest(game, anna);
         assertStatus(409, () -> submit(anna, null));
-        assertEquals(GameRequestService.HUNTER_PROXIMITY_ON, assertThrows(jakarta.ws.rs.WebApplicationException.class,
-                () -> submit(anna, null)).getMessage());
+        assertEquals(GameRequestService.HUNTER_PROXIMITY_ON.english(), assertThrows(
+                jakarta.ws.rs.WebApplicationException.class, () -> submit(anna, null)).getMessage());
         assertStatus(409, () -> jokers.startHunterProximity(game.session(), anna.id(), null, true, "Operator"));
 
         // No runner runs: the row is past its deadline but still marked active.
@@ -813,7 +813,7 @@ public abstract class GameHunterProximityTest extends GameTestBase {
 
     private GameNotificationService.Alert alert(String type, String audience, Long recipient, Long source) {
         return new GameNotificationService.Alert("alert-" + UUID.randomUUID(), type, audience, T0.toString(),
-                "Europe/Zurich", "Hunters are near", recipient, source);
+                "Europe/Zurich", "Hunters are near", null, recipient, source);
     }
 
 }

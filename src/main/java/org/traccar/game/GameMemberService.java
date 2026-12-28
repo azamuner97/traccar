@@ -8,7 +8,6 @@ package org.traccar.game;
 
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
-import jakarta.ws.rs.ForbiddenException;
 
 import java.util.List;
 import java.util.Objects;
@@ -125,12 +124,12 @@ public class GameMemberService {
     /** The member an account is bound to; 403 when the account takes part in no game. */
     public GameMember caller(long userId) throws Exception {
         return transactions.read(transaction -> GameMemberRepository.byUser(transaction, userId))
-                .orElseThrow(() -> new ForbiddenException("This account does not take part in a game"));
+                .orElseThrow(() -> GameErrors.forbidden(GameMemberRepository.NO_MEMBER));
     }
 
     /** The membership of an account; 403 when the account takes part in no game. */
     public Membership membership(long userId) throws Exception {
-        return find(userId).orElseThrow(() -> new ForbiddenException("This account does not take part in a game"));
+        return find(userId).orElseThrow(() -> GameErrors.forbidden(GameMemberRepository.NO_MEMBER));
     }
 
     // Planning ----------------------------------------------------------------------------------------------
@@ -390,8 +389,8 @@ public class GameMemberService {
                 continue;
             }
             String status = GameRequest.EXECUTING.equals(request.status()) ? GameRequest.FAILED : GameRequest.EXPIRED;
-            var settled = GameRequestRepository.finish(transaction, publisher, request, status, RETIRED, null,
-                    false);
+            var settled = GameRequestRepository.finish(transaction, publisher, request, status,
+                    new GameText(RETIRED, "Diese Person nimmt nicht mehr am Spiel teil"), null, false);
             owners.addAll(settled.members());
             pool |= settled.pool();
             requests = true;

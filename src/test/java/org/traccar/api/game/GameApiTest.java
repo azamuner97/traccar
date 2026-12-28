@@ -26,6 +26,7 @@ import org.traccar.game.GameOperation;
 import org.traccar.game.GamePingEngine;
 import org.traccar.game.GamePlanInvalidation;
 import org.traccar.game.GameProximityService;
+import org.traccar.game.GamePushLanguages;
 import org.traccar.game.GamePushOutbox;
 import org.traccar.game.GameRequest;
 import org.traccar.game.GameRequestService;
@@ -100,6 +101,7 @@ public abstract class GameApiTest extends GameTestBase {
     private GameTransportResource transportApi;
     private GameTimetableService timetables;
     private final GamePushOutbox outbox = mock(GamePushOutbox.class);
+    private final GamePushLanguages languages = mock(GamePushLanguages.class);
 
     @Override
     protected Set<GameBindingHook> hooks() {
@@ -114,7 +116,7 @@ public abstract class GameApiTest extends GameTestBase {
                 timetables = new GameTimetableService(transactions, mapper, publisher),
                 new GameDocumentService(transactions, mapper, cipher()), new GameLogService(transactions, publisher),
                 new GameDeviceListService(transactions, mapper),
-                effectsService(), outbox,
+                effectsService(), outbox, languages,
                 new GameNotificationService(transactions, publisher), new GameProximityService(transactions, publisher),
                 new GameTransportService(transactions, publisher),
                 new GameResetService(transactions, new GameProximityService(transactions, publisher), publisher),
@@ -282,8 +284,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(22), sessionsApi.capabilities());
-        assertEquals(22, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(23), sessionsApi.capabilities());
+        assertEquals(23, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -516,7 +518,7 @@ public abstract class GameApiTest extends GameTestBase {
         assertEquals("Supporter 1", request.get("targetLabel").asText());
         asOperator();
         assertEquals(1, sessionsApi.listRequests(session, null, 0).size());
-        sessionsApi.decideRequest(session, requestId, new GameSessionResource.RequestDecision("approve", null,
+        sessionsApi.decideRequest(session, requestId, new GameSessionResource.RequestDecision("approve", null, null,
                 null));
         assertCode(423, () -> sessionsApi.claimRequest(session, requestId, null));
         assertEquals("executing", sessionsApi.claimRequest(session, requestId, HEADER).get("status").asText());
@@ -963,6 +965,24 @@ public abstract class GameApiTest extends GameTestBase {
     }
 
     @Test
+    void anAppReportsTheLanguageItShows() throws Exception {
+        // An account without a game may do so, too; its phone must be registered for it.
+        caller = user();
+        User user = new User();
+        when(storage.getObject(eq(User.class), any())).thenReturn(user);
+        when(languages.report(user, "phone:1_a-b", "de")).thenReturn(true);
+        notificationsApi.language(new GameNotificationResource.LanguageRequest("de", "phone:1_a-b"));
+        for (var request : new GameNotificationResource.LanguageRequest[] {null,
+                new GameNotificationResource.LanguageRequest("de", "another"),
+                new GameNotificationResource.LanguageRequest("de", "one,two"),
+                new GameNotificationResource.LanguageRequest("de", null),
+                new GameNotificationResource.LanguageRequest(null, "phone:1_a-b"),
+                new GameNotificationResource.LanguageRequest("d", "phone:1_a-b")}) {
+            assertCode(400, () -> notificationsApi.language(request));
+        }
+    }
+
+    @Test
     void notificationsAndProximityResolveTheCallersMembership() throws Exception {
         Game game = game();
         long session = game.session();
@@ -972,13 +992,13 @@ public abstract class GameApiTest extends GameTestBase {
         String time = T0.toString();
         notificationsApi.create(new GameNotificationResource.CreateRequest(session, generation,
                 new GameNotificationService.Alert("caught-1", "playerCaught", "session", time, "Europe/Zurich",
-                        "Player caught", null, null)));
+                        "Player caught", null, null, null)));
         notificationsApi.create(new GameNotificationResource.CreateRequest(session, generation,
                 new GameNotificationService.Alert("exit-anna", "geofenceExit", "user", time, "Europe/Zurich",
-                        "You left the zone", game.anna().id(), game.anna().id())));
+                        "You left the zone", null, game.anna().id(), game.anna().id())));
         notificationsApi.create(new GameNotificationResource.CreateRequest(session, generation,
                 new GameNotificationService.Alert("hunt-1", "speedhunt", "hunters", time, "Europe/Zurich",
-                        "Speedhunt started", null, null)));
+                        "Speedhunt started", null, null, null)));
 
         as(game.anna());
         JsonNode page = notificationsApi.list(null, generation, null, 0);

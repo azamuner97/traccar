@@ -47,8 +47,8 @@ public class GamePlanInvalidation implements GameBindingHook {
                 continue;
             }
             String status = GameRequest.EXECUTING.equals(request.status()) ? GameRequest.FAILED : GameRequest.EXPIRED;
-            var settled = GameRequestRepository.finish(transaction, publisher, request, status, MESSAGE, null,
-                    false);
+            var settled = GameRequestRepository.finish(transaction, publisher, request, status,
+                    new GameText(MESSAGE, "Dein Konto oder dein Tracker wurde geändert"), null, false);
             owners.addAll(settled.members());
             pool |= settled.pool();
             requests = true;

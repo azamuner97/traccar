@@ -14,6 +14,7 @@ import jakarta.inject.Singleton;
 import jakarta.ws.rs.NotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.traccar.model.Server;
 import org.traccar.model.User;
 import org.traccar.notification.NotificationMessage;
 import org.traccar.notification.NotificatorManager;
@@ -27,11 +28,13 @@ import org.traccar.storage.query.Request;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -76,10 +79,11 @@ public class GamePushOutbox {
     @FunctionalInterface
     public interface Sender {
         /**
-         * Delivers one push to the account's phones except those whose push token is in {@code shownOn}; answers how
-         * many it left out and throws when the notificator reports a failure.
+         * Delivers one push to the account's phones except those whose push token is in {@code shownOn}, to each in
+         * the language of its app ({@link GamePushLanguages}); answers how many it left out and throws when the
+         * notificator reports a failure.
          */
-        int send(long userId, String notificator, String subject, String message, Set<String> shownOn)
+        int send(long userId, String notificator, GameText subject, GameText message, Set<String> shownOn)
                 throws Exception;
 
         /** Whether an app of the account may be open: one is connected. */
@@ -92,11 +96,11 @@ public class GamePushOutbox {
     }
 
     private record Row(long id, long gameSessionId, Long recipientMemberId, String recipientLabel, Long userId,
-                       String notificator, String subject, String message, String alertId) {
+                       String notificator, GameText subject, GameText message, String alertId) {
     }
 
     private static final String ROWS = "SELECT id, gamesessionid, recipientmemberid, recipientlabel, userid,"
-            + " notificator, subject, message, alertid FROM tc_game_push_outbox";
+            + " notificator, subject, message, subjectde, messagede, alertid FROM tc_game_push_outbox";
 
     private final GameTransactions transactions;
     private final Sender sender;
@@ -135,28 +139,30 @@ public class GamePushOutbox {
     private static Row row(ResultSet rows) throws SQLException {
         return new Row(rows.getLong("id"), rows.getLong("gamesessionid"),
                 GameTransaction.longOrNull(rows, "recipientmemberid"), rows.getString("recipientlabel"),
-                GameTransaction.longOrNull(rows, "userid"), rows.getString("notificator"), rows.getString("subject"),
-                rows.getString("message"), rows.getString("alertid"));
+                GameTransaction.longOrNull(rows, "userid"), rows.getString("notificator"),
+                new GameText(rows.getString("subject"), rows.getString("subjectde")),
+                new GameText(rows.getString("message"), rows.getString("messagede")), rows.getString("alertid"));
     }
 
     /** The sender of the server: the recipient account's notificator, refusing deleted or disabled accounts. */
     public static Sender traccarSender(Storage storage, NotificatorManager notificators,
-                                       ConnectionManager connections) {
+                                       ConnectionManager connections, GamePushLanguages languages) {
         return new Sender() {
             @Override
-            public int send(long userId, String notificator, String subject, String message, Set<String> shownOn)
+            public int send(long userId, String notificator, GameText subject, GameText message, Set<String> shownOn)
                     throws Exception {
                 User user = storage.getObject(User.class, new Request(
                         new Columns.All(), new Condition.Equals("id", userId)));
                 if (user == null || user.getTemporary() || user.getDisabled()) {
                     throw new IllegalStateException("The recipient account no longer exists or is disabled");
                 }
-                var push = new NotificationMessage(subject, message, message, true);
+                Server server = storage.getObject(Server.class, new Request(new Columns.All()));
                 var target = notificators.getNotificator(notificator);
                 if (target instanceof NotificatorTraccar phones) {
-                    return phones.sendExcept(user, push, shownOn).get();
+                    return toPhones(phones, user, languages.german(server, user), subject, message, shownOn);
                 }
-                target.sendAsync(user, push, null, null).get();
+                boolean german = GameText.isGerman(GamePushLanguages.stored(server, user));
+                target.sendAsync(user, notification(subject, message, german), null, null).get();
                 return 0;
             }
 
@@ -167,18 +173,49 @@ public class GamePushOutbox {
         };
     }
 
+    private static NotificationMessage notification(GameText subject, GameText message, boolean german) {
+        return new NotificationMessage(subject.in(german), message.in(german), message.in(german), true);
+    }
+
+    /**
+     * Sends to the account's phones, one message per language, one after the other: each may remove dead push tokens
+     * from the account. A failure in one language does not keep the other phones from their push.
+     */
+    private static int toPhones(NotificatorTraccar phones, User user, Set<String> germanPhones, GameText subject,
+                                GameText message, Set<String> shownOn) throws Exception {
+        List<String> tokens = GamePushLanguages.tokens(user);
+        Exception failure = null;
+        for (boolean german : new boolean[] {false, true}) {
+            Set<String> others = new HashSet<>(shownOn);
+            tokens.stream().filter(token -> germanPhones.contains(token) != german).forEach(others::add);
+            if (others.containsAll(tokens)) {
+                continue;
+            }
+            try {
+                phones.sendExcept(user, notification(subject, message, german), others).get();
+            } catch (ExecutionException error) {
+                failure = error;
+            }
+        }
+        if (failure != null) {
+            throw failure;
+        }
+        return (int) tokens.stream().filter(shownOn::contains).count();
+    }
+
     /**
      * Queues a push to a member with an account in the caller's transaction and returns its ID; the caller sends it
      * after the commit ({@link GamePublisher#pushes}). {@code deliveryRowId} is the delivery that contains it, null for
      * a notice of the server; without a {@code notificator} it goes to the account's phones.
      */
     static long queue(GameTransaction transaction, long sessionId, Long deliveryRowId, GameMember recipient,
-                      String notificator, String subject, String message, String alertId) throws SQLException {
+                      String notificator, GameText subject, GameText message, String alertId) throws SQLException {
         return transaction.insert("INSERT INTO tc_game_push_outbox (deliveryrowid, gamesessionid, recipientmemberid,"
-                + " userid, recipientlabel, notificator, subject, message, alertid, status, createdat)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", deliveryRowId, sessionId, recipient.id(),
-                recipient.userId(), recipient.displayName(), notificator == null ? "traccar" : notificator,
-                subject == null ? "" : subject, message, alertId, QUEUED, transaction.now());
+                + " userid, recipientlabel, notificator, subject, message, subjectde, messagede, alertid, status,"
+                + " createdat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", deliveryRowId, sessionId,
+                recipient.id(), recipient.userId(), recipient.displayName(),
+                notificator == null ? "traccar" : notificator, subject.english(), message.english(),
+                subject.german(), message.german(), alertId, QUEUED, transaction.now());
     }
 
     /**
@@ -311,7 +348,8 @@ public class GamePushOutbox {
                         GameJokerRepository.clip(detail, 512), transaction.now(), row.id(), ATTEMPTING) == 1;
                 if (changed && event) {
                     GameChangeEvents.push(transaction, publisher.get(), row.gameSessionId(), status,
-                            row.recipientMemberId(), row.recipientLabel(), row.subject(), row.message(), detail);
+                            row.recipientMemberId(), row.recipientLabel(), row.subject().english(),
+                            row.message().english(), detail);
                 }
                 return changed;
             });

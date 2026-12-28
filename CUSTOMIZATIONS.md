@@ -7,7 +7,7 @@ web app pinned by the `traccar-web` submodule.
 
 - **Server-owned sessions.** Game data model 2 stores sessions, stable member
   identities, tracker and account bindings, managed resources, and game state in
-  Traccar. The matching Tool requires game-session API version 22.
+  Traccar. The matching Tool requires game-session API version 23.
 - **Game control.** One Tool instance holds the server-wide controller lease,
   and one session can be running at a time. The server runs timetables, live
   uploads, hunter relays, break timers, and ride and building limits even if the
@@ -48,12 +48,21 @@ web app pinned by the `traccar-web` submodule.
   visits with their penalties, used jokers, and the notification history are
   deleted, while granted jokers, the timetable, and the log stay.
 - **Session log.** One log per session holds the controlling Tool's entries and
-  the server's own events: game state, timetable pings and edits, live tracking,
-  relays, breaks, requests, jokers, speedhunts, catches, rides and building
-  visits, control changes, settings and member changes, and pushes that failed.
+  the server's own events: game state, Silenthunt-Pings, timetable edits, live
+  tracking, relays, breaks, requests, jokers, speedhunts, catches, rides and
+  building visits, control changes, settings and member changes, and pushes that
+  failed.
   Each server event is written with the change it reports, so the log has it
   whatever caused it. Only administrators read it; it holds no passwords and no
   account addresses.
+- **Language of texts for members.** Every game alert and push exists in English and German.
+  The push, the banner and the history use the language the app shows: German, or
+  English for every other language. The language stored with the account or the
+  server wins; without one, the phone app reports the language it shows with its
+  push token, so an account's phones can differ. The answers in a member's request
+  list and the reasons for a refused request follow the same rule. Texts for
+  members are written in both languages side by side (`GameText` here,
+  `AlertText` in the Tool); errors that only operators read stay English.
 - **Alerts and proximity.** The server archives game alerts by audience and
   queues native pushes. A phone whose open app already shows an alert gets no
   push of it; for that, a push waits 3 seconds while an app or browser of the
@@ -72,8 +81,9 @@ web app pinned by the `traccar-web` submodule.
 
 ## Web app
 
-- The **Game** page shows role-specific status, requests, jokers, and timetable
-  pings. Game alerts appear in a banner and a history drawer.
+- The **Game** page shows role-specific status, requests, jokers, and
+  Silenthunt-Pings (what the timetable sends; the name is the same in every
+  language). Game alerts appear in a banner and a history drawer.
 - The game status carries what the Game page's **Now** panel shows: players and
   supporters get their own live pings and the audiences they reach, the hunter
   positions they receive, live pings shared with their role, their proximity

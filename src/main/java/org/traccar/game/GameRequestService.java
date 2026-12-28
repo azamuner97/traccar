@@ -12,7 +12,6 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
-import jakarta.ws.rs.ForbiddenException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,19 +54,42 @@ public class GameRequestService {
     private static final Logger LOGGER = LoggerFactory.getLogger(GameRequestService.class);
 
     /** The same answer for every participant, so it never reveals whom a speedhunt targets. */
-    public static final String BREAK_UNAVAILABLE = GameOperations.BREAK_UNAVAILABLE;
-    public static final String BREAK_OVERLAP = "This break would overlap another break of yours";
-    public static final String NO_SPEEDHUNT_JOKER = "No speedhunt joker is left; ask the operator for more";
-    public static final String REPEAT_SPEEDHUNT = "The previous speedhunt was already on this participant";
-    public static final String LIVE_DURATION_REQUIRED = "Set a positive live ping duration in the game settings";
-    public static final String NOT_RUNNING = "The game is not running right now; try again later";
-    public static final String STALE = "The speedhunt changed meanwhile; refresh and try again";
-    public static final String HUNTER_PROXIMITY_ON = "Your hunter proximity joker is already on";
+    public static final GameText BREAK_UNAVAILABLE = new GameText(GameOperations.BREAK_UNAVAILABLE,
+            "Eine Pause kann gerade nicht beginnen; versuch es später nochmals");
+    public static final GameText BREAK_OVERLAP = new GameText("This break would overlap another break of yours",
+            "Diese Pause würde sich mit einer anderen deiner Pausen überschneiden");
+    public static final GameText NO_SPEEDHUNT_JOKER = new GameText(
+            "No speedhunt joker is left; ask the operator for more",
+            "Es ist kein Speedhunt-Joker mehr übrig; frag die Spielleitung nach weiteren");
+    public static final GameText REPEAT_SPEEDHUNT = new GameText(
+            "The previous speedhunt was already on this participant",
+            "Die letzte Speedhunt galt schon dieser Person");
+    public static final GameText LIVE_DURATION_REQUIRED = new GameText(
+            "Set a positive live ping duration in the game settings",
+            "Für Live-Pings ist noch keine Dauer eingestellt; frag die Spielleitung");
+    public static final GameText NOT_RUNNING = new GameText("The game is not running right now; try again later",
+            "Das Spiel läuft gerade nicht; versuch es später nochmals");
+    public static final GameText STALE = new GameText("The speedhunt changed meanwhile; refresh and try again",
+            "Die Speedhunt hat sich inzwischen geändert; versuch es nochmals");
+    public static final GameText HUNTER_PROXIMITY_ON = new GameText("Your hunter proximity joker is already on",
+            "Deine Nähewarnung ist schon aktiv");
+    static final GameText OUT_OF_GAME = new GameText("You are out of the game", "Du bist nicht mehr im Spiel");
+    private static final GameText PING_GONE = new GameText(
+            "That speedhunt ping is no longer available; choose another ping",
+            "Dieser Speedhunt-Ping ist nicht mehr verfügbar; wähl einen anderen");
+    private static final GameText UPCOMING_PING = new GameText("Choose one of your upcoming Silenthunt-Pings",
+            "Wähl einen deiner kommenden Silenthunt-Pings");
 
     public record Submission(String type, Long targetMemberId, Long baseRevision, JsonNode parameters) {
     }
 
-    public record Completion(Long id, String status, String message, String detail) {
+    /** How a request ended: {@code message} for its requester, {@code messageDe} the same in German. */
+    public record Completion(Long id, String status, String message, String messageDe, String detail) {
+
+        /** An outcome whose message, if any, has no German version. */
+        public Completion(Long id, String status, String message, String detail) {
+            this(id, status, message, null, detail);
+        }
     }
 
     /** A running speedhunt that members may plan a fake on, from {@code firstPing} to {@code lastPing}. */
@@ -131,8 +153,8 @@ public class GameRequestService {
                 request.requesterRole(), request.requesterNumber(), request.targetMemberId(),
                 labels == null ? request.targetLabel() : labels.get(request.targetMemberId()),
                 request.baseRevision(), request.parameters(), request.status(), request.approvalRequired(),
-                labels == null ? request.message() : null, null, null, request.createdAt(),
-                request.decidedAt(), request.completedAt(), request.updatedAt());
+                labels == null ? request.message() : null, labels == null ? request.messageDe() : null, null, null,
+                request.createdAt(), request.decidedAt(), request.completedAt(), request.updatedAt());
     }
 
     private static Map<Long, String> labelsFor(GameTransaction transaction, GameMember viewer) throws SQLException {
@@ -160,7 +182,8 @@ public class GameRequestService {
         JsonNode value = input == null ? null : input.get(name);
         if (value == null || !value.isNumber() || !Double.isFinite(value.asDouble())
                 || Math.abs(value.asDouble()) > limit) {
-            throw GameErrors.invalid("A fake needs a valid " + name);
+            throw GameErrors.invalid(new GameText("A fake needs a valid " + name,
+                    "Wähl auf der Karte eine Position für den Fake"));
         }
         return value.asDouble();
     }
@@ -173,28 +196,33 @@ public class GameRequestService {
         boolean timetable = fake && input != null && input.hasNonNull("entryId");
         boolean speedhunt = fake && input != null && input.hasNonNull("pingNumber");
         if (fake && timetable == speedhunt) {
-            throw GameErrors.invalid("Choose either one of your timetable pings or a ping of the next speedhunt");
+            throw GameErrors.invalid(new GameText(
+                    "Choose either one of your Silenthunt-Pings or a ping of the next speedhunt",
+                    "Wähl entweder einen deiner Silenthunt-Pings oder einen Ping der nächsten Speedhunt"));
         }
         if (timetable) {
             if (input.has("runToken")) {
-                throw GameErrors.invalid("A timetable fake cannot name a speedhunt");
+                throw GameErrors.invalid(new GameText("A fake on a Silenthunt-Ping cannot name a speedhunt",
+                        "Ein Fake für einen Silenthunt-Ping kann nicht zu einer Speedhunt gehören"));
             }
             JsonNode entry = input.get("entryId");
             if (!entry.isIntegralNumber() || !entry.canConvertToLong() || entry.asLong() <= 0) {
-                throw GameErrors.invalid("Choose one of your upcoming timetable pings");
+                throw GameErrors.invalid(UPCOMING_PING);
             }
             result.put("entryId", entry.asLong());
         } else if (speedhunt) {
             JsonNode ping = input.get("pingNumber");
             if (!ping.isIntegralNumber() || !ping.canConvertToInt() || ping.asInt() < 1
                     || ping.asInt() > GameSettings.MAX_PING_NUMBER) {
-                throw GameErrors.invalid("Choose the ping of the next speedhunt the fake replaces");
+                throw GameErrors.invalid(new GameText("Choose the ping of the next speedhunt the fake replaces",
+                        "Wähl, welchen Ping der nächsten Speedhunt der Fake ersetzt"));
             }
             result.put("pingNumber", ping.asInt());
             if (input.has("runToken")) {
                 JsonNode token = input.get("runToken");
                 if (!token.isTextual() || !token.asText().matches("[a-f0-9]{32}")) {
-                    throw GameErrors.invalid("Choose a running speedhunt");
+                    throw GameErrors.invalid(new GameText("Choose a running speedhunt",
+                            "Wähl eine laufende Speedhunt"));
                 }
                 result.put("runToken", token.asText());
             }
@@ -211,7 +239,9 @@ public class GameRequestService {
                 try {
                     start = Instant.parse(input.get("startsAt").asText());
                 } catch (java.time.format.DateTimeParseException error) {
-                    throw GameErrors.invalid("The start of a break must be a time such as 2026-11-09T14:00:00Z");
+                    throw GameErrors.invalid(new GameText(
+                            "The start of a break must be a time such as 2026-11-09T14:00:00Z",
+                            "Der Beginn der Pause ist keine gültige Zeit"));
                 }
                 if (start.isAfter(now)) {
                     result.put("startsAt", start.truncatedTo(ChronoUnit.SECONDS).toString());
@@ -227,7 +257,8 @@ public class GameRequestService {
         if (GameRequest.SPEEDHUNT_PINGS.contains(submission.type()) && input != null
                 && input.has("confirmConsecutive")) {
             if (!input.get("confirmConsecutive").isBoolean()) {
-                throw GameErrors.invalid("The consecutive speedhunt confirmation must be true or false");
+                throw GameErrors.invalid(new GameText("The consecutive speedhunt confirmation must be true or false",
+                        "Die Bestätigung für eine zweite Speedhunt auf dieselbe Person ist ungültig"));
             }
             result.put("confirmConsecutive", input.get("confirmConsecutive").asBoolean());
         }
@@ -244,8 +275,7 @@ public class GameRequestService {
             return;
         }
         if (!duration.isIntegralNumber() || !duration.canConvertToInt()) {
-            throw GameErrors.invalid("A joker duration is a whole number of seconds from 1 to "
-                    + GameJokerRepository.MAX_DURATION_SECONDS);
+            throw GameErrors.invalid(GameJokerService.INVALID_DURATION);
         }
         result.put("durationSeconds", GameJokerService.durationParameter(duration.asInt()));
     }
@@ -264,11 +294,11 @@ public class GameRequestService {
     /** Submits a request of a member; the member comes from the caller's account (its membership). */
     public GameRequest submit(GameMember caller, Submission submission) throws Exception {
         if (submission == null || submission.type() == null) {
-            throw GameErrors.invalid("Request type required");
+            throw GameErrors.invalid(new GameText("Request type required", "Die Anfrage ist unvollständig"));
         }
         boolean joker = GameRequest.JOKER_TYPES.containsKey(submission.type());
         if (!joker && !GameRequest.HUNTER_TYPES.contains(submission.type())) {
-            throw GameErrors.invalid("Unknown request type");
+            throw GameErrors.invalid(new GameText("Unknown request type", "Diese Art von Anfrage gibt es nicht"));
         }
         long sessionId = caller.gameSessionId();
         GameRequest created = transactions.write(transaction -> {
@@ -277,15 +307,18 @@ public class GameRequestService {
             Long targetId = submission.targetMemberId();
             if (joker) {
                 if (!GameMember.hasState(requester.role()) || requester.trackerId() == null) {
-                    throw new ForbiddenException("Only players and supporters use jokers");
+                    throw GameErrors.forbidden(new GameText("Only players and supporters use jokers",
+                            "Du kannst keine Joker einsetzen"));
                 }
                 targetId = requester.id();
             } else {
                 if (!GameMember.HUNTER.equals(requester.role())) {
-                    throw new ForbiddenException("Only hunters control speedhunts");
+                    throw GameErrors.forbidden(new GameText("Only hunters control speedhunts",
+                            "Du kannst keine Speedhunt steuern"));
                 }
                 if (targetId == null || submission.baseRevision() == null) {
-                    throw GameErrors.invalid("Participant and speedhunt revision required");
+                    throw GameErrors.invalid(new GameText("Participant and speedhunt revision required",
+                            "Die Anfrage ist unvollständig"));
                 }
             }
             if (!GameExecutionService.running(transaction, sessionId)) {
@@ -295,9 +328,11 @@ public class GameRequestService {
             ObjectNode parameters = parameters(submission, now);
             GameMember target = GameMemberRepository.find(transaction, sessionId, targetId)
                     .filter(member -> member.active() && GameMember.hasState(member.role()))
-                    .orElseThrow(() -> GameErrors.invalid("Unknown participant"));
+                    .orElseThrow(() -> GameErrors.invalid(new GameText("Unknown participant",
+                            "Diese Person gehört nicht zum Spiel")));
             if (GameStateRepository.activeCatch(transaction, sessionId, target.id()).isPresent()) {
-                throw GameErrors.conflict(joker ? "You are out of the game" : "This participant is out of the game");
+                throw GameErrors.conflict(joker ? OUT_OF_GAME : new GameText("This participant is out of the game",
+                        "Diese Person ist nicht mehr im Spiel"));
             }
             if (!joker && !submission.baseRevision().equals(target.stateRevision())) {
                 throw GameErrors.conflict(STALE);
@@ -361,7 +396,8 @@ public class GameRequestService {
                                               GameMember target, GameSettings settings, ObjectNode parameters,
                                               boolean startsRun) throws SQLException {
         if (onBreak(transaction, sessionId, target.id())) {
-            throw GameErrors.conflict("This participant is on a break");
+            throw GameErrors.conflict(new GameText("This participant is on a break",
+                    "Diese Person macht gerade Pause"));
         }
         boolean live = GameRequest.LIVE_PING.equals(type);
         if (live && settings.liveDurationSeconds() == null) {
@@ -374,7 +410,9 @@ public class GameRequestService {
                 throw GameErrors.conflict(REPEAT_SPEEDHUNT);
             }
             if (!parameters.path("confirmConsecutive").asBoolean(false)) {
-                throw GameErrors.conflict(REPEAT_SPEEDHUNT + "; confirm that you want to request approval");
+                throw GameErrors.conflict(new GameText(
+                        REPEAT_SPEEDHUNT.english() + "; confirm that you want to request approval",
+                        REPEAT_SPEEDHUNT.german() + "; bestätige, dass du trotzdem anfragen willst"));
             }
             consecutive = true;
         }
@@ -395,7 +433,7 @@ public class GameRequestService {
         boolean planned = parameters.has("startsAt");
         // A planned break waits at its start while any speedhunt runs; only a break that starts now is refused.
         if (!planned && onBreak(transaction, sessionId, target.id())) {
-            throw GameErrors.conflict("You are already on a break");
+            throw GameErrors.conflict(new GameText("You are already on a break", "Du machst schon Pause"));
         }
         if (!planned && GameStateRepository.speedhuntRunning(transaction, sessionId)) {
             throw GameErrors.conflict(BREAK_UNAVAILABLE);
@@ -437,10 +475,12 @@ public class GameRequestService {
             Optional<GameState.Break> pause = GameStateRepository.activeBreak(transaction, sessionId, target.id());
             if (pause.isPresent() && pause.get().protects(transaction.now())
                     && !pause.get().deadline().isBefore(scheduled)) {
-                throw GameErrors.conflict("This ping falls inside your break");
+                throw GameErrors.conflict(new GameText("This ping falls inside your break",
+                        "Dieser Ping fällt in deine Pause"));
             }
             if (GameJokerRepository.entryTaken(transaction, sessionId, parameters.get("entryId").asLong())) {
-                throw GameErrors.conflict("This ping already has a fake");
+                throw GameErrors.conflict(new GameText("This ping already has a fake",
+                        "Dieser Ping hat schon einen Fake"));
             }
             parameters.put("scheduledAt", scheduled.toString());
             return;
@@ -448,19 +488,22 @@ public class GameRequestService {
         Integer limit = settings.pingsPerSpeedhunt();
         int number = parameters.get("pingNumber").asInt();
         if (limit != null && number > limit) {
-            throw GameErrors.conflict("A speedhunt has " + limit + " pings; choose one of them");
+            throw GameErrors.conflict(new GameText("A speedhunt has " + limit + " pings; choose one of them",
+                    "Eine Speedhunt hat " + limit + " Pings; wähl einen davon"));
         }
         if (parameters.has("runToken")) {
             RunningWindow window = openWindow(transaction, sessionId, parameters);
             if (window == null) {
-                throw GameErrors.conflict("That speedhunt ping is no longer available; choose another ping");
+                throw GameErrors.conflict(PING_GONE);
             }
             if (GameJokerRepository.runningHeld(transaction, sessionId, target.id(), window.runId())) {
-                throw GameErrors.conflict("You already have a fake for this speedhunt");
+                throw GameErrors.conflict(new GameText("You already have a fake for this speedhunt",
+                        "Du hast schon einen Fake für diese Speedhunt"));
             }
         } else if (GameJokerRepository.unboundHeld(transaction, sessionId, target.id())) {
             // One unbound speedhunt fake per participant; it waits for the next speedhunt, whoever it targets.
-            throw GameErrors.conflict("You already have a fake for the next speedhunt");
+            throw GameErrors.conflict(new GameText("You already have a fake for the next speedhunt",
+                    "Du hast schon einen Fake für die nächste Speedhunt"));
         }
     }
 
@@ -486,13 +529,16 @@ public class GameRequestService {
         var entry = GameTimetableRepository.find(transaction, sessionId, entryId)
                 .filter(row -> row.present() && row.open() && row.memberId() == memberId
                         && GameTimetableRepository.SCHEDULED.equals(row.slotState()))
-                .orElseThrow(() -> GameErrors.invalid("Choose one of your upcoming timetable pings"));
+                .orElseThrow(() -> GameErrors.invalid(UPCOMING_PING));
         if (!TimetableInstruction.fakeEligible(entry.content())) {
-            throw GameErrors.conflict("This ping does not reach the " + GameMemberRepository.groupNames(transaction,
-                    sessionId).getOrDefault(GameMember.HUNTER, "hunters") + ", so it cannot carry a fake");
+            throw GameErrors.conflict(new GameText("This ping does not reach the "
+                    + GameMemberRepository.hunters(transaction, sessionId, "hunters") + ", so it cannot carry a fake",
+                    "Dieser Ping geht nicht an die " + GameMemberRepository.hunters(transaction, sessionId, "Jäger")
+                            + " und kann deshalb keinen Fake tragen"));
         }
         if (!entry.scheduledAt().isAfter(transaction.now().plusSeconds(GameTimetableService.FAKE_CUTOFF_SECONDS))) {
-            throw GameErrors.conflict("This ping is too close to carry a fake");
+            throw GameErrors.conflict(new GameText("This ping is too close to carry a fake",
+                    "Für einen Fake ist es bei diesem Ping zu spät"));
         }
         return entry.scheduledAt();
     }
@@ -505,8 +551,11 @@ public class GameRequestService {
                 continue;
             }
             if (joker ? request.type().equals(type) : GameRequest.HUNTER_TYPES.contains(request.type())) {
-                throw GameErrors.conflict(joker ? "You already have an open request for this joker"
-                        : "Another request for this participant is still open");
+                throw GameErrors.conflict(joker
+                        ? new GameText("You already have an open request for this joker",
+                                "Du hast für diesen Joker schon eine offene Anfrage")
+                        : new GameText("Another request for this participant is still open",
+                                "Zu dieser Person ist noch eine andere Anfrage offen"));
             }
         }
     }
@@ -563,17 +612,20 @@ public class GameRequestService {
             transaction.lockSession(sessionId);
             GameMemberRepository.caller(transaction, requester);
             GameRequest request = GameRequestRepository.find(transaction, sessionId, id)
-                    .orElseThrow(() -> GameErrors.notFound("Game request not found"));
+                    .orElseThrow(() -> GameErrors.notFound(new GameText("Game request not found",
+                            "Diese Anfrage gibt es nicht mehr")));
             if (request.requesterMemberId() == null || request.requesterMemberId() != requester.id()) {
-                throw new ForbiddenException("Only the requester can cancel this request");
+                throw GameErrors.forbidden(new GameText("Only the requester can cancel this request",
+                        "Nur wer angefragt hat, kann die Anfrage abbrechen"));
             }
             boolean waiting = GameRequest.PENDING.equals(request.status())
                     || GameRequest.APPROVED.equals(request.status());
             if (!waiting && !(GameRequest.EXECUTING.equals(request.status()) && orphaned(transaction, request))) {
-                throw GameErrors.conflict("The request can no longer be cancelled");
+                throw GameErrors.conflict(new GameText("The request can no longer be cancelled",
+                        "Diese Anfrage lässt sich nicht mehr abbrechen"));
             }
             var settled = GameRequestRepository.finish(transaction, publisher, request, GameRequest.CANCELLED,
-                    "Cancelled by the requester", null, false);
+                    new GameText("Cancelled by the requester", "Selbst abgebrochen"), null, false);
             transaction.bumpSession();
             publishRequests(transaction, sessionId, settled);
             return memberView(GameRequestRepository.find(transaction, sessionId, id).orElseThrow(),
@@ -602,9 +654,9 @@ public class GameRequestService {
 
     /**
      * The controller's decision on a request: {@code await} (operator approval needed), {@code approve} or
-     * {@code reject}.
+     * {@code reject}. The requester reads {@code message}; null keeps no text.
      */
-    public GameRequest decide(long sessionId, long id, String decision, String message, String detail)
+    public GameRequest decide(long sessionId, long id, String decision, GameText message, String detail)
             throws Exception {
         return transactions.write(transaction -> {
             transaction.lockSession(sessionId);
@@ -615,8 +667,9 @@ public class GameRequestService {
                     if (!GameRequest.PENDING.equals(request.status())) {
                         throw GameErrors.conflict("Only pending requests can wait for approval");
                     }
-                    transaction.update("UPDATE tc_game_requests SET approvalrequired = ?, message = ?, updatedat = ?"
-                            + " WHERE gamesessionid = ? AND id = ?", true, GameJokerRepository.clip(message, 512),
+                    transaction.update("UPDATE tc_game_requests SET approvalrequired = ?, message = ?, messagede = ?,"
+                            + " updatedat = ? WHERE gamesessionid = ? AND id = ?", true,
+                            GameRequestRepository.english(message), GameRequestRepository.german(message),
                             transaction.now(), sessionId, id);
                 }
                 case "approve" -> {
@@ -699,16 +752,19 @@ public class GameRequestService {
                         fakeEntry(transaction, sessionId, request.targetMemberId(),
                                 request.parameters().path("entryId").asLong(0));
                     } catch (jakarta.ws.rs.WebApplicationException error) {
-                        throw GameErrors.invalid("The fake cannot be armed: " + error.getMessage());
+                        GameText reason = GameErrors.text(error);
+                        throw GameErrors.invalid(new GameText("The fake cannot be armed: " + reason.english(),
+                                "Der Fake kann nicht geplant werden: " + reason.german()));
                     }
                 }
                 if (request.parameters().hasNonNull("runToken")
                         && openWindow(transaction, sessionId, request.parameters()) == null) {
-                    throw GameErrors.invalid("That speedhunt ping is no longer available; choose another ping");
+                    throw GameErrors.invalid(PING_GONE);
                 }
             }
             var outcome = GameRequestRepository.finish(transaction, applied.publisher(), request,
-                    completion.status(), completion.message(), completion.detail(),
+                    completion.status(), GameText.of(completion.message(), completion.messageDe()),
+                    completion.detail(),
                     GameRequest.REJECTED.equals(completion.status()));
             applied.markRequestsChanged();
             if (GameRequest.SUCCEEDED.equals(completion.status())

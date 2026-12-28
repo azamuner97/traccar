@@ -288,9 +288,8 @@ public final class GameJokerRepository {
             throws SQLException {
         boolean over = available(transaction, sessionId, memberId, type, durationSeconds) <= 0;
         if (over && !overAllocate) {
-            throw GameErrors.conflict(SPEEDHUNT.equals(type)
-                    ? "No speedhunt joker is left; ask the operator for more"
-                    : "No joker of this type is available");
+            throw GameErrors.conflict(SPEEDHUNT.equals(type) ? GameRequestService.NO_SPEEDHUNT_JOKER
+                    : new GameText("No joker of this type is available", "Du hast keinen solchen Joker mehr"));
         }
         long id = insertReservation(transaction, sessionId, memberId, type, durationSeconds, requestId, RESERVED,
                 over);

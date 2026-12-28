@@ -297,7 +297,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
         assertEquals(game.anna().displayName(), submitted.data().get("requesterName").asText());
         assertTrue(submitted.data().get("approvalRequired").asBoolean());
 
-        requests.decide(game.session(), request.id(), "approve", "Fine", "Checked");
+        requests.decide(game.session(), request.id(), "approve", GameText.of("Fine", null), "Checked");
         GameEvent approved = only("request:approved");
         assertPerson(game.anna(), approved.data());
         assertEquals("Fine", approved.data().get("reason").asText());
@@ -308,9 +308,9 @@ abstract class GameChangeEventsTest extends GameTestBase {
 
         long rejected = submit(game.anna(), GameRequest.HUNTER_POSITIONS, null, null).id();
         publisher.clear();
-        requests.decide(game.session(), rejected, "reject", "Not now", null);
+        requests.decide(game.session(), rejected, "reject", GameText.of("Not now", null), null);
         assertEquals("Not now", only("request:rejected").data().get("reason").asText());
-        assertStatus(409, () -> requests.decide(game.session(), rejected, "reject", "Not now", null));
+        assertStatus(409, () -> requests.decide(game.session(), rejected, "reject", null, null));
         assertTrue(take().isEmpty());
 
         long failed = submit(game.anna(), GameRequest.HUNTER_POSITIONS, null, null).id();
@@ -1046,7 +1046,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
     private long push(Game game, GameMember member, String subject, String message) throws Exception {
         return effects.apply(game.session(), game.epoch(), new GameEffectsService.Delivery(
                 "delivery-" + UUID.randomUUID(), List.of(), null, null,
-                List.of(new GameEffectsService.PushInput(member.id(), subject, message, null, null)), null, null,
+                List.of(new GameEffectsService.PushInput(member.id(), subject, message, null, null, null, null)), null, null,
                 null)).pushes().getFirst().id();
     }
 
@@ -1097,7 +1097,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
                 rocket.repeat(200)), rocket.repeat(100));
         assertPerson(anna, only("joker:granted").data());
         long request = submit(anna, GameRequest.HUNTER_POSITIONS, null, null).id();
-        requests.decide(game.session(), request, "reject", rocket.repeat(250), rocket.repeat(250));
+        requests.decide(game.session(), request, "reject", GameText.of(rocket.repeat(250), null), rocket.repeat(250));
         List<GameEvent> events = take();
         assertEquals(List.of("request:submitted", "request:rejected"), names(events));
         assertPerson(anna, events.getLast().data());

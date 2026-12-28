@@ -4,6 +4,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.ws.rs.WebApplicationException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.traccar.model.Server;
+import org.traccar.model.User;
+import org.traccar.notification.NotificationMessage;
+import org.traccar.notification.NotificatorManager;
+import org.traccar.notificators.NotificatorTraccar;
+import org.traccar.storage.Storage;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -11,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -19,6 +26,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Step 3d of game data model 2: idempotent effects deliveries with typed operations, ping intents, request outcomes,
@@ -69,12 +80,13 @@ public abstract class GameEffectsTest extends GameTestBase {
     private GamePushOutbox outbox(Duration wait) {
         return new GamePushOutbox(transactions, new GamePushOutbox.Sender() {
             @Override
-            public int send(long userId, String notificator, String subject, String message, Set<String> shownOn) {
+            public int send(long userId, String notificator, GameText subject, GameText message,
+                            Set<String> shownOn) {
                 if (failing.contains(userId)) {
                     throw new IllegalStateException("Notificator unavailable");
                 }
                 List<String> phones = Stream.of("one", "two").filter(phone -> !shownOn.contains(phone)).toList();
-                sent.add(userId + ":" + notificator + ":" + message + (shownOn.isEmpty() ? "" : phones));
+                sent.add(userId + ":" + notificator + ":" + message.english() + (shownOn.isEmpty() ? "" : phones));
                 return 2 - phones.size();
             }
 
@@ -88,11 +100,11 @@ public abstract class GameEffectsTest extends GameTestBase {
     /** Queues an alert of a member with its push, and answers the push's row. */
     private long alertPush(Game game, GameMember member, String alertId) throws Exception {
         String generation = notifications.initialize(game.session()).generation();
-        var alert = new GameNotificationService.Alert(alertId, "geofenceExit", "user", T0.toString(), "UTC", alertId,
+        var alert = new GameNotificationService.Alert(alertId, "geofenceExit", "user", T0.toString(), "UTC", alertId, null,
                 member.id(), member.id());
         return deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null,
                 new GameEffectsService.NotificationInput(generation, List.of(alert)),
-                List.of(new GameEffectsService.PushInput(member.id(), null, alertId, null, alertId)), null, null,
+                List.of(new GameEffectsService.PushInput(member.id(), null, alertId, null, null, null, alertId)), null, null,
                 null)).pushes().getFirst().id();
     }
 
@@ -620,15 +632,15 @@ public abstract class GameEffectsTest extends GameTestBase {
                 null, null, null, completion, null)));
         publisher.clear();
         var alert = new GameNotificationService.Alert("break-" + request.id(), "geofenceExit", "user",
-                T0.toString(), "UTC", "Your break started", game.ben().id(), game.ben().id());
+                T0.toString(), "UTC", "Your break started", null, game.ben().id(), game.ben().id());
         String id = id();
         var delivery = new GameEffectsService.Delivery(id,
                 List.of(new GameOperation.BreakStarted(request.id())), null,
                 new GameEffectsService.NotificationInput(generation, List.of(alert)),
-                List.of(new GameEffectsService.PushInput(game.ben().id(), "Break", "Your break started", null,
+                List.of(new GameEffectsService.PushInput(game.ben().id(), "Break", "Your break started", null, null, null,
                                 alert.id()),
-                        new GameEffectsService.PushInput(game.anna().id(), null, "Hello", "web", null),
-                        new GameEffectsService.PushInput(unbound.id(), null, "Hello", null, null)),
+                        new GameEffectsService.PushInput(game.anna().id(), null, "Hello", null, null, "web", null),
+                        new GameEffectsService.PushInput(unbound.id(), null, "Hello", null, null, null, null)),
                 null, completion, null);
         var outcome = deliver(game.session(), delivery);
         assertEquals(List.of(new GameEffectsService.RequestOutcome(request.id(), GameRequest.SUCCEEDED)),
@@ -655,14 +667,14 @@ public abstract class GameEffectsTest extends GameTestBase {
         // A push whose alert was archived before is not queued again.
         var again = deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null,
                 new GameEffectsService.NotificationInput(generation, List.of(alert)),
-                List.of(new GameEffectsService.PushInput(game.ben().id(), null, "Again", null, alert.id())), null,
+                List.of(new GameEffectsService.PushInput(game.ben().id(), null, "Again", null, null, null, alert.id())), null,
                 null, null));
         assertEquals(List.of(new GameEffectsService.AlertOutcome(alert.id(), false)), again.alerts());
         assertEquals(GamePushOutbox.SKIPPED, again.pushes().getFirst().status());
 
         // An attempt interrupted by a restart is uncertain and never retried.
         var interrupted = deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null, null,
-                List.of(new GameEffectsService.PushInput(game.ben().id(), null, "Lost", null, null)), null, null,
+                List.of(new GameEffectsService.PushInput(game.ben().id(), null, "Lost", null, null, null, null)), null, null,
                 null));
         long row = interrupted.pushes().getFirst().id();
         execute("UPDATE tc_game_push_outbox SET status = ? WHERE id = ?", GamePushOutbox.ATTEMPTING, row);
@@ -670,7 +682,7 @@ public abstract class GameEffectsTest extends GameTestBase {
         assertEquals(0, outbox.sendQueued());
         assertEquals(GamePushOutbox.UNCERTAIN, text("SELECT status FROM tc_game_push_outbox WHERE id = ?", row));
         assertStatus(400, () -> deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null,
-                null, List.of(new GameEffectsService.PushInput(game.ben().id(), null, " ", null, null)), null, null,
+                null, List.of(new GameEffectsService.PushInput(game.ben().id(), null, " ", null, null, null, null)), null, null,
                 null)));
         assertStatus(409, () -> deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null,
                 new GameEffectsService.NotificationInput(UUID.randomUUID().toString(), List.of(alert)), null, null,
@@ -698,14 +710,103 @@ public abstract class GameEffectsTest extends GameTestBase {
         assertEquals(GamePushOutbox.SENT, pushStatus(first));
     }
 
+    /** What the server's sender posts for an account with these phones: "tokens left out: title - text". */
+    private List<String> posted(User user, Server server, Set<String> shownOn, GamePushLanguages languages)
+            throws Exception {
+        Storage storage = mock(Storage.class);
+        when(storage.getObject(eq(User.class), any())).thenReturn(user);
+        when(storage.getObject(eq(Server.class), any())).thenReturn(server);
+        List<String> posted = new ArrayList<>();
+        NotificatorTraccar phones = mock(NotificatorTraccar.class);
+        when(phones.sendExcept(any(), any(), any())).thenAnswer(call -> {
+            NotificationMessage message = call.getArgument(1);
+            Set<String> left = call.getArgument(2);
+            posted.add(GamePushLanguages.tokens(user).stream().filter(token -> !left.contains(token)).toList() + " "
+                    + message.subject() + " - " + message.digest());
+            return CompletableFuture.completedFuture(left.size());
+        });
+        NotificatorManager notificators = mock(NotificatorManager.class);
+        when(notificators.getNotificator("traccar")).thenReturn(phones);
+        int skipped = GamePushOutbox.traccarSender(storage, notificators, null, languages).send(user.getId(),
+                "traccar", new GameText("Jokers", "Joker"), new GameText("Hello", "Hallo"), shownOn);
+        assertEquals(shownOn.size(), skipped);
+        return posted;
+    }
+
+    @Test
+    void eachPhoneGetsItsPushInTheLanguageItsAppShows() throws Exception {
+        GamePushLanguages languages = new GamePushLanguages(transactions);
+        User user = new User();
+        user.setId(user());
+        user.set("notificationTokens", "one,two,three");
+        Server server = new Server();
+        // Nobody reported a language yet.
+        assertEquals(List.of("[one, two, three] Jokers - Hello"), posted(user, server, Set.of(), languages));
+        assertTrue(languages.report(user, "two", "de"));
+        assertTrue(languages.report(user, "three", "fr"));
+        assertEquals(List.of("[one, three] Jokers - Hello", "[two] Joker - Hallo"),
+                posted(user, server, Set.of(), languages));
+        // The phone that shows the alert is left out in its language, too.
+        assertEquals(List.of("[one, three] Jokers - Hello"), posted(user, server, Set.of("two"), languages));
+        // The app was switched to another language, and an unknown phone is refused.
+        assertTrue(languages.report(user, "two", "en"));
+        assertTrue(languages.report(user, "one", "de_CH"));
+        assertFalse(languages.report(user, "four", "de"));
+        assertEquals(List.of("[two, three] Jokers - Hello", "[one] Joker - Hallo"),
+                posted(user, server, Set.of(), languages));
+        // As in the app, a language stored with the account or else the server holds on all phones.
+        server.set("language", "de");
+        assertEquals(List.of("[one, two, three] Joker - Hallo"), posted(user, server, Set.of(), languages));
+        user.set("language", "it");
+        assertEquals(List.of("[one, two, three] Jokers - Hello"), posted(user, server, Set.of(), languages));
+        // A phone that signed out leaves no row behind.
+        user.set("notificationTokens", "three");
+        assertTrue(languages.report(user, "three", "de"));
+        assertEquals(1, number("SELECT COUNT(*) FROM tc_game_push_languages WHERE userid = ?", user.getId()));
+        execute("DELETE FROM tc_users WHERE id = ?", user.getId());
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_push_languages WHERE userid = ?", user.getId()));
+    }
+
+    @Test
+    void anAlertAndItsPushKeepBothLanguages() throws Exception {
+        settlePushes();
+        Game game = game();
+        String generation = notifications.initialize(game.session()).generation();
+        var alert = new GameNotificationService.Alert("both", "gpsSilent", "user", T0.toString(), "UTC", "Hello",
+                "Hallo", game.anna().id(), game.anna().id());
+        var both = new GameEffectsService.PushInput(game.anna().id(), "GPS reminder", "Hello", "GPS-Erinnerung",
+                "Hallo", null, "both");
+        var english = new GameEffectsService.PushInput(game.ben().id(), null, "Hi", null, null, null, null);
+        var pushes = deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null,
+                new GameEffectsService.NotificationInput(generation, List.of(alert)), List.of(both, english), null,
+                null, null)).pushes();
+        assertEquals("Hallo", notifications.list(game.session(), generation, null, 0, game.anna()).items()
+                .getFirst().messageDe());
+        List<String> texts = new ArrayList<>();
+        new GamePushOutbox(transactions, (userId, notificator, subject, message, shownOn) -> {
+            texts.add(subject.english() + "|" + subject.german() + "|" + message.english() + "|" + message.german());
+            return 0;
+        }, () -> publisher, Duration.ZERO).sendQueued();
+        // Without a German text, German phones get the English one.
+        assertEquals(List.of("GPS reminder|GPS-Erinnerung|Hello|Hallo", "||Hi|Hi"), texts);
+        assertEquals(GamePushOutbox.SENT, pushStatus(pushes.getFirst().id()));
+        // The same alert with another German text is a different one.
+        assertStatus(409, () -> notifications.create(game.session(), generation, new GameNotificationService.Alert(
+                "both", "gpsSilent", "user", T0.toString(), "UTC", "Hello", "Salü", game.anna().id(),
+                game.anna().id())));
+        assertStatus(400, () -> notifications.create(game.session(), generation, new GameNotificationService.Alert(
+                "blank", "gpsSilent", "user", T0.toString(), "UTC", "Hello", " ", game.anna().id(),
+                game.anna().id())));
+    }
+
     @Test
     void onlyAnAlertsPushToAConnectedAccountWaits() throws Exception {
         Game game = game();
         connected.add(game.anna().userId().longValue());
         long waiting = alertPush(game, game.anna(), "wait-1");
         long plain = deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null, null,
-                List.of(new GameEffectsService.PushInput(game.anna().id(), null, "No alert", null, null)), null, null,
-                null)).pushes().getFirst().id();
+                List.of(new GameEffectsService.PushInput(game.anna().id(), null, "No alert", null, null, null,
+                        null)), null, null, null)).pushes().getFirst().id();
         long offline = alertPush(game, game.ben(), "wait-2");
         outbox.dispatch(List.of(waiting, plain, offline));
         awaitSent(offline);
@@ -727,7 +828,7 @@ public abstract class GameEffectsTest extends GameTestBase {
     /** Queues a push without an alert, and answers its row. */
     private long plainPush(Game game, GameMember member, String message) throws Exception {
         return deliver(game.session(), new GameEffectsService.Delivery(id(), List.of(), null, null,
-                List.of(new GameEffectsService.PushInput(member.id(), null, message, null, null)), null, null,
+                List.of(new GameEffectsService.PushInput(member.id(), null, message, null, null, null, null)), null, null,
                 null)).pushes().getFirst().id();
     }
 
@@ -760,10 +861,10 @@ public abstract class GameEffectsTest extends GameTestBase {
                 (userId, notificator, subject, message, shownOn) -> {
                     most.accumulateAndGet(underWay.incrementAndGet(), Math::max);
                     // The first takes longest, so that a later one would overtake it.
-                    Thread.sleep(message.equals("0") ? 200 : 5);
-                    sent.add(message);
+                    Thread.sleep(message.english().equals("0") ? 200 : 5);
+                    sent.add(message.english());
                     underWay.decrementAndGet();
-                    if (message.equals("1")) {
+                    if (message.english().equals("1")) {
                         throw new AssertionError("Broke off");
                     }
                     return 0;

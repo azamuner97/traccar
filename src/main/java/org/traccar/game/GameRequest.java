@@ -22,8 +22,8 @@ import java.util.Set;
 public record GameRequest(long id, long gameSessionId, String type, Long requesterMemberId, String requesterLabel,
                           String requesterRole, Integer requesterNumber, Long targetMemberId, String targetLabel,
                           Long baseRevision, JsonNode parameters, String status, Boolean approvalRequired,
-                          String message, String detail, Long epoch, Instant createdAt, Instant decidedAt,
-                          Instant completedAt, Instant updatedAt) {
+                          String message, String messageDe, String detail, Long epoch, Instant createdAt,
+                          Instant decidedAt, Instant completedAt, Instant updatedAt) {
 
     public static final String PENDING = "pending";
     public static final String APPROVED = "approved";

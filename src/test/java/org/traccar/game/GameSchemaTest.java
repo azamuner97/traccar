@@ -40,7 +40,8 @@ public abstract class GameSchemaTest {
             "tc_game_notifications", "tc_game_proximity_state", "tc_game_proximity_grants",
             "tc_game_proximity_circles", "tc_game_proximity_circle_members", "tc_game_deliveries",
             "tc_game_push_outbox", "tc_game_controller", "tc_game_monitoring_members", "tc_game_hunter_proximity",
-            "tc_game_run_periods", "tc_game_transport_entries", "tc_game_transport_violations");
+            "tc_game_run_periods", "tc_game_transport_entries", "tc_game_transport_violations",
+            "tc_game_push_languages");
 
     private DataSource source;
 

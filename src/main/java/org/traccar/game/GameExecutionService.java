@@ -295,8 +295,8 @@ public class GameExecutionService {
         boolean pool = false;
         for (GameRequest request : GameRequestRepository.open(transaction, sessionId)) {
             String status = GameRequest.EXECUTING.equals(request.status()) ? GameRequest.FAILED : GameRequest.CANCELLED;
-            var settled = GameRequestRepository.finish(transaction, publisher, request, status, STOPPED_MESSAGE, null,
-                    false);
+            var settled = GameRequestRepository.finish(transaction, publisher, request, status,
+                    new GameText(STOPPED_MESSAGE, "Das Spiel wurde gestoppt"), null, false);
             owners.addAll(settled.members());
             pool |= settled.pool();
             requests++;

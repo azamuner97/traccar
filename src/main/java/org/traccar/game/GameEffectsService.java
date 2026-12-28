@@ -62,8 +62,12 @@ public class GameEffectsService {
     public record NotificationInput(String generation, List<GameNotificationService.Alert> alerts) {
     }
 
-    /** A push to a member; one with {@code alertId} is queued only when that alert is new with this delivery. */
-    public record PushInput(Long memberId, String subject, String message, String notificator, String alertId) {
+    /**
+     * A push to a member; one with {@code alertId} is queued only when that alert is new with this delivery. Subject
+     * and message are English; phones whose app is German get {@code subjectDe} and {@code messageDe} if given.
+     */
+    public record PushInput(Long memberId, String subject, String message, String subjectDe, String messageDe,
+                            String notificator, String alertId) {
     }
 
     /**
@@ -152,6 +156,8 @@ public class GameEffectsService {
         for (PushInput push : list(delivery.pushes())) {
             if (push.memberId() == null || push.message() == null || push.message().isBlank()
                     || push.message().length() > 8192 || push.subject() != null && push.subject().length() > 512
+                    || push.messageDe() != null && push.messageDe().length() > 8192
+                    || push.subjectDe() != null && push.subjectDe().length() > 512
                     || push.notificator() != null && !push.notificator().matches("[A-Za-z0-9_]{1,64}")
                     || push.alertId() != null && !push.alertId().matches("[A-Za-z0-9_-]{1,64}")) {
                 throw GameErrors.invalid("Invalid delivery push");
@@ -321,7 +327,8 @@ public class GameEffectsService {
                 continue;
             }
             long id = GamePushOutbox.queue(transaction, sessionId, rowId, member.get(), push.notificator(),
-                    push.subject(), push.message(), push.alertId());
+                    new GameText(push.subject() == null ? "" : push.subject(), push.subjectDe()),
+                    new GameText(push.message(), push.messageDe()), push.alertId());
             queued.add(id);
             pushes.add(new PushOutcome(id, member.get().id(), GamePushOutbox.QUEUED, null));
         }

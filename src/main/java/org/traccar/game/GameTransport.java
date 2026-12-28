@@ -108,6 +108,25 @@ public final class GameTransport {
         return PUBLIC_TRANSPORT.equals(type) ? "public transport" : type;
     }
 
+    /** {@link #label} in German: "ÖV". */
+    static String germanLabel(String type) {
+        return switch (type) {
+            case PUBLIC_TRANSPORT -> "ÖV";
+            case TAXI -> "Taxi";
+            case HITCHHIKING -> "Autostopp";
+            default -> "Gebäude";
+        };
+    }
+
+    /** "Stationen", "Fahrt": a unit in German, as many as {@code count}. */
+    static String germanUnit(String unit, long count) {
+        return switch (unit) {
+            case STATIONS -> count == 1 ? "Station" : "Stationen";
+            case RIDES -> count == 1 ? "Fahrt" : "Fahrten";
+            default -> count == 1 ? "Minute" : "Minuten";
+        };
+    }
+
     /** "3 stations", "1 ride", "15 minutes". */
     static String amount(String unit, long count) {
         return count + " " + (count == 1 ? unit.substring(0, unit.length() - 1) : unit);
@@ -118,11 +137,17 @@ public final class GameTransport {
      * Minutes are rounded up and always above the allowed ones; the noun follows the allowed number.
      */
     static String exceededText(String unit, String scope, long used, long allowed) {
+        return exceeded(unit, scope, used, allowed).english();
+    }
+
+    /** {@link #exceededText} in both languages: "31 von 30 Minuten". */
+    static GameText exceeded(String unit, String scope, long used, long allowed) {
         boolean minutes = MINUTES.equals(unit);
         long limit = minutes ? allowed / 60 : allowed;
         long shown = minutes ? Math.max(Math.ceilDiv(used, 60L), limit + 1) : used;
-        return shown + " of " + (minutes ? limit + " min" : amount(unit, limit))
-                + (VISIT.equals(scope) ? " per visit" : "");
+        return new GameText(shown + " of " + (minutes ? limit + " min" : amount(unit, limit))
+                + (VISIT.equals(scope) ? " per visit" : ""), shown + " von " + limit + " " + germanUnit(unit, limit)
+                + (VISIT.equals(scope) ? " pro Besuch" : ""));
     }
 
     // Settings ----------------------------------------------------------------------------------------------

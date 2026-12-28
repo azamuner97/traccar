@@ -84,7 +84,7 @@ tags:
   - name: Game Sessions
     description: >-
       Sessions, settings, members, resource rows, documents (including the device list), timetable and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 22): each
+      (operators only). The game endpoints describe game data model 2 (game-session API version 23): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. Members are resolved from the caller's account; an account without membership gets 403 from
@@ -5747,11 +5747,11 @@ paths:
         '200':
           $ref: '#/components/responses/Request'
         '400':
-          $ref: '#/components/responses/BadRequest'
+          $ref: '#/components/responses/MemberRefusal'
         '403':
-          $ref: '#/components/responses/NoMembership'
+          $ref: '#/components/responses/MemberRefusal'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/MemberRefusal'
   /game-requests/{id}/cancel:
     parameters:
       - name: id
@@ -5772,11 +5772,11 @@ paths:
         '200':
           $ref: '#/components/responses/Request'
         '403':
-          $ref: '#/components/responses/NoMembership'
+          $ref: '#/components/responses/MemberRefusal'
         '404':
-          $ref: '#/components/responses/NotFound'
+          $ref: '#/components/responses/MemberRefusal'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/MemberRefusal'
   /game-jokers:
     get:
       operationId: getGameJokers
@@ -5812,11 +5812,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/GameJokerReservation'
         '403':
-          $ref: '#/components/responses/NoMembership'
+          $ref: '#/components/responses/MemberRefusal'
         '404':
-          $ref: '#/components/responses/NotFound'
+          $ref: '#/components/responses/MemberRefusal'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/MemberRefusal'
   /game-transport:
     get:
       operationId: getGameTransport
@@ -6026,6 +6026,37 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/NoMembership'
+  /game-notifications/language:
+    post:
+      operationId: reportGameNotificationLanguage
+      summary: The app on this phone shows this language; the phone gets its game pushes in it (API 23)
+      description: >-
+        For every signed-in account, never fenced. An app takes the language stored with its account, else the
+        server's, else the one chosen on its login page or the browser's, which only the phone knows. The first two
+        therefore hold for all phones of the account, and the reported one for the phone with this push token. German
+        phones get the German text of an alert's push, all others the English one, also a phone that reported none.
+      tags: [Game Notifications]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [language, token]
+              properties:
+                language:
+                  type: string
+                  description: The app's language code, such as de or pt_BR
+                  pattern: '^[A-Za-z_-]{2,16}$'
+                token:
+                  type: string
+                  description: The push token this phone registered for the account
+                  maxLength: 4096
+      responses:
+        '204':
+          description: Noted
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /game-notifications/session/{id}:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -6296,6 +6327,15 @@ components:
       description: Unknown session or row
     Conflict:
       description: A conflict with a game rule, the stored state or a revision
+    MemberRefusal:
+      description: >-
+        Refused (400 invalid input, 403 not for this member, 404 unknown row, 409 a conflict with a game rule or the
+        stored state), with the reason in both languages (API 23). An account without membership and a malformed
+        body get a plain error text.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GameMemberRefusal'
     Refused:
       description: The change would let a hunter see a real participant tracker
     TransportRefused:
@@ -7632,7 +7672,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 22
+          const: 23
     GameSessionSummary:
       type: object
       properties:
@@ -8348,7 +8388,7 @@ components:
     GameRequest:
       type: object
       description: >-
-        Members get no detail or epoch; hunters get roster labels and no message. baseRevision is the target's member
+        Members get no detail or epoch; hunters get roster labels, no message and no messageDe. baseRevision is the target's member
         state revision of a hunter's request. Requests never expire with time (expired marks a waiting request that
         lapsed because its requester or target left the game); a change of control returns one still executing
         under an older epoch to approved. Its requester may cancel an executing request while no lease is active
@@ -8386,6 +8426,10 @@ components:
           type: [boolean, 'null']
         message:
           type: [string, 'null']
+          description: The answer to the requester, in English
+        messageDe:
+          type: [string, 'null']
+          description: The answer in German (API 23); null where it reads the same or exists in English only
         detail:
           type: [string, 'null']
         epoch:
@@ -8434,8 +8478,24 @@ components:
           enum: [await, approve, reject]
         message:
           type: [string, 'null']
+          description: The answer to the requester, in English
+        messageDe:
+          type: [string, 'null']
+          description: The answer in German (API 23)
         detail:
           type: [string, 'null']
+          description: For operators only
+    GameMemberRefusal:
+      type: object
+      required: [message]
+      description: Why a member's call was refused; the app shows the text in its language
+      properties:
+        message:
+          type: string
+          description: The reason in English
+        messageDe:
+          type: [string, 'null']
+          description: The reason in German
     GameJokerDuration:
       type: [integer, 'null']
       minimum: 1
@@ -8887,6 +8947,13 @@ components:
                 type: [string, 'null']
               message:
                 type: string
+                description: The text in English
+              subjectDe:
+                type: [string, 'null']
+                description: The subject for phones whose app is German (API 23)
+              messageDe:
+                type: [string, 'null']
+                description: The text for phones whose app is German (API 23); without it they get message
               notificator:
                 type: [string, 'null']
               alertId:
@@ -8909,6 +8976,10 @@ components:
                 enum: [succeeded, failed, rejected]
               message:
                 type: [string, 'null']
+                description: The answer to the requester, in English
+              messageDe:
+                type: [string, 'null']
+                description: The answer in German (API 23)
               detail:
                 type: [string, 'null']
         jokers:
@@ -8951,6 +9022,10 @@ components:
                 enum: [succeeded, failed, rejected]
               message:
                 type: [string, 'null']
+                description: The answer to the requester, in English
+              messageDe:
+                type: [string, 'null']
+                description: The answer in German (API 23)
               detail:
                 type: [string, 'null']
         jokers:
@@ -10656,6 +10731,11 @@ components:
           type: string
         message:
           type: string
+          description: The text in English
+          maxLength: 8192
+        messageDe:
+          type: [string, 'null']
+          description: The text in German (API 23); without it everyone reads message
           maxLength: 8192
         recipientMemberId:
           $ref: '#/components/schemas/NullableId'
@@ -10676,6 +10756,10 @@ components:
           type: string
         message:
           type: string
+          description: The text in English
+        messageDe:
+          type: [string, 'null']
+          description: The text in German, for apps in German
         recipientMemberId:
           $ref: '#/components/schemas/NullableId'
         recipientLabel:

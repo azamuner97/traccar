@@ -45,9 +45,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <li>Game endpoints that change execution state require the current {@code controllerEpoch}: effects, the game reset,
  * members, resource rows, checkpoints, requests and jokers of any session, every write of the running session (its
  * game state, {@code running}, its timetable changes and execution toggle), and every write of game notifications and
- * proximity except a member's report of a shown alert. Configuration edits of a stored session that is not running
- * (settings, credentials, geofence plans, the device list, timetable changes and toggle, logs) and session creation
- * need only their revision check; the game state is checked again under the session lock
+ * proximity except what an app reports: a shown alert and its language. Configuration edits of a stored session that
+ * is not running (settings, credentials, geofence plans, the device list, timetable changes and toggle, logs) and
+ * session creation need only their revision check; the game state is checked again under the session lock
  * ({@link GameUnfencedWrites}), so an edit that meets a game started meanwhile answers 423. Without a controller
  * nobody changes a running session, while the server's own execution goes on.</li>
  * <li>The game state ({@code PUT game-sessions/{id}/state}) is fenced, with one exception: without an epoch, any
@@ -83,7 +83,8 @@ public class GameControllerFilter implements ContainerRequestFilter, ContainerRe
     private static final Set<String> ALWAYS_FENCED_PARTS = Set.of("effects", "reset");
     private static final Set<String> ALWAYS_FENCED_SEGMENTS = Set.of(
             "members", "resources", "checkpoints", "requests", "jokers");
-    private static final List<String> SHOWN_ALERT = List.of("game-notifications", "shown");
+    private static final Set<List<String>> APP_REPORTS = Set.of(
+            List.of("game-notifications", "shown"), List.of("game-notifications", "language"));
     private static final String STATE_PART = "state";
     private static final String TEST_EVENT_PART = "events/test";
 
@@ -260,8 +261,8 @@ public class GameControllerFilter implements ContainerRequestFilter, ContainerRe
                 return Decision.NONE;
             }
             case "game-notifications", "game-proximity" -> {
-                // A member's app reports the alerts it shows, whoever controls the game.
-                return path.equals(SHOWN_ALERT) && "POST".equals(method) ? Decision.NONE : Decision.REQUIRED;
+                // An app reports the alerts it shows and its language, whoever controls the game.
+                return APP_REPORTS.contains(path) && "POST".equals(method) ? Decision.NONE : Decision.REQUIRED;
             }
             case "game-sessions" -> {
                 if (path.size() < 2) {

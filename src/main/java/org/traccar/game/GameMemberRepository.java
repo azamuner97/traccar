@@ -14,6 +14,9 @@ import java.util.Optional;
 /** Member rows (tc_game_session_members) with their member state rows (tc_game_member_state). */
 public final class GameMemberRepository {
 
+    static final GameText NO_MEMBER = new GameText("This account does not take part in a game",
+            "Dieses Konto nimmt an keinem Spiel teil");
+
     private static final String SELECT = "SELECT m.id, m.gamesessionid, m.role, m.number, m.displayname, m.userid,"
             + " m.trackerid, m.state, m.createdat, m.retiredat, st.revision AS staterevision"
             + " FROM tc_game_session_members m LEFT JOIN tc_game_member_state st ON st.memberid = m.id";
@@ -44,7 +47,7 @@ public final class GameMemberRepository {
         return find(transaction, resolved.gameSessionId(), resolved.id())
                 .filter(member -> member.active() && member.userId() != null
                         && member.userId().equals(resolved.userId()))
-                .orElseThrow(() -> new jakarta.ws.rs.ForbiddenException("This account does not take part in a game"));
+                .orElseThrow(() -> GameErrors.forbidden(NO_MEMBER));
     }
 
     public static List<GameMember> list(GameTransaction transaction, long sessionId) throws SQLException {

@@ -27,7 +27,7 @@ public final class GameRequestRepository {
 
     private static final String SELECT = "SELECT id, gamesessionid, type, requestermemberid, requesterlabel,"
             + " requesterrole, targetmemberid, targetlabel, baserevision, parameters, status, approvalrequired,"
-            + " message, detail, epoch, createdat, decidedat, completedat, updatedat,"
+            + " message, messagede, detail, epoch, createdat, decidedat, completedat, updatedat,"
             + " (SELECT m.number FROM tc_game_session_members m WHERE m.id = tc_game_requests.requestermemberid)"
             + " AS requesternumber FROM tc_game_requests";
 
@@ -59,7 +59,8 @@ public final class GameRequestRepository {
                 rows.getString("requesterrole"), requesterNumber(rows),
                 GameTransaction.longOrNull(rows, "targetmemberid"),
                 rows.getString("targetlabel"), GameTransaction.longOrNull(rows, "baserevision"), parameters,
-                rows.getString("status"), approvalRequired, rows.getString("message"), rows.getString("detail"),
+                rows.getString("status"), approvalRequired, rows.getString("message"), rows.getString("messagede"),
+                rows.getString("detail"),
                 GameTransaction.longOrNull(rows, "epoch"), GameTime.get(rows, "createdat"),
                 GameTime.get(rows, "decidedat"), GameTime.get(rows, "completedat"), GameTime.get(rows, "updatedat"));
     }
@@ -106,16 +107,28 @@ public final class GameRequestRepository {
                 GameRequest.EXECUTING);
     }
 
+    static String english(GameText message) {
+        return message == null ? null : GameJokerRepository.clip(message.english(), 512);
+    }
+
+    /** The German version to store; null where it says the same as the English one. */
+    static String german(GameText message) {
+        return message == null || message.german().equals(message.english()) ? null
+                : GameJokerRepository.clip(message.german(), 512);
+    }
+
     /**
      * Sets a status and its texts; a terminal status completes the request and settles its joker. Every status but
      * {@code succeeded} has a {@code request} event; a request that succeeds shows in the event of its effect.
      */
     public static Settled finish(GameTransaction transaction, GamePublisher publisher, GameRequest request,
-                                 String status, String message, String detail, boolean decided) throws SQLException {
+                                 String status, GameText message, String detail, boolean decided)
+            throws SQLException {
         boolean terminal = !GameRequest.OPEN.contains(status);
         Instant now = transaction.now();
         List<Object> params = new ArrayList<>(List.of(status));
-        params.add(GameJokerRepository.clip(message, 512));
+        params.add(english(message));
+        params.add(german(message));
         params.add(GameJokerRepository.clip(detail, 512));
         params.add(now);
         if (decided) {
@@ -126,11 +139,13 @@ public final class GameRequestRepository {
         }
         params.add(request.gameSessionId());
         params.add(request.id());
-        transaction.update("UPDATE tc_game_requests SET status = ?, message = ?, detail = ?, updatedat = ?"
+        transaction.update("UPDATE tc_game_requests SET status = ?, message = ?, messagede = ?, detail = ?,"
+                + " updatedat = ?"
                 + (decided ? ", decidedat = ?" : "") + (terminal ? ", completedat = ?" : "")
                 + " WHERE gamesessionid = ? AND id = ?", params.toArray());
         if (!GameRequest.SUCCEEDED.equals(status)) {
-            GameChangeEvents.request(transaction, publisher, request, status, message, detail);
+            GameChangeEvents.request(transaction, publisher, request, status, message == null ? null
+                    : message.english(), detail);
         }
         return terminal ? settle(transaction, publisher, request, status) : Settled.none();
     }
@@ -180,7 +195,7 @@ public final class GameRequestRepository {
 
     /** Cancels the open requests a member made, with their jokers, when the member is out of the game. */
     public static Settled cancelOpen(GameTransaction transaction, GamePublisher publisher, long sessionId,
-                                     long memberId, String status, String message) throws SQLException {
+                                     long memberId, String status, GameText message) throws SQLException {
         Settled result = Settled.none();
         boolean pool = false;
         for (GameRequest request : open(transaction, sessionId)) {

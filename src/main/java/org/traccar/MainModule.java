@@ -34,6 +34,7 @@ import org.traccar.game.GameAccessRule;
 import org.traccar.game.GameBindingHook;
 import org.traccar.game.GamePlanInvalidation;
 import org.traccar.game.GamePublisher;
+import org.traccar.game.GamePushLanguages;
 import org.traccar.game.GamePushOutbox;
 import org.traccar.game.GameServerPublisher;
 import org.traccar.notification.NotificatorManager;
@@ -150,8 +151,9 @@ public class MainModule extends AbstractModule {
     @Singleton
     @Provides
     public static GamePushOutbox.Sender provideGamePushSender(
-            Storage storage, NotificatorManager notificators, ConnectionManager connectionManager) {
-        return GamePushOutbox.traccarSender(storage, notificators, connectionManager);
+            Storage storage, NotificatorManager notificators, ConnectionManager connectionManager,
+            GamePushLanguages languages) {
+        return GamePushOutbox.traccarSender(storage, notificators, connectionManager, languages);
     }
 
     @Singleton

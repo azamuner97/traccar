@@ -2286,4 +2286,47 @@
     <dropNotNullConstraint tableName="tc_game_push_outbox" columnName="deliveryrowid" columnDataType="BIGINT" />
   </changeSet>
 
+  <!-- Alerts and pushes in German beside the English text; null where nobody wrote one. -->
+  <changeSet author="traccar-tool" id="tc_game_notifications-messagede">
+    <addColumn tableName="tc_game_notifications">
+      <column name="messagede" type="TEXT" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_push_outbox-subjectde">
+    <addColumn tableName="tc_game_push_outbox">
+      <column name="subjectde" type="VARCHAR(512)" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_push_outbox-messagede">
+    <addColumn tableName="tc_game_push_outbox">
+      <column name="messagede" type="TEXT" />
+    </addColumn>
+  </changeSet>
+
+  <!-- The answer to a request in German beside the English one; null where nobody wrote one. -->
+  <changeSet author="traccar-tool" id="tc_game_requests-messagede">
+    <addColumn tableName="tc_game_requests">
+      <column name="messagede" type="VARCHAR(512)" />
+    </addColumn>
+  </changeSet>
+
+  <!-- The language each phone's app shows; tokenhash is the SHA-256 of its push token. No session owns these rows. -->
+  <changeSet author="traccar-tool" id="tc_game_push_languages">
+    <createTable tableName="tc_game_push_languages">
+      <column name="userid" type="INT"><constraints nullable="false" /></column>
+      <column name="tokenhash" type="VARCHAR(64)"><constraints nullable="false" /></column>
+      <column name="language" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="updatedat" type="DATETIME(3)"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_push_languages">
+    <addPrimaryKey tableName="tc_game_push_languages" columnNames="userid,tokenhash"
+      constraintName="pk_gm_push_languages" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_push_languages_user">
+    <addForeignKeyConstraint baseTableName="tc_game_push_languages" baseColumnNames="userid"
+      referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_push_languages_user"
+      onDelete="CASCADE" />
+  </changeSet>
+
 </databaseChangeLog>
