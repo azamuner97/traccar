@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.traccar.schedule.TaskGameExecution;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -343,8 +342,7 @@ public abstract class GameHunterProximityTest extends GameTestBase {
         Game game = game();
         long id = byRequest(game, game.anna());
         noLease();
-        new TaskGameExecution(transactions, scheduler, List.of(new GameHunterProximityRunner(transactions,
-                publisher))).schedule(null);
+        execution(new GameHunterProximityRunner(transactions, publisher)).schedule(null);
         publisher.clear();
         scheduler.advance(Duration.ofSeconds(899));
         assertEquals(GameState.ACTIVE, row(game, id).state());
@@ -406,8 +404,7 @@ public abstract class GameHunterProximityTest extends GameTestBase {
     void anOperatorChangesTheLengthFromItsStartAndTheRunnerEndsItAtTheNewDeadline() throws Exception {
         Game game = game();
         long id = byRequest(game, game.anna());
-        new TaskGameExecution(transactions, scheduler, List.of(new GameHunterProximityRunner(transactions,
-                publisher))).schedule(null);
+        execution(new GameHunterProximityRunner(transactions, publisher)).schedule(null);
         scheduler.advance(Duration.ofSeconds(60));
         publisher.clear();
         GameJokerService.HunterProximity longer = jokers.changeHunterProximityDuration(game.session(), id, 1800,

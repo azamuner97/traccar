@@ -16,13 +16,13 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The Traccar resources a session owns (plan §1): mirrors, groups and managed geofences. Ownership comes from these
- * rows and from member bindings ({@link GameOwnershipService}).
+ * The Traccar resources a session owns (plan §1): mirrors and groups. Ownership comes from these rows, from member
+ * bindings and from the playing fields in use ({@link GameOwnershipService}).
  *
  * <p>Lifecycle: a row is added {@code active}, {@linkplain #retire retired} when the game stops using it, and
  * {@linkplain #remove removed} once cleanup has dealt with the Traccar resource. A retiring row keeps the resource
- * owned and keeps its place, so the same route, purpose or plan key can only {@linkplain #reactivate come back}
- * until the row is removed. {@link #rebind} replaces a Traccar resource that was deleted or recreated.
+ * owned and keeps its place, so the same route or purpose can only {@linkplain #reactivate come back} until the row is
+ * removed. {@link #rebind} replaces a Traccar resource that was deleted or recreated.
  */
 @Singleton
 public class GameResourceService {
@@ -40,9 +40,6 @@ public class GameResourceService {
     public static final Map<String, String> MEMBER_GROUP_PURPOSES = Map.of(
             "hunterToPlayer", GameMember.PLAYER,
             "hunterToSupporter", GameMember.SUPPORTER);
-
-    /** Geofences from the session settings, and geofences that a geofence plan entry uploads. */
-    public static final Set<String> GEOFENCE_PURPOSES = Set.of("configured", "planned");
 
     /** Roles that mirrors of players and supporters show to. */
     public static final Set<String> MIRROR_DESTINATION_ROLES = Set.of(
@@ -100,10 +97,6 @@ public class GameResourceService {
 
     public List<GameResource.Group> groups(long sessionId) throws Exception {
         return transactions.read(transaction -> GameResourceRepository.groups(transaction, sessionId));
-    }
-
-    public List<GameResource.Geofence> geofences(long sessionId) throws Exception {
-        return transactions.read(transaction -> GameResourceRepository.geofences(transaction, sessionId));
     }
 
     // Adding ------------------------------------------------------------------------------------------------
@@ -184,25 +177,6 @@ public class GameResourceService {
             long id = GameResourceRepository.insertGroup(transaction, sessionId, groupId, purpose, memberId);
             transaction.bumpSession();
             return (GameResource.Group) find(transaction, GameResource.Kind.GROUP, sessionId, id);
-        });
-    }
-
-    /** Adds a managed geofence for a geofence plan key, which is unique in the session. */
-    public GameResource.Geofence addGeofence(long sessionId, long geofenceId, String planKey, String purpose)
-            throws Exception {
-        if (!GEOFENCE_PURPOSES.contains(purpose)) {
-            throw GameErrors.invalid("Invalid geofence purpose");
-        }
-        String validKey = GameErrors.text(planKey, 128, "geofence plan key");
-        return transactions.write(transaction -> {
-            transaction.lockSession(sessionId);
-            if (GameResourceRepository.geofenceByPlanKey(transaction, sessionId, validKey).isPresent()) {
-                throw GameErrors.conflict("This geofence plan key already has a geofence in this game session");
-            }
-            unowned(transaction, GameResource.Kind.GEOFENCE, geofenceId);
-            long id = GameResourceRepository.insertGeofence(transaction, sessionId, geofenceId, validKey, purpose);
-            transaction.bumpSession();
-            return (GameResource.Geofence) find(transaction, GameResource.Kind.GEOFENCE, sessionId, id);
         });
     }
 

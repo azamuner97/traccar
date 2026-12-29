@@ -16,7 +16,7 @@ import java.util.concurrent.Future;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Step 3a of game data model 2: session documents (credentials, geofence plans, checkpoints), logs, timetables,
+ * Step 3a of game data model 2: session documents (credentials, checkpoints), logs, timetables,
  * notifications and proximity. Runs on H2 ({@link GameScheduleH2Test}) and MySQL ({@link GameScheduleMySqlTest}).
  */
 public abstract class GameScheduleTest extends GameTestBase {
@@ -68,15 +68,8 @@ public abstract class GameScheduleTest extends GameTestBase {
     }
 
     @Test
-    void geofencePlansAndCheckpointsAreRevisionChecked() throws Exception {
+    void checkpointsAreRevisionChecked() throws Exception {
         long session = session();
-        JsonNode plans = json("{\"plans\":[{\"key\":\"zone\"}]}");
-        assertEquals(0, documents.geofencePlans(session).revision());
-        assertEquals(1, documents.updateGeofencePlans(session, 0, plans));
-        assertEquals(1, documents.updateGeofencePlans(session, 0, plans));
-        assertStatus(409, () -> documents.updateGeofencePlans(session, 0, json("{}")));
-        assertEquals(plans, documents.geofencePlans(session).document());
-
         var empty = documents.checkpoint(session, "monitoring");
         assertEquals(0, empty.revision());
         JsonNode cursor = json("{\"cursor\":5}");

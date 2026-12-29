@@ -33,13 +33,13 @@ import java.util.Set;
  * device. Device setup reads it and applies it; the session's applied roster stays in its settings and member
  * rows.
  *
- * <p>Every write is validated as a whole: names are non-empty and unique within their role, ignoring case (a
- * player and a hunter may share a name; members are told apart by role and number, never by name), device
- * identifiers are non-empty and unique, {@code role} is player, supporter or hunter, role numbers are positive and
- * unique per role, and at least one row is a player. Names and identifiers are stored trimmed. A malformed document
- * (not the shape above) answers 400; rule violations answer 422 with every failing row ({@link Rejected}).
- * Revisions work like the geofence plans': a write names the revision it was based on (0 when none exists yet);
- * retrying the write that already succeeded answers the stored list, any other mismatch 409.
+ * <p>Every write is validated as a whole: names are non-empty and unique within their role, ignoring case (a player
+ * and a hunter may share a name; members are told apart by role and number, never by name), device identifiers are
+ * non-empty and unique, {@code role} is player, supporter or hunter, role numbers are positive and unique per role,
+ * and at least one row is a player. Names and identifiers are stored trimmed. A malformed document (not the shape
+ * above) answers 400; rule violations answer 422 with every failing row ({@link Rejected}). Revisions work like those
+ * of {@link GameDocumentService}: a write names the revision it was based on (0 when none exists yet); retrying the
+ * write that already succeeded answers the stored list, any other mismatch 409.
  */
 @Singleton
 public class GameDeviceListService {

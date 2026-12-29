@@ -14,6 +14,7 @@ import org.traccar.game.GameExecutionRunner;
 import org.traccar.game.GameExecutionService;
 import org.traccar.game.GameHunterProximityRunner;
 import org.traccar.game.GameLiveUploadRunner;
+import org.traccar.game.GamePlayingFieldRunner;
 import org.traccar.game.GameScheduler;
 import org.traccar.game.GameTimetableRunner;
 import org.traccar.game.GameTransactions;
@@ -26,7 +27,8 @@ import java.util.concurrent.ScheduledExecutorService;
 /**
  * The server's game execution (plan B2): every second, on the execution thread of {@link GameScheduler} rather
  * than the shared schedule pool, it asks each runner what is due for the running session and runs it. Only the
- * running session executes, whatever the controller lease does; a stopped game executes nothing. Waits are
+ * running session executes, whatever the controller lease does; a stopped game executes nothing but the planned times
+ * of its playing fields, which come first and for every session. Waits are
  * scheduled continuations on the same thread, never sleeps. The runners: the timetable, then rides and building
  * visits (so a penalty sends its first position in the same second), then live uploads and relays, then break timers,
  * then the deadlines of hunter proximity jokers. Only one server instance uses the database, so this in-process
@@ -39,19 +41,23 @@ public class TaskGameExecution implements ScheduleTask {
 
     private final GameTransactions transactions;
     private final GameScheduler scheduler;
+    private final GamePlayingFieldRunner playingFields;
     private final List<GameExecutionRunner<?>> runners;
 
     @Inject
-    public TaskGameExecution(GameTransactions transactions, GameScheduler scheduler, GameTimetableRunner timetable,
+    public TaskGameExecution(GameTransactions transactions, GameScheduler scheduler,
+                             GamePlayingFieldRunner playingFields, GameTimetableRunner timetable,
                              GameTransportRunner transport, GameLiveUploadRunner liveUploads, GameBreakRunner breaks,
                              GameHunterProximityRunner hunterProximity) {
-        this(transactions, scheduler, List.of(timetable, transport, liveUploads, breaks, hunterProximity));
+        this(transactions, scheduler, playingFields,
+                List.of(timetable, transport, liveUploads, breaks, hunterProximity));
     }
 
     public TaskGameExecution(GameTransactions transactions, GameScheduler scheduler,
-                             List<GameExecutionRunner<?>> runners) {
+                             GamePlayingFieldRunner playingFields, List<GameExecutionRunner<?>> runners) {
         this.transactions = transactions;
         this.scheduler = scheduler;
+        this.playingFields = playingFields;
         this.runners = List.copyOf(runners);
     }
 
@@ -67,6 +73,7 @@ public class TaskGameExecution implements ScheduleTask {
 
     @Override
     public void run() {
+        runPlayingFields();
         Long session;
         try {
             session = transactions.read(GameExecutionService::runningSession).orElse(null);
@@ -79,6 +86,20 @@ public class TaskGameExecution implements ScheduleTask {
         }
         for (GameExecutionRunner<?> runner : runners) {
             tick(runner, session);
+        }
+    }
+
+    private void runPlayingFields() {
+        try {
+            for (long session : playingFields.due(transactions.now())) {
+                try {
+                    playingFields.run(session);
+                } catch (Exception error) {
+                    LOGGER.warn("Playing fields of game session {} failed", session, error);
+                }
+            }
+        } catch (Exception error) {
+            LOGGER.warn("Playing fields failed", error);
         }
     }
 

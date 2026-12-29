@@ -52,7 +52,6 @@ def main(tool_source):
     from traccar_game_manager.domain.server_profiles import ServerProfile
     from traccar_game_manager.domain.session.document import validate_session_document
     from traccar_game_manager.domain.session.factory import default_session_template
-    from traccar_game_manager.infrastructure.persistence.session_preferences import JsonSessionPreferences
     from traccar_game_manager.infrastructure.traccar.device_setup import create_device_setup_service
     from traccar_game_manager.infrastructure.traccar.factory import TraccarClientFactory
     from traccar_game_manager.infrastructure.traccar.transport import RequestsTransport
@@ -67,8 +66,7 @@ def main(tool_source):
     try:
         profile = ServerProfile(id="audit", name="Audit", web_url=api.BASE, client_url=api.UPLOAD,
                                 username=api.EMAIL)
-        connection = connect_to_server(profile, api.PASSWORD, transport_factory=RequestsTransport,
-                                       preferences=JsonSessionPreferences(Path(tmp.name) / "prefs.json"))
+        connection = connect_to_server(profile, api.PASSWORD, transport_factory=RequestsTransport)
         lease = connection.controller.snapshot()
         assert lease.controlling and lease.epoch, lease
         api.CONTROLLER["epoch"] = lease.epoch
@@ -267,7 +265,7 @@ def main(tool_source):
               "markers, mirror and group rows, mirror-only hunter access, an idempotent second run, a replaced "
               "tracker rebinding to the same member, and a group change retiring hunter 2 and creating player 3.")
         timetable_flow(connection, name, session_id, tmp.name)
-        game_flow(connection, clients, session, name, session_id, accounts, profile, tmp.name)
+        game_flow(connection, clients, session, name, session_id, accounts, profile)
         return connection, clients, session, name, session_id, accounts, members
     finally:
         try:
@@ -394,12 +392,11 @@ def timetable_flow(connection, name, session_id, tmp):
           "imports onto the same slots, and the execution toggle's events in the session log's wording.")
 
 
-def game_flow(connection, clients, session, name, session_id, accounts, profile, tmp):
+def game_flow(connection, clients, session, name, session_id, accounts, profile):
     """Catches, a Live Ping, live tracking, a hunter relay, a server restart and a controller handover through the
     Tool's client, effects, game state and controller lease."""
     from traccar_game_manager.app.connection import connect_to_server
     from traccar_game_manager.application.game_actions.catches import CatchService
-    from traccar_game_manager.infrastructure.persistence.session_preferences import JsonSessionPreferences
     from traccar_game_manager.infrastructure.traccar.game_sessions import GameControllerLockedError
     from traccar_game_manager.infrastructure.traccar.transport import RequestsTransport
 
@@ -527,8 +524,7 @@ def game_flow(connection, clients, session, name, session_id, accounts, profile,
     assert reloaded.member_for_tracker(anna_tracker).id == anna.id
 
     # A controller handover: another Tool takes over; this Tool's writes are refused until it takes back control.
-    other = connect_to_server(profile, api.PASSWORD, transport_factory=RequestsTransport,
-                              preferences=JsonSessionPreferences(Path(tmp) / "other-prefs.json"))
+    other = connect_to_server(profile, api.PASSWORD, transport_factory=RequestsTransport)
     try:
         assert not other.controller.snapshot().controlling
         taken = other.controller.take_over()

@@ -83,8 +83,9 @@ tags:
     description: Live video streaming
   - name: Game Sessions
     description: >-
-      Sessions, settings, members, resource rows, documents (including the device list), timetable and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 23): each
+      Sessions, settings, members, resource rows, playing fields, documents (including the device list), timetable
+      and logs
+      (operators only). The game endpoints describe game data model 2 (game-session API version 24): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. Members are resolved from the caller's account; an account without membership gets 403 from
@@ -105,21 +106,22 @@ tags:
     description: >-
       Server-wide controller lease for Traccar Tool (administrators only). Fenced requests carry the current
       controllerEpoch in the X-Game-Controller-Epoch header and are refused with 423 otherwise. Fenced are, for any
-      session, effects, the game reset, members/*, resources/*, checkpoints/*, requests/* and jokers/*; every write of the running
-      session (its game state is running), including its timetable changes and execution toggle; the game state
-      itself (PUT /game-sessions/{id}/state), except a stop without the header while no lease is active; writes to
-      /game-notifications and /game-proximity; and - while a lease is held - standard mutations (devices, groups,
-      users, permissions, geofences, DELETE /positions) of the Traccar resources a session owns (members' accounts
-      and trackers, mirrors, groups, geofences), and /notifications/send/* reaching members of the running
-      session. Users may always update their own account. Configuration writes of a session whose game is not
-      running (and creating a session) need no header; the game state is checked again under the session lock, so
-      such a write that meets a game started meanwhile is refused with 423. A game write (configuration included)
-      or a fenced Traccar mutation that carries the header must carry the current epoch; /game-controller/*, the
-      test event and other Traccar endpoints ignore it. A failed check answers 423 to administrators only; other
-      accounts get 403 and learn nothing about the lease (also on the game state without the header). The lease
-      decides only which Tool may make decisions: losing, releasing or taking over control changes no game state
-      and ends no request; a new epoch returns requests still executing under an older one to approved, and the
-      server's controller task returns any such request of the running game about once per second.
+      session, effects, the game reset, members/*, resources/*, checkpoints/*, requests/* and jokers/*; every write
+      of the running session (its game state is running), including its timetable changes and execution toggle; the
+      game state itself (PUT /game-sessions/{id}/state), except a stop without the header while no lease is active;
+      writes to /game-notifications and /game-proximity; and - while a lease is held - standard mutations (devices,
+      groups, users, permissions, geofences, DELETE /positions) of the Traccar resources a session owns (members'
+      accounts and trackers, mirrors, groups, and the geofences of playing fields that are shown, active or have a
+      planned time), and /notifications/send/* reaching members of the running session. Users may always update their
+      own account. Configuration writes of a session whose game is not running (and creating a session) need no
+      header; the game state is checked again under the session lock, so such a write that meets a game started
+      meanwhile is refused with 423. A game write (configuration included) or a fenced Traccar mutation that carries
+      the header must carry the current epoch; /game-controller/*, the test event and other Traccar endpoints ignore
+      it. A failed check answers 423 to administrators only; other accounts get 403 and learn nothing about the lease
+      (also on the game state without the header). The lease decides only which Tool may make decisions: losing,
+      releasing or taking over control changes no game state and ends no request; a new epoch returns requests still
+      executing under an older one to approved, and the server's controller task returns any such request of the
+      running game about once per second.
 paths:
   /audit:
     get:
@@ -2374,6 +2376,81 @@ paths:
         '400':
           description: Bad request
           content: {}
+  /geofences/kml:
+    get:
+      operationId: getGeofencesKml
+      summary: Export Geofences as a KML file
+      description: >-
+        One placemark per geofence, with name and polygon, in the order of the
+        given IDs. The attachment is named after the geofence, or
+        `geofences.kml` for several.
+      tags:
+        - Geofences
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: array
+            items:
+              type: integer
+      responses:
+        '200':
+          description: OK
+          content:
+            application/vnd.google-earth.kml+xml:
+              schema:
+                type: string
+        '400':
+          description: >-
+            No ID, a geofence that is no simple polygon, or one the account may
+            not see
+          content: {}
+        '401':
+          description: Unauthorized
+          content: {}
+        '404':
+          description: Geofence not found
+          content: {}
+    post:
+      operationId: postGeofencesKml
+      summary: Create Geofences from a KML file
+      description: >-
+        One hidden geofence per polygon, named after its placemark, else after
+        `name`, else `Geofence`; ` (2)`, ` (3)` and so on when the name exists.
+        Either all are created or none.
+      tags:
+        - Geofences
+      parameters:
+        - name: name
+          in: query
+          description: The file name without its extension
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/vnd.google-earth.kml+xml:
+            schema:
+              type: string
+        required: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Geofence'
+        '400':
+          description: >-
+            Unreadable KML, no polygon, a polygon with a hole, with fewer than 3
+            different points, an invalid coordinate or too many points to store,
+            or an account that may not create geofences
+          content: {}
+        '401':
+          description: Unauthorized
+          content: {}
   /geofences/{id}:
     get:
       operationId: getGeofencesId
@@ -3977,7 +4054,7 @@ paths:
   /game-sessions/capabilities:
     get:
       operationId: getGameCapabilities
-      summary: The game-session API version (19)
+      summary: The game-session API version
       tags: [Game Sessions]
       responses:
         '200':
@@ -4303,7 +4380,7 @@ paths:
       - $ref: '#/components/parameters/GameSessionId'
     get:
       operationId: getGameResources
-      summary: The session's mirror, group and geofence rows, active and retiring
+      summary: The session's mirror and group rows, active and retiring
       tags: [Game Sessions]
       responses:
         '200':
@@ -4372,34 +4449,6 @@ paths:
           $ref: '#/components/responses/Conflict'
         '423':
           $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/resources/geofences:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-    post:
-      operationId: addGameGeofence
-      summary: Records a managed geofence (configured, or planned with its plan key)
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameGeofenceInput'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GameGeofence'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
   /game-sessions/{id}/resources/{kind}/{rowId}:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -4407,7 +4456,7 @@ paths:
       - $ref: '#/components/parameters/GameResourceRowId'
     put:
       operationId: rebindGameResource
-      summary: Replaces the Traccar device, group or geofence of an active row
+      summary: Replaces the Traccar device or group of an active row
       tags: [Game Sessions]
       requestBody:
         required: true
@@ -4483,6 +4532,116 @@ paths:
           $ref: '#/components/responses/Conflict'
         '423':
           $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/playing-fields:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+    get:
+      operationId: getGamePlayingFields
+      summary: The session's playing fields, and the geofences it could still take
+      tags: [Game Sessions]
+      responses:
+        '200':
+          $ref: '#/components/responses/PlayingFields'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /game-sessions/{id}/playing-fields/{geofenceId}:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+      - $ref: '#/components/parameters/GamePlayingFieldGeofenceId'
+    put:
+      operationId: updateGamePlayingField
+      summary: Takes a geofence into the session, or changes a playing field
+      description: >-
+        expectedRevision 0 takes an available geofence into the session (revision 1); otherwise it is the field's
+        revision. Repeating the request that was stored answers like the first time. applies, sees, showAt and
+        activeAt are always the complete new values. A hidden field may change in everything. A shown one has no
+        showAt and keeps at least one group. An active one has no times and keeps at least one group in applies; a
+        group that is added there is taken over from the field that applied to it. While the game runs, the people
+        concerned get one push.
+
+
+        400: a time that is not ahead although it is new or changed, showAt after activeAt, a time without the groups
+        it needs, a group that is in both lists, a boundary that is no simple polygon, area together with kml, or a
+        file without exactly one polygon. 409: a stale revision, a geofence that another session uses, a name that
+        another field or available geofence has (whatever its case), two fields that would apply to one group from the
+        same time, or something the field's state does not allow.
+      tags: [Game Sessions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GamePlayingFieldInput'
+      responses:
+        '200':
+          $ref: '#/components/responses/PlayingFields'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+    delete:
+      operationId: deleteGamePlayingField
+      summary: Deletes a playing field with its geofence, or an available geofence
+      tags: [Game Sessions]
+      parameters:
+        - name: expectedRevision
+          in: query
+          description: The field's revision; 0 or missing for an available geofence
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '204':
+          description: Deleted
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/playing-fields/{geofenceId}/state:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+      - $ref: '#/components/parameters/GamePlayingFieldGeofenceId'
+    post:
+      operationId: changeGamePlayingFieldState
+      summary: Shows, activates or hides a playing field now
+      description: >-
+        shown needs a group and is refused (409) for an active field. active needs a group in applies, takes these
+        groups from the fields that applied to them and clears both planned times. hidden clears them too. The state
+        the field already has changes nothing, except that hidden still clears planned times. A geofence that the
+        session does not use answers 404.
+      tags: [Game Sessions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GamePlayingFieldStateChange'
+      responses:
+        '200':
+          $ref: '#/components/responses/PlayingFields'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
   /game-sessions/{id}/credentials:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -4524,43 +4683,6 @@ paths:
           $ref: '#/components/responses/Locked'
         '503':
           description: The server's credential key is missing or wrong
-  /game-sessions/{id}/geofence-plans:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-    get:
-      operationId: getGameGeofencePlans
-      summary: The parsed geofence plans (revision 0 and an empty document when none)
-      tags: [Game Sessions]
-      responses:
-        '200':
-          $ref: '#/components/responses/Document'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-    put:
-      operationId: updateGameGeofencePlans
-      summary: Replaces the geofence plans based on their revision
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameDocumentUpdate'
-      responses:
-        '200':
-          $ref: '#/components/responses/Revision'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
   /game-sessions/{id}/device-list:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -6378,7 +6500,12 @@ components:
             anyOf:
               - $ref: '#/components/schemas/GameMirror'
               - $ref: '#/components/schemas/GameGroup'
-              - $ref: '#/components/schemas/GameGeofence'
+    PlayingFields:
+      description: OK
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GamePlayingFields'
     Document:
       description: OK
       content:
@@ -7447,7 +7574,7 @@ components:
         category:
           type: string
           enum: [game, timetable, live, relay, break, hunterProximity, request, joker, speedhunt, catch, control,
-            settings, member, push, transport]
+            settings, member, push, transport, field]
         occurredAt:
           $ref: '#/components/schemas/Time'
         message:
@@ -7580,6 +7707,19 @@ components:
             entry and then at the same interval; only time in which the game ran counts), the last with first (true
             for the first one of the entry, which the operator should see). A penalty that starts or ends has its live
             events beside these.
+
+            field (playing fields, since API 24, once the game was started since the last reset): shown, active,
+            hidden, edited, deleted. All have fieldId, geofenceId (missing when the geofence was deleted in Traccar),
+            name, applies and sees (lists of roles), memberIds (the active members of the applies roles) and, where
+            they exist, showAt, activeAt, shownAt and activatedAt, after the change. For hidden and deleted, applies,
+            sees, shownAt and activatedAt are those of the use that ended; both real times are missing when the field
+            was hidden before. planned is true when the time made the change; otherwise actor names who did. At a
+            game's first start, each field that is shown or active already gets its event with atStart true, without
+            planned and actor. replaced (only when there is something) lists the active fields that lost groups to
+            this one: fieldId, geofenceId, name, state (hidden: its use ended; active: it still applies to applies),
+            applies, sees, shownAt and activatedAt of that use; they have no event of their own. changes (edited only)
+            has some of name, boundary, groups and times. A use is identified by geofenceId with shownAt (while shown)
+            and with activatedAt (while active).
     GameLiveUpload:
       type: object
       description: >-
@@ -7672,7 +7812,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 23
+          const: 24
     GameSessionSummary:
       type: object
       properties:
@@ -7959,23 +8099,6 @@ components:
         state:
           type: string
           enum: [active, retiring]
-    GameGeofence:
-      type: object
-      properties:
-        id:
-          $ref: '#/components/schemas/Id'
-        gameSessionId:
-          $ref: '#/components/schemas/Id'
-        geofenceId:
-          $ref: '#/components/schemas/NullableId'
-        planKey:
-          type: [string, 'null']
-        purpose:
-          type: string
-          enum: [configured, planned]
-        state:
-          type: string
-          enum: [active, retiring]
     GameResources:
       type: object
       properties:
@@ -7987,10 +8110,6 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/GameGroup'
-        geofences:
-          type: array
-          items:
-            $ref: '#/components/schemas/GameGeofence'
     GameMirrorInput:
       type: object
       required: [deviceId, sourceMemberId]
@@ -8017,23 +8136,137 @@ components:
                  playerToSupporter, supporterToSupporter, hunterToPlayer, hunterToSupporter]
         memberId:
           $ref: '#/components/schemas/NullableId'
-    GameGeofenceInput:
-      type: object
-      required: [geofenceId, purpose]
-      properties:
-        geofenceId:
-          $ref: '#/components/schemas/Id'
-        planKey:
-          type: [string, 'null']
-        purpose:
-          type: string
-          enum: [configured, planned]
     GameResourceRebind:
       type: object
       required: [resourceId]
       properties:
         resourceId:
           $ref: '#/components/schemas/Id'
+    GamePlayingFieldRole:
+      type: string
+      enum: [player, supporter, hunter]
+    GamePlayingField:
+      type: object
+      description: >-
+        A geofence that a session uses. hidden: nobody in the game sees it, it has no shownAt and no activatedAt.
+        shown: announced, with shownAt. active: it counts as the playing field of the groups in applies, with shownAt
+        and activatedAt and without planned times. showAt and activeAt are still to come. A change of any field, also
+        one by time, invalidates game-playing-fields for operators, and Traccar's own geofences for every account.
+      required: [id, gameSessionId, geofenceId, revision, name, area, applies, sees, state, showAt, activeAt, shownAt,
+                 activatedAt, appliesSince, remindedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        gameSessionId:
+          $ref: '#/components/schemas/Id'
+        geofenceId:
+          $ref: '#/components/schemas/Id'
+        revision:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        area:
+          type: string
+          description: WKT, latitude before longitude
+        applies:
+          type: array
+          items:
+            $ref: '#/components/schemas/GamePlayingFieldRole'
+          description: The groups whose playing field it is, in the order of the enum
+        sees:
+          type: array
+          items:
+            $ref: '#/components/schemas/GamePlayingFieldRole'
+          description: The groups that see it although it does not apply to them
+        state:
+          type: string
+          enum: [hidden, shown, active]
+        showAt:
+          $ref: '#/components/schemas/NullableTime'
+        activeAt:
+          $ref: '#/components/schemas/NullableTime'
+        shownAt:
+          $ref: '#/components/schemas/NullableTime'
+        activatedAt:
+          $ref: '#/components/schemas/NullableTime'
+        appliesSince:
+          $ref: '#/components/schemas/NullableTime'
+          description: >-
+            When an active field got its present boundary and groups: its activation or a later change, also one in
+            Traccar, which does not advance the revision. No earlier location says whether somebody is inside it. Null
+            while the field is not active.
+        remindedAt:
+          $ref: '#/components/schemas/NullableTime'
+          description: When the reminder about activeAt was sent; it does not advance the revision
+    GameAvailableGeofence:
+      type: object
+      required: [geofenceId, name, area]
+      properties:
+        geofenceId:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        area:
+          type: string
+    GamePlayingFields:
+      type: object
+      description: Both lists are ordered by name, then ID.
+      required: [gameSessionId, fields, available]
+      properties:
+        gameSessionId:
+          $ref: '#/components/schemas/Id'
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/GamePlayingField'
+        available:
+          type: array
+          description: Simple polygons (one ring) that no session uses
+          items:
+            $ref: '#/components/schemas/GameAvailableGeofence'
+    GamePlayingFieldInput:
+      type: object
+      required: [expectedRevision]
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+        applies:
+          type: array
+          items:
+            $ref: '#/components/schemas/GamePlayingFieldRole'
+          description: Missing means empty
+        sees:
+          type: array
+          items:
+            $ref: '#/components/schemas/GamePlayingFieldRole'
+          description: Missing means empty
+        showAt:
+          $ref: '#/components/schemas/NullableTime'
+        activeAt:
+          $ref: '#/components/schemas/NullableTime'
+        name:
+          type: [string, 'null']
+          maxLength: 128
+          description: Missing keeps the name
+        area:
+          type: [string, 'null']
+          maxLength: 4096
+          description: A new boundary as WKT; missing keeps it. Not together with kml
+        kml:
+          type: [string, 'null']
+          description: The text of a KML file with exactly one polygon, the new boundary; its name is not used
+    GamePlayingFieldStateChange:
+      type: object
+      required: [expectedRevision, state]
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 1
+        state:
+          type: string
+          enum: [hidden, shown, active]
     GameTimetableEntry:
       type: object
       description: >-
@@ -9305,7 +9538,8 @@ components:
         Operator data at one database snapshot. state holds every catch interval, every run with its pings (newest
         first, with ping sources), every break and live upload, every one-off hunter relay that delivered, the
         member state revisions by member ID and the per-member speedhunt statistics; requests are the open ones;
-        fakePlans the plans of reserved fake ping jokers.
+        fakePlans the plans of reserved fake ping jokers; playingFields the session's fields without the available
+        geofences.
       properties:
         gameSessionId:
           $ref: '#/components/schemas/Id'
@@ -9377,8 +9611,10 @@ components:
             type: object
         timetable:
           $ref: '#/components/schemas/GameTimetable'
-        geofencePlans:
-          $ref: '#/components/schemas/GameDocument'
+        playingFields:
+          type: array
+          items:
+            $ref: '#/components/schemas/GamePlayingField'
         checkpoints:
           type: array
           items:
@@ -10071,9 +10307,9 @@ components:
         members' "Now" fields show (a manual or geofence live upload toward players or supporters, a live hunter
         relay, a one-off relay delivery, a proximity phase or monitoring change, a lease that expires) invalidate
         `game-status` for those members and the spectators only, never for hunters. A penalty that starts or ends
-        also invalidates it for hunters, unless a break withholds the penalty from them. The "Now" fields hold stable
-        values only (phases, absolute deadlines, booleans), never a lease expiry, so a lease renewal changes no
-        hash.
+        also invalidates it for hunters, unless a break withholds the penalty from them. A change of the playing
+        fields invalidates it for the groups whose nextField changed. The "Now" fields hold stable values only
+        (phases, absolute deadlines, booleans), never a lease expiry, so a lease renewal changes no hash.
       properties:
         gameSessionId:
           $ref: '#/components/schemas/Id'
@@ -10266,6 +10502,8 @@ components:
           description: True while an unexpired proximity circle shows the caller
         monitoring:
           $ref: '#/components/schemas/GameMonitoring'
+        nextField:
+          $ref: '#/components/schemas/GameNextField'
         hunterProximity:
           $ref: '#/components/schemas/GameHunterProximityStatus'
     GameHunterProximityStatus:
@@ -10591,6 +10829,19 @@ components:
             member
           items:
             $ref: '#/components/schemas/GameLiveShare'
+        nextField:
+          $ref: '#/components/schemas/GameNextField'
+    GameNextField:
+      type: object
+      description: >-
+        The shown playing field that applies to the member's group next: the earliest activeAt. Left out when there is
+        none.
+      required: [name, activeAt]
+      properties:
+        name:
+          type: string
+        activeAt:
+          $ref: '#/components/schemas/Time'
     GameSpectatorView:
       type: object
       description: >-
@@ -10687,36 +10938,35 @@ components:
       type: object
       required: [id, type, audience, occurredAt, timeZone, message]
       description: >-
-        Audiences: session (speedhunt, playerCaught, notificationTest; no members), hunters or nonHunters
-        (speedhunt; participantProximityConsequence to hunters only), user (geofenceExit, liveTrackingStarted,
+        Audiences: session (speedhunt, playerCaught, notificationTest; no members), hunters or nonHunters (speedhunt;
+        participantProximityConsequence to hunters only), user (geofenceExit, liveTrackingStarted,
         liveTrackingStopped, liveTrackingTargetsChanged, participantProximityEnter, participantProximityExit,
-        participantProximityConsequence, hunterProximityEnter, hunterProximityClear, gpsSilent,
-        playingFieldChanged, jokerGranted, hunterPositionsReceived, transportPenaltyStarted, transportPenaltyEnded,
-        transportJokerGranted, transportReminder; recipientMemberId equals sourceMemberId and is a player,
-        supporter or hunter, for hunterPositionsReceived and the transport types a player or supporter, for hunterProximityEnter and
-        hunterProximityClear a player or supporter: the hunter proximity joker's holder) and liveHunter,
-        livePlayer, liveSupporter or
-        liveSpectator (livePingReceived, livePingEnded, livePingTargetsChanged; the recipient's role audience). Other
-        combinations answer 400. hunterProximityEnter tells the holder that hunters came within the alert radius and
-        how many, never who, where or how far; the Tool pushes it (subject "Hunter proximity").
+        participantProximityConsequence, hunterProximityEnter, hunterProximityClear, gpsSilent, playingFieldChanged,
+        jokerGranted, hunterPositionsReceived, transportPenaltyStarted, transportPenaltyEnded, transportJokerGranted,
+        transportReminder; recipientMemberId equals sourceMemberId and is a player, supporter or hunter, for
+        hunterPositionsReceived and the transport types a player or supporter, for hunterProximityEnter and
+        hunterProximityClear a player or supporter: the hunter proximity joker's holder) and liveHunter, livePlayer,
+        liveSupporter or liveSpectator (livePingReceived, livePingEnded, livePingTargetsChanged; the recipient's role
+        audience). Other combinations answer 400. hunterProximityEnter tells the holder that hunters came within the
+        alert radius and how many, never who, where or how far; the Tool pushes it (subject "Hunter proximity").
         hunterProximityClear (no push) tells that none is inside any more. gpsSilent tells a player, supporter or
         hunter that no location has arrived from their own tracker for a while; the Tool pushes it, also during a
-        break. playingFieldChanged tells a player, supporter or hunter that the playing field (geofence) of their own
-        tracker is new, has another boundary or was removed while the game runs; the Tool pushes it (subject
-        "Playing field"). hunterPositionsReceived tells each player or supporter a group hunter ping reached, except
-        the holder of its joker, that they received the hunters' positions and who used the joker; the Tool pushes it
-        (subject "Hunter positions"). The server writes and pushes some alerts itself, without a delivery (API 22):
-        transportPenaltyStarted and transportPenaltyEnded tell a player or supporter that a penalty for an exceeded
-        limit started, and that the last one ended (subject "Live tracking"); transportJokerGranted that they got limit
-        jokers (subject "Transport and buildings"); jokerGranted that an operator granted them other jokers, or tells
-        every hunter that the pool got speedhunt jokers, how many and how many are available (subject "Jokers"); and
-        livePingReceived and livePingEnded tell hunters and spectators
-        of a penalty, when its first position reached the hunters and when no penalty of the person reaches them any
-        more. The Tool sends none of these for a live upload with purpose penalty. transportReminder reminds a player
-        or supporter about a ride or building visit: the server sends and pushes it (subject "Transport and buildings")
-        when the time of an open entry is almost up, when the stations of a finished ride are missing and when an entry
-        is open for a long time, and the Tool sends it when the person seems to be in a vehicle without having
-        registered a ride.
+        break. playingFieldChanged tells a player, supporter or hunter about a playing field that they can see: it
+        was announced, applies soon, applies now, changed, was withdrawn or was removed. The server writes and pushes
+        it while the game runs (subject "Playing field"), never to someone who is caught. hunterPositionsReceived
+        tells each player or supporter a group hunter ping reached, except the holder of its joker, that they
+        received the hunters' positions and who used the joker; the Tool pushes it (subject "Hunter positions"). The
+        server writes and pushes some alerts itself, without a delivery (API 22): transportPenaltyStarted and
+        transportPenaltyEnded tell a player or supporter that a penalty for an exceeded limit started, and that the
+        last one ended (subject "Live tracking"); transportJokerGranted that they got limit jokers (subject
+        "Transport and buildings"); jokerGranted that an operator granted them other jokers, or tells every hunter
+        that the pool got speedhunt jokers, how many and how many are available (subject "Jokers"); and
+        livePingReceived and livePingEnded tell hunters and spectators of a penalty, when its first position reached
+        the hunters and when no penalty of the person reaches them any more. The Tool sends none of these for a live
+        upload with purpose penalty. transportReminder reminds a player or supporter about a ride or building visit:
+        the server sends and pushes it (subject "Transport and buildings") when the time of an open entry is almost
+        up, when the stations of a finished ride are missing and when an entry is open for a long time, and the Tool
+        sends it when the person seems to be in a vehicle without having registered a ride.
       properties:
         id:
           type: string
@@ -11088,7 +11338,15 @@ components:
       description: Unknown kinds answer 404
       schema:
         type: string
-        enum: [mirrors, groups, geofences]
+        enum: [mirrors, groups]
+    GamePlayingFieldGeofenceId:
+      name: geofenceId
+      in: path
+      required: true
+      description: The Traccar geofence, not the field's own ID
+      schema:
+        type: integer
+        format: int64
     GameResourceRowId:
       name: rowId
       in: path

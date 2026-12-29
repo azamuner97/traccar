@@ -53,7 +53,7 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
 
     private void startRunner() {
         runner = new GameLiveUploadRunner(transactions, publisher, engine());
-        new TaskGameExecution(transactions, scheduler, List.of(runner)).schedule(null);
+        execution(runner).schedule(null);
     }
 
     @AfterEach

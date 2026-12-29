@@ -28,10 +28,10 @@ import java.util.UUID;
  * names the generation it expects, so a reset and an archive never interleave. Alert IDs are opaque, case-sensitive
  * tokens; archiving the same alert again creates nothing, and a different alert under a used ID answers 409.
  *
- * <p>Audiences: {@code session} alerts reach every member, {@code hunters}/{@code nonHunters} a role
- * group (spectators count as hunters), {@code user} alerts one player, supporter or hunter about their own tracker
- * ({@code gpsSilent}: no location from it for a while; {@code playingFieldChanged}: its geofence is new, changed or
- * gone; {@code jokerGranted}: new jokers, a hunter's in the hunters' pool; hunter proximity alerts,
+ * <p>Audiences: {@code session} alerts reach every member, {@code hunters}/{@code nonHunters} a role group (spectators
+ * count as hunters), {@code user} alerts one player, supporter or hunter about their own tracker ({@code gpsSilent}:
+ * no location from it for a while; {@code playingFieldChanged}: a playing field they see is new, applies soon or now,
+ * changed or is gone; {@code jokerGranted}: new jokers, a hunter's in the hunters' pool; hunter proximity alerts,
  * {@code hunterPositionsReceived} and the alerts about transport and buildings only a player or supporter), and
  * live-recipient alerts one recipient about another participant whose positions they receive. {@link GameNotices}
  * writes the alerts that the server sends by itself.
@@ -57,6 +57,8 @@ public class GameNotificationService {
      * every hunter of the pool. Limit jokers have {@link #TRANSPORT_JOKER_GRANTED}.
      */
     public static final String JOKER_GRANTED = "jokerGranted";
+    /** From the server: something about a playing field that the member sees ({@link GamePlayingFieldNotices}). */
+    public static final String PLAYING_FIELD_CHANGED = "playingFieldChanged";
     private static final Set<String> PARTICIPANT_TYPES = Set.of(
             HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED, TRANSPORT_PENALTY_STARTED,
             TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED, TRANSPORT_REMINDER);
@@ -71,7 +73,7 @@ public class GameNotificationService {
             "geofenceExit", "liveTrackingStarted", "liveTrackingStopped", "liveTrackingTargetsChanged",
             "participantProximityEnter", "participantProximityExit", "participantProximityConsequence",
             HUNTER_PROXIMITY_ENTER, HUNTER_PROXIMITY_CLEAR, HUNTER_POSITIONS_RECEIVED, "gpsSilent",
-            "playingFieldChanged", TRANSPORT_PENALTY_STARTED, TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED,
+            PLAYING_FIELD_CHANGED, TRANSPORT_PENALTY_STARTED, TRANSPORT_PENALTY_ENDED, TRANSPORT_JOKER_GRANTED,
             TRANSPORT_REMINDER, JOKER_GRANTED);
     private static final Set<String> LIVE_RECIPIENT_TYPES = Set.of(
             LIVE_PING_RECEIVED, LIVE_PING_ENDED, "livePingTargetsChanged");

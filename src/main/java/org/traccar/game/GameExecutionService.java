@@ -176,6 +176,7 @@ public class GameExecutionService {
                     throw GameErrors.conflict("The game of " + name + " is running; stop it before starting this one");
                 }
             }
+            boolean first = start && !GameChangeEvents.started(transaction, sessionId);
             Instant now = transaction.now();
             String changedBy = GameJokerRepository.clip(label, 128);
             if (!cleanup) {
@@ -234,6 +235,13 @@ public class GameExecutionService {
                     (start ? "Game started by " : cleanup ? "Leftovers of the stopped game ended by "
                             : "Game stopped by ") + GameEventData.name(changedBy)
                             + (epoch == null ? " (without control of the game)" : ""), data);
+            if (first) {
+                for (GamePlayingField field : GamePlayingFieldRepository.list(transaction, sessionId)) {
+                    if (!field.hidden()) {
+                        GamePlayingFieldEvents.atStart(transaction, publisher, field);
+                    }
+                }
+            }
 
             transaction.bumpSession();
             transaction.afterCommit(() -> publisher.invalidate(

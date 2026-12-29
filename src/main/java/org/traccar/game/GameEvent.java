@@ -37,9 +37,11 @@ public record GameEvent(long id, long gameSessionId, String category, String occ
     public static final String PUSH = "push";
     /** Rides and building visits ({@link GameTransportEvents}). */
     public static final String TRANSPORT = "transport";
+    /** Playing fields ({@link GamePlayingFieldEvents}). */
+    public static final String FIELD = "field";
 
     public static final Set<String> CATEGORIES = Set.of(GAME, TIMETABLE, LIVE, RELAY, BREAK, HUNTER_PROXIMITY,
-            REQUEST, JOKER, SPEEDHUNT, CATCH, CONTROL, SETTINGS, MEMBER, PUSH, TRANSPORT);
+            REQUEST, JOKER, SPEEDHUNT, CATCH, CONTROL, SETTINGS, MEMBER, PUSH, TRANSPORT, FIELD);
 
     /** The largest serialized {@code data}, in UTF-8 bytes. */
     public static final int MAX_DATA = 4096;

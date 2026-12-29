@@ -135,6 +135,10 @@ public abstract class GameServicesTest {
         return (int) insert("INSERT INTO tc_groups (name) VALUES (?)", "group-" + UUID.randomUUID());
     }
 
+    /** Takes a geofence into a session, hidden and without a time. */
+    private static final String PLAYING_FIELD = "INSERT INTO tc_game_playing_fields (gamesessionid, geofenceid,"
+            + " geofencename, playeruse, state, revision) VALUES (?, ?, ?, 'applies', 'hidden', 1)";
+
     private int geofence() throws SQLException {
         return (int) insert("INSERT INTO tc_geofences (name, area) VALUES (?, 'CIRCLE (47 8, 100)')",
                 "geofence-" + UUID.randomUUID());
@@ -307,7 +311,7 @@ public abstract class GameServicesTest {
         plan(session, "spectator");
         resources.addMirror(session, device(), player, "hunter", null);
         resources.addGroup(session, group(), "player", null);
-        resources.addGeofence(session, geofence(), "planned:" + UUID.randomUUID(), "planned");
+        insert(PLAYING_FIELD, session, geofence(), "Zone");
 
         execute("INSERT INTO tc_game_session_checkpoints (gamesessionid, component, schemaversion, revision, document,"
                 + " updatedat) VALUES (?, 'monitoring', 1, 1, '{}', ?)", session, T0);
@@ -315,8 +319,6 @@ public abstract class GameServicesTest {
                 session);
         execute("INSERT INTO tc_game_session_logs (gamesessionid, category, occurredat, message)"
                 + " VALUES (?, 'game', ?, 'message')", session, T0);
-        execute("INSERT INTO tc_game_geofence_plans (gamesessionid, revision, data, updatedat) VALUES (?, 1, '{}', ?)",
-                session, T0);
         execute("INSERT INTO tc_game_device_lists (gamesessionid, revision, data, updatedat)"
                 + " VALUES (?, 1, '{\"devices\": []}', ?)", session, T0);
         execute("INSERT INTO tc_game_timetables (gamesessionid, revision, enabled, updatedat)"
@@ -436,12 +438,12 @@ public abstract class GameServicesTest {
         assertNotNull(sessions.get(kept));
     }
 
-    /** What a game reset leaves alone: configuration, members, resources, the timetable, the log and deliveries. */
+    /** What a game reset leaves alone: configuration, members, resources, playing fields, the timetable, the log and deliveries. */
     private static final Set<String> RESET_KEEPS = Set.of("tc_game_push_outbox", "tc_game_deliveries",
             "tc_game_member_state", "tc_game_joker_pools", "tc_game_jokers", "tc_game_timetable_entries",
             "tc_game_timetable_slots", "tc_game_timetable_participants", "tc_game_timetable_changes",
             "tc_game_timetables", "tc_game_notification_state", "tc_game_proximity_state", "tc_game_mirrors",
-            "tc_game_session_groups", "tc_game_session_geofences", "tc_game_geofence_plans", "tc_game_device_lists",
+            "tc_game_session_groups", "tc_game_playing_fields", "tc_game_device_lists",
             "tc_game_session_members", "tc_game_session_credentials", "tc_game_session_logs", "tc_game_session_state",
             "tc_game_session_settings");
 
@@ -879,32 +881,13 @@ public abstract class GameServicesTest {
     }
 
     @Test
-    void geofencesHaveUniquePlanKeys() throws Exception {
-        long session = session();
-        long other = session();
-        int managed = geofence();
-
-        GameResource.Geofence added = resources.addGeofence(session, managed, "configured:area", "configured");
-        assertEquals("configured:area", added.planKey());
-        assertEquals("configured", added.purpose());
-        resources.addGeofence(other, geofence(), "configured:area", "configured");
-        assertEquals(409, status(() -> resources.addGeofence(session, geofence(), "configured:area", "planned")));
-        assertEquals(409, status(() -> resources.addGeofence(other, managed, "planned:1", "planned")));
-        assertEquals(400, status(() -> resources.addGeofence(session, geofence(), "planned:2", "forbidden")));
-        assertEquals(400, status(() -> resources.addGeofence(session, geofence(), " ", "planned")));
-        assertEquals(400, status(() -> resources.addGeofence(session, -1, "planned:3", "planned")));
-        assertEquals(List.of(added), resources.geofences(session));
-    }
-
-    @Test
     void resourceRowsRetireAndAreRemovedAfterCleanup() throws Exception {
         long session = session();
         GameMember player = plan(session, "player");
         int deletedGroup = group();
         List<GameResource> rows = List.of(
                 resources.addGroup(session, deletedGroup, "hunter", null),
-                resources.addMirror(session, device(), player.id(), "hunter", null),
-                resources.addGeofence(session, geofence(), "planned:key", "planned"));
+                resources.addMirror(session, device(), player.id(), "hunter", null));
 
         for (GameResource row : rows) {
             long before = revision(session);
@@ -924,7 +907,6 @@ public abstract class GameServicesTest {
         // A retiring row keeps its place until cleanup removes it.
         assertEquals(409, status(() -> resources.addGroup(session, group(), "hunter", null)));
         assertEquals(409, status(() -> resources.addMirror(session, device(), player.id(), "hunter", null)));
-        assertEquals(409, status(() -> resources.addGeofence(session, geofence(), "planned:key", "planned")));
 
         execute("DELETE FROM tc_groups WHERE id = ?", deletedGroup);
         assertEquals(409, status(() -> resources.reactivate(GameResource.Kind.GROUP, session, rows.get(0).id())));
@@ -934,11 +916,9 @@ public abstract class GameServicesTest {
         }
         assertTrue(resources.groups(session).isEmpty());
         assertTrue(resources.mirrors(session).isEmpty());
-        assertTrue(resources.geofences(session).isEmpty());
 
         GameResource.Group group = resources.addGroup(session, group(), "hunter", null);
         GameResource.Mirror mirror = resources.addMirror(session, device(), player.id(), "hunter", null);
-        resources.addGeofence(session, geofence(), "planned:key", "planned");
 
         int replacement = group();
         long before = revision(session);
@@ -952,8 +932,7 @@ public abstract class GameServicesTest {
         assertEquals(409, status(() -> resources.rebind(GameResource.Kind.MIRROR, session, mirror.id(), tracker)));
         assertEquals(409, status(() -> resources.rebind(GameResource.Kind.GROUP, session, group.id(),
                 resources.addGroup(session, group(), "player", null).groupId())));
-        assertEquals(400, status(() -> resources.rebind(GameResource.Kind.GEOFENCE, session,
-                resources.geofences(session).get(0).id(), -1)));
+        assertEquals(400, status(() -> resources.rebind(GameResource.Kind.GROUP, session, group.id(), -1)));
 
         members.retire(session, player.id());
         resources.retire(GameResource.Kind.MIRROR, session, mirror.id());
@@ -978,7 +957,7 @@ public abstract class GameServicesTest {
         members.bindTracker(second, elsewhere.id(), tracker);
         GameResource.Mirror mirror = resources.addMirror(first, mirrorDevice, player.id(), "hunter", null);
         GameResource.Group group = resources.addGroup(first, ownedGroup, "player", null);
-        resources.addGeofence(first, ownedGeofence, "configured:area", "configured");
+        insert(PLAYING_FIELD, first, ownedGeofence, "Zone");
         resources.retire(GameResource.Kind.GROUP, first, group.id());
         resources.retire(GameResource.Kind.MIRROR, first, mirror.id());
         int unrelated = device();
@@ -989,7 +968,15 @@ public abstract class GameServicesTest {
         assertFalse(owned.devices().contains((long) unrelated));
         assertTrue(owned.users().contains((long) account));
         assertTrue(owned.groups().contains((long) ownedGroup));
-        assertTrue(owned.geofences().contains((long) ownedGeofence));
+        assertFalse(owned.geofences().contains((long) ownedGeofence));
+
+        // A hidden field is anybody's to edit until a time is planned for it.
+        for (String planned : List.of("showat = NULL, activeat = ?", "showat = ?, activeat = NULL",
+                "showat = NULL, activeat = NULL, state = 'shown', shownat = ?",
+                "state = 'active', activatedat = ?, appliessince = shownat")) {
+            execute("UPDATE tc_game_playing_fields SET " + planned + " WHERE geofenceid = ?", T0, ownedGeofence);
+            assertTrue(ownership.owned().geofences().contains((long) ownedGeofence), planned);
+        }
 
         resources.remove(GameResource.Kind.GROUP, first, group.id());
         members.retire(first, player.id());
@@ -1004,7 +991,6 @@ public abstract class GameServicesTest {
         owned = ownership.owned();
         assertFalse(owned.devices().contains((long) tracker));
         assertFalse(owned.geofences().contains((long) ownedGeofence));
-        assertEquals(1, resources.geofences(first).size());
     }
 
 }

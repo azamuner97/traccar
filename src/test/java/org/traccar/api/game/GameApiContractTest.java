@@ -12,6 +12,8 @@ import org.traccar.game.GameEvent;
 import org.traccar.game.GameJokerService;
 import org.traccar.game.GameLogService;
 import org.traccar.game.GameOperation;
+import org.traccar.game.GamePlayingField;
+import org.traccar.game.GamePlayingFieldService;
 import org.traccar.game.GameProximityService;
 import org.traccar.game.GameSessionService;
 import org.traccar.game.GameSettings;
@@ -199,6 +201,7 @@ public class GameApiContractTest {
                 Map.entry("GameHunterView", GameStatus.HunterView.class),
                 Map.entry("GameSpectatorView", GameStatus.SpectatorView.class),
                 Map.entry("GameOwnLive", GameStatus.OwnLive.class),
+                Map.entry("GameNextField", GameStatus.NextField.class),
                 Map.entry("GameHunterPositions", GameStatus.HunterPositions.class),
                 Map.entry("GameReceivingLive", GameStatus.Receiving.class),
                 Map.entry("GameProximityEpisode", GameStatus.ProximityEpisode.class),
@@ -214,7 +217,7 @@ public class GameApiContractTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void transportObjectsHaveTheDocumentedProperties() throws Exception {
+    void transportAndPlayingFieldObjectsHaveTheDocumentedProperties() throws Exception {
         Map<String, Object> spec = spec();
         Map<String, Class<?>> schemas = Map.ofEntries(
                 Map.entry("GameTransportActiveType", GameTransport.TypeView.class),
@@ -233,6 +236,11 @@ public class GameApiContractTest {
                 Map.entry("GameTransportPreviewInput", GameTransportService.PreviewInput.class),
                 Map.entry("GameTransportPreview", GameTransportService.Preview.class),
                 Map.entry("GameTransportPenalty", GameTransportService.Penalty.class),
+                Map.entry("GamePlayingField", GamePlayingField.class),
+                Map.entry("GamePlayingFields", GamePlayingFieldService.Overview.class),
+                Map.entry("GameAvailableGeofence", GamePlayingFieldService.Available.class),
+                Map.entry("GamePlayingFieldInput", GamePlayingFieldService.Input.class),
+                Map.entry("GamePlayingFieldStateChange", GamePlayingFieldService.StateInput.class),
                 Map.entry("GameJokerOverview", GameJokerService.Overview.class),
                 Map.entry("GameSnapshot", GameSnapshotService.Snapshot.class));
         schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));

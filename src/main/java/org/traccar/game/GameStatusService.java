@@ -444,7 +444,12 @@ public class GameStatusService {
                         share.penaltyType()));
             }
             return new GameStatus.HunterView(progress(true), participants(labels, false), limits(),
-                    lastRun == null ? null : lastRun.targetMemberId(), shares);
+                    lastRun == null ? null : lastRun.targetMemberId(), shares, nextField(GameMember.HUNTER));
+        }
+
+        private GameStatus.NextField nextField(String role) throws SQLException {
+            return GamePlayingFieldRepository.next(transaction, session, role).map(GameStatus.NextField::of)
+                    .orElse(null);
         }
 
         /** The operator's reason of a live upload as members see it: null when blank or too long. */
@@ -606,7 +611,7 @@ public class GameStatusService {
                     fakes(member.id()), plannedBreaks(member.id()), live(member.id()), hunterPositions(member.id()),
                     receiving(member, names), proximity.episodes(member.id(), names),
                     proximity.exposed().contains(member.id()), proximity.monitoring(member.id()),
-                    hunterProximity(member.id()));
+                    nextField(member.role()), hunterProximity(member.id()));
         }
 
         /** The owner's armed fakes; a fake on a running speedhunt names the run token the owner chose. */

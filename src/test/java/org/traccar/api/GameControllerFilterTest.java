@@ -107,6 +107,30 @@ public class GameControllerFilterTest {
     }
 
     @Test
+    void uploadingGeofencesIsAllowedWhileAToolControlsTheGame() throws Exception {
+        var upload = request(1, "POST", "geofences/kml");
+        filter.filter(upload);
+        assertNull(abortStatus(upload));
+        verify(controller, never()).check(anyLong(), any());
+    }
+
+    @Test
+    void onlyGeofencesInUseAreLockedWhileAToolControlsTheGame() throws Exception {
+        when(ownership.owned()).thenReturn(new GameOwnershipService.Owned(Set.of(), Set.of(), Set.of(), Set.of(41L)));
+        for (String method : List.of("PUT", "DELETE")) {
+            var used = request(1, method, "geofences/41");
+            filter.filter(used);
+            assertEquals(423, abortStatus(used), method);
+            var unused = request(1, method, "geofences/42");
+            filter.filter(unused);
+            assertNull(abortStatus(unused), method);
+        }
+        var drawn = request(1, "POST", "geofences");
+        filter.filter(drawn);
+        assertNull(abortStatus(drawn));
+    }
+
+    @Test
     void gameWritesAlwaysNeedTheEpochAndReadsNever() throws Exception {
         when(controller.check(anyLong(), any())).thenThrow(GameControllerService.locked("lease required"));
         var write = request(1, "PUT", "game-sessions/5/checkpoints/monitoring");

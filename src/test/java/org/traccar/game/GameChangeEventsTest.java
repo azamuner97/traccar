@@ -7,7 +7,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.Timeout;
-import org.traccar.schedule.TaskGameExecution;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -725,8 +724,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
         grant(game, null, GameJokerRepository.SPEEDHUNT, 1);
         grant(game, game.anna(), GameJokerRepository.FAKE_PING, 1);
         succeed(game, submit(game.anna(), GameRequest.FAKE_PING, null, plannedPing(1)).id());
-        new TaskGameExecution(transactions, scheduler, List.of(new GameLiveUploadRunner(transactions, publisher,
-                engine()))).schedule(null);
+        execution(new GameLiveUploadRunner(transactions, publisher, engine())).schedule(null);
         try {
             apply(game, new GameOperation.LiveUploadStarted(GameState.SPEEDHUNT_PING, game.anna().id(), null, true,
                     false, false, 10, T0.plusSeconds(60).toString(), null, null, null, true, null, null));

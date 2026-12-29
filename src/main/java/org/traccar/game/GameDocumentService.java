@@ -19,7 +19,7 @@ import java.util.Optional;
 
 /**
  * Revisioned documents of a session that only operators read: generated credentials (encrypted with the server's
- * key), geofence plans, and component checkpoints.
+ * key) and component checkpoints.
  *
  * <p>Every write names the revision it was based on (0 for a document that does not exist yet). Retrying the write
  * that already succeeded (expected revision + 1, identical content) answers the current revision; any other
@@ -95,42 +95,6 @@ public class GameDocumentService {
                 throw GameErrors.revisionConflict("Credentials", current);
             }
             GameDocumentRepository.putCredentials(transaction, sessionId, current + 1, cipher.encrypt(serialized));
-            transaction.bumpSession();
-            return current + 1;
-        });
-    }
-
-    // Geofence plans ----------------------------------------------------------------------------------------
-
-    public Document geofencePlans(long sessionId) throws Exception {
-        return transactions.read(transaction -> {
-            sessionExists(transaction, sessionId);
-            return geofencePlans(transaction, objectMapper, sessionId);
-        });
-    }
-
-    /** The geofence plans, or revision 0 with an empty document, inside a transaction. */
-    static Document geofencePlans(GameTransaction transaction, ObjectMapper objectMapper, long sessionId)
-            throws Exception {
-        Optional<GameDocumentRepository.Stored> stored = GameDocumentRepository.geofencePlans(transaction, sessionId);
-        return stored.isEmpty() ? new Document(0, JsonNodeFactory.instance.objectNode())
-                : new Document(stored.get().revision(), objectMapper.readTree(stored.get().text()));
-    }
-
-    public long updateGeofencePlans(long sessionId, long expectedRevision, JsonNode data) throws Exception {
-        String serialized = serialize(objectMapper, data, "Geofence plans");
-        return transactions.write(transaction -> {
-            transaction.lockSession(sessionId);
-            Optional<GameDocumentRepository.Stored> stored =
-                    GameDocumentRepository.geofencePlans(transaction, sessionId);
-            long current = stored.map(GameDocumentRepository.Stored::revision).orElse(0L);
-            if (expectedRevision != current) {
-                if (expectedRevision + 1 == current && objectMapper.readTree(stored.get().text()).equals(data)) {
-                    return current;
-                }
-                throw GameErrors.revisionConflict("Geofence plans", current);
-            }
-            GameDocumentRepository.putGeofencePlans(transaction, sessionId, current + 1, serialized);
             transaction.bumpSession();
             return current + 1;
         });

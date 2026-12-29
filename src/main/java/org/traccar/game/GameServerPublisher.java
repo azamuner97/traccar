@@ -11,6 +11,8 @@ import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.traccar.model.Device;
+import org.traccar.model.Geofence;
+import org.traccar.model.ObjectOperation;
 import org.traccar.model.Position;
 import org.traccar.session.ConnectionManager;
 import org.traccar.session.cache.CacheManager;
@@ -33,6 +35,8 @@ import java.util.Set;
  * accounts of the named members, or of every active member of the session, and always the operators
  * (administrators). Proximity circles concern hunters and the spectator only: a session-wide {@code game-proximity}
  * reaches those roles, and players and supporters learn about their own access through {@link #proximityAccess}.</li>
+ * <li>Geofences and their links are read again by the position processing cache, and every connected account is told
+ * once to load its geofences again ({@code {"invalidate": ["geofences"]}}), as after an edit in Traccar.</li>
  * <li>Execution events ({@link GameEvent}) reach administrators only.</li>
  * </ul>
  */
@@ -143,6 +147,55 @@ public class GameServerPublisher implements GamePublisher {
             connectionManager.updateGameAdmin(true, topic);
         } catch (RuntimeException error) {
             LOGGER.warn("Game invalidation {} could not be published", topic, error);
+        }
+    }
+
+    private interface GeofenceChange {
+        void run() throws Exception;
+    }
+
+    /** Publishes one change of a geofence; a failed one does not keep the others from being published. */
+    private static void publish(GeofenceChange change) {
+        try {
+            change.run();
+        } catch (Exception error) {
+            LOGGER.warn("Game geofences could not be published", error);
+        }
+    }
+
+    /** Whether a link is stored now, or what the change made of it if that cannot be read. */
+    private boolean stored(GeofenceLink link) {
+        try {
+            return transactions.read(transaction -> GamePlayingFieldLinks.stored(transaction, link));
+        } catch (Exception error) {
+            LOGGER.warn("A game geofence link could not be read", error);
+            return link.added();
+        }
+    }
+
+    /**
+     * Changes come here after their commit, not in its order: of two that meet, the later one can be first. Each
+     * link is therefore told as it is stored now, one change after the other, so the last one leaves it right.
+     */
+    @Override
+    public synchronized void geofences(Geofences changed) {
+        for (long id : changed.updated()) {
+            publish(() -> cacheManager.invalidateObject(true, Geofence.class, id, ObjectOperation.UPDATE));
+        }
+        for (GeofenceLink link : changed.links()) {
+            publish(() -> cacheManager.invalidatePermission(true, link.owner(), link.ownerId(), Geofence.class,
+                    link.geofenceId(), stored(link)));
+        }
+        for (long id : changed.deleted()) {
+            publish(() -> cacheManager.invalidateObject(true, Geofence.class, id, ObjectOperation.DELETE));
+        }
+        Set<Long> ids = new HashSet<>(changed.updated());
+        ids.addAll(changed.deleted());
+        changed.links().forEach(link -> ids.add(link.geofenceId()));
+        if (!ids.isEmpty()) {
+            // The notice names no geofence, so one is enough for all of them.
+            publish(() -> connectionManager.invalidateObject(true, Geofence.class, ids.iterator().next(),
+                    ObjectOperation.UPDATE));
         }
     }
 

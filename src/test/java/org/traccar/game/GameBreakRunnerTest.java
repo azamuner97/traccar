@@ -52,8 +52,7 @@ public abstract class GameBreakRunnerTest extends GameTestBase {
 
     /** A new runner on the execution task, as at server start. */
     private void startRunner() {
-        new TaskGameExecution(transactions, scheduler, List.of(new GameBreakRunner(transactions, publisher)))
-                .schedule(null);
+        execution(new GameBreakRunner(transactions, publisher)).schedule(null);
     }
 
     @AfterEach

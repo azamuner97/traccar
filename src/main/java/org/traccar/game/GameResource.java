@@ -7,24 +7,24 @@
 package org.traccar.game;
 
 /**
- * A Traccar resource that a game session owns: a mirror device, a group, or a managed geofence (plan §1).
+ * A Traccar resource that a game session owns: a mirror device or a group (plan §1).
  *
  * <p>A row is {@code active} while the game uses it and {@code retiring} after the game stopped using it and before
  * cleanup removed it. Both states keep the Traccar resource owned. The Traccar ID is null after the resource was
  * deleted in Traccar ({@code ON DELETE SET NULL}).
  */
-public sealed interface GameResource permits GameResource.Mirror, GameResource.Group, GameResource.Geofence {
+public sealed interface GameResource permits GameResource.Mirror, GameResource.Group {
 
     String ACTIVE = "active";
     String RETIRING = "retiring";
 
-    enum Kind { MIRROR, GROUP, GEOFENCE }
+    enum Kind { MIRROR, GROUP }
 
     long id();
 
     long gameSessionId();
 
-    /** The Traccar device, group or geofence ID. */
+    /** The Traccar device or group ID. */
     Long resourceId();
 
     String state();
@@ -62,21 +62,6 @@ public sealed interface GameResource permits GameResource.Mirror, GameResource.G
         @Override
         public Kind kind() {
             return Kind.GROUP;
-        }
-    }
-
-    /** A managed geofence and the geofence plan entry it belongs to. */
-    record Geofence(long id, long gameSessionId, Long geofenceId, String planKey, String purpose, String state)
-            implements GameResource {
-
-        @Override
-        public Long resourceId() {
-            return geofenceId;
-        }
-
-        @Override
-        public Kind kind() {
-            return Kind.GEOFENCE;
         }
     }
 

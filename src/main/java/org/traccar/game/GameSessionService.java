@@ -29,7 +29,7 @@ public class GameSessionService {
     public static final int MAX_SETTINGS_LENGTH = 8 * 1024 * 1024;
 
     /** The game-session API version; a Tool that expects another version stops at connection to this server. */
-    public static final int API_VERSION = 23;
+    public static final int API_VERSION = 24;
     /** The operators' WebSocket invalidation of the session list. */
     public static final String SESSIONS_INVALIDATION = "game-sessions";
 
@@ -188,7 +188,8 @@ public class GameSessionService {
 
     /**
      * Deletes a session and every game record of it. Managed Traccar resources stay: cleaning them up is a
-     * separate operation that comes first.
+     * separate operation that comes first. The geofences of its playing fields stay too, hidden and without links to
+     * its members, so another session can use them.
      */
     public void delete(long id) throws Exception {
         transactions.write(transaction -> {
@@ -200,6 +201,7 @@ public class GameSessionService {
             // The accounts lose their membership; no member resolves to them after the commit.
             Set<Long> accounts = Set.copyOf(transaction.list("SELECT userid FROM tc_game_session_members"
                     + " WHERE gamesessionid = ? AND userid IS NOT NULL", rows -> rows.getLong(1), id));
+            new GamePlayingFields(transaction, publisher).release();
             GameSessionRepository.delete(transaction, id);
             if (!accounts.isEmpty()) {
                 transaction.afterCommit(() -> publisher.accounts(accounts, GamePublisher.STATUS));

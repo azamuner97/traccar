@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.function.Executable;
 import org.traccar.model.Position;
+import org.traccar.schedule.TaskGameExecution;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -91,6 +92,7 @@ public abstract class GameTestBase {
         final List<GameEvent> events = new CopyOnWriteArrayList<>();
         /** The events of each transaction, as published together after its commit. */
         final List<List<GameEvent>> eventBatches = new CopyOnWriteArrayList<>();
+        final List<Geofences> geofences = new CopyOnWriteArrayList<>();
 
         @Override
         public void positions(Collection<Long> received, List<Position> latest) {
@@ -130,6 +132,11 @@ public abstract class GameTestBase {
             eventBatches.add(List.copyOf(published));
         }
 
+        @Override
+        public void geofences(Geofences changed) {
+            geofences.add(changed);
+        }
+
         public void clear() {
             invalidations.clear();
             positions.clear();
@@ -141,6 +148,7 @@ public abstract class GameTestBase {
             operatorTopics.clear();
             events.clear();
             eventBatches.clear();
+            geofences.clear();
         }
 
         public List<Invalidation> topic(String topic) {
@@ -291,6 +299,12 @@ public abstract class GameTestBase {
         return new GameEffectsService(transactions, mapper, publisher, engine());
     }
 
+    /** The game execution with some of its runners, on the manual scheduler. */
+    protected TaskGameExecution execution(GameExecutionRunner<?>... runners) {
+        return new TaskGameExecution(transactions, scheduler, new GamePlayingFieldRunner(transactions, publisher),
+                List.of(runners));
+    }
+
     protected GameCredentialCipher cipher() {
         return new GameCredentialCipher(KEY);
     }
@@ -384,6 +398,18 @@ public abstract class GameTestBase {
 
     protected int device(String name) throws SQLException {
         return (int) insert("INSERT INTO tc_devices (name, uniqueid) VALUES (?, ?)", name, UUID.randomUUID().toString());
+    }
+
+    /** A geofence as the web app stores a drawn polygon, a square of about a kilometre around a latitude. */
+    protected long polygon(String name, double latitude) throws SQLException {
+        return insert("INSERT INTO tc_geofences (name, area, attributes) VALUES (?, ?, '{\"hide\":true}')", name,
+                square(latitude));
+    }
+
+    protected static String square(double latitude) {
+        double north = latitude + 0.01;
+        return "POLYGON ((" + latitude + " 8.5, " + north + " 8.5, " + north + " 8.51, " + latitude + " 8.51, "
+                + latitude + " 8.5))";
     }
 
     protected int group() throws SQLException {

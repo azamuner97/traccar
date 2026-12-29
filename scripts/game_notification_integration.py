@@ -121,13 +121,18 @@ def request(method, path, body=None, *, credentials=(EMAIL, PASSWORD), expected=
 
 
 def refusal(method, path, body=None, *, expected=409, **kwargs):
-    """The first line of a refusal's error text, without the server's exception class name."""
+    """The first line of a refusal's error text, without the server's exception class name. A refusal that members read
+    comes in both languages: its English text."""
     try:
         request(method, path, body, expected=-1, **kwargs)
     except AssertionError as error:
         text = str(error)
         assert f"returned {expected}," in text, text
         detail = text.split(": ", 1)[1] if ": " in text else ""
+        if detail.startswith('{"message"'):
+            both = json.loads(detail)
+            assert both["messageDe"] and both["messageDe"] != both["message"], both
+            return both["message"]
         return re.sub(r"^[A-Za-z_][\w.$]*(?:Exception|Error): ", "", detail)
     raise AssertionError("unreachable")
 
@@ -1012,6 +1017,7 @@ class ToolWatch:
         from traccar_game_manager.application.live_session.alert_delivery import GameAlertDelivery
         from traccar_game_manager.application.monitoring.models import HunterProximityWatch
         from traccar_game_manager.application.monitoring.service import MonitoringService
+        from traccar_game_manager.domain.alert_text import AlertText
         from traccar_game_manager.domain.game.jokers import active_hunter_proximity_jokers, hunter_proximity_jokers
         from traccar_game_manager.domain.game.log_wording import WordingContext
         from traccar_game_manager.domain.monitoring.hunter_proximity import WatchedJoker
@@ -1023,7 +1029,7 @@ class ToolWatch:
         from traccar_game_manager.application.live_session.proximity import ProximityPublicationService
         from traccar_game_manager.ui.live_session.monitoring_log import MonitoringLog
 
-        self.notifications = notifications
+        self.notifications, self.subject = notifications, AlertText.same("Hunter proximity")
         self.watch_type, self.watched_type = HunterProximityWatch, WatchedJoker
         self.active_jokers, self.read_jokers = active_hunter_proximity_jokers, hunter_proximity_jokers
         self.distance_meters = distance_meters
@@ -1035,6 +1041,7 @@ class ToolWatch:
         # What the Tool's window writes into the session log about each alert.
         self.monitoring_log = MonitoringLog(
             SimpleNamespace(record_log=lambda kind, title, detail="", **_fields: self.log.append((kind, title, detail)),
+                            game_running=lambda: True, game_started_at=lambda: None,
                             coordinator=SimpleNamespace(
                                 log_context=lambda: WordingContext(groups=HUNTER_GROUP_NAMES))),
             SimpleNamespace(_monitoring_device_for_id=lambda tracker: ({"id": tracker, "name": "Mia"}, "player"),
@@ -1120,7 +1127,7 @@ class ToolWatch:
             alert_id=event["alert_id"], occurred_at=event["occurred_at"], time_zone="UTC",
             recipient_member_id=self.player_member, source_member_id=self.player_member)
         delivered = self.delivery.publish(
-            self.client, {}, [alert], (), "Hunter proximity", warn=self.warnings.append, members=None,
+            self.client, {}, [alert], (), self.subject, warn=self.warnings.append, members=None,
             binding=self.delivery.binding(self.delivery.key(self.client, {})), push=enter)
         assert delivered and not self.warnings, self.warnings
         self.published.append((transition, event["alert_id"], alert["message"]))

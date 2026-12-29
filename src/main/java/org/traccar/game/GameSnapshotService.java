@@ -24,8 +24,7 @@ import java.util.Map;
 @Singleton
 public class GameSnapshotService {
 
-    public record Resources(List<GameResource.Mirror> mirrors, List<GameResource.Group> groups,
-                            List<GameResource.Geofence> geofences) {
+    public record Resources(List<GameResource.Mirror> mirrors, List<GameResource.Group> groups) {
     }
 
     /**
@@ -42,13 +41,13 @@ public class GameSnapshotService {
     /**
      * {@code game} is the session's game state (running or stopped). {@code requests} are the open requests;
      * {@code fakePlans} the plans of reserved fake ping jokers (planned breaks are break rows of {@code state});
-     * {@code transport} the rides and building visits.
+     * {@code playingFields} the geofences it uses; {@code transport} the rides and building visits.
      */
     public record Snapshot(long gameSessionId, long revision, Instant readAt, GameExecutionService.State game,
                            GameSessionService.Session session, List<GameMember> members, Resources resources,
                            State state, List<GameRequest> requests, GameJokerService.Overview jokers,
                            List<GameJokerRepository.Plan> fakePlans, GameTimetableService.Timetable timetable,
-                           GameDocumentService.Document geofencePlans,
+                           List<GamePlayingField> playingFields,
                            List<GameDocumentService.Checkpoint> checkpoints,
                            GameNotificationService.State notifications, GameProximityService.Snapshot proximity,
                            GameTransportService.Overview transport) {
@@ -79,8 +78,7 @@ public class GameSnapshotService {
                     GameStateRepository.revisions(transaction, sessionId),
                     GameStateRepository.statistics(transaction, sessionId));
             Resources resources = new Resources(GameResourceRepository.mirrors(transaction, sessionId),
-                    GameResourceRepository.groups(transaction, sessionId),
-                    GameResourceRepository.geofences(transaction, sessionId));
+                    GameResourceRepository.groups(transaction, sessionId));
             return new Snapshot(sessionId, session.revision(), transaction.now(),
                     GameExecutionService.read(transaction, sessionId), session,
                     GameMemberRepository.list(transaction, sessionId), resources, state,
@@ -88,7 +86,7 @@ public class GameSnapshotService {
                     GameJokerService.overview(transaction, sessionId),
                     GameJokerRepository.plans(transaction, sessionId, "r.status = ?", GameJokerRepository.RESERVED),
                     GameTimetableService.read(transaction, sessionId),
-                    GameDocumentService.geofencePlans(transaction, objectMapper, sessionId),
+                    GamePlayingFieldRepository.list(transaction, sessionId),
                     GameDocumentService.checkpoints(transaction, objectMapper, sessionId),
                     GameNotificationService.state(transaction, sessionId).orElse(null),
                     GameProximityService.read(transaction, sessionId, transaction.now()),

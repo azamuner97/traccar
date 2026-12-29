@@ -33,6 +33,7 @@ import org.glassfish.jersey.client.ClientProperties;
 import org.traccar.game.GameAccessRule;
 import org.traccar.game.GameBindingHook;
 import org.traccar.game.GamePlanInvalidation;
+import org.traccar.game.GamePlayingFieldLinks;
 import org.traccar.game.GamePublisher;
 import org.traccar.game.GamePushLanguages;
 import org.traccar.game.GamePushOutbox;
@@ -146,6 +147,7 @@ public class MainModule extends AbstractModule {
         Multibinder<GameBindingHook> gameBindingHooks = Multibinder.newSetBinder(binder(), GameBindingHook.class);
         gameBindingHooks.addBinding().to(GamePlanInvalidation.class);
         gameBindingHooks.addBinding().to(GameAccessRule.class);
+        gameBindingHooks.addBinding().to(GamePlayingFieldLinks.class);
     }
 
     @Singleton

@@ -11,15 +11,13 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
 
-/** Resource rows: tc_game_mirrors, tc_game_session_groups and tc_game_session_geofences. */
+/** Resource rows: tc_game_mirrors and tc_game_session_groups. */
 public final class GameResourceRepository {
 
     private static final String MIRRORS = "SELECT id, gamesessionid, deviceid, sourcememberid, destinationrole,"
             + " destinationmemberid, state FROM tc_game_mirrors";
     private static final String GROUPS = "SELECT id, gamesessionid, groupid, purpose, memberid, state"
             + " FROM tc_game_session_groups";
-    private static final String GEOFENCES = "SELECT id, gamesessionid, geofenceid, plankey, purpose, state"
-            + " FROM tc_game_session_geofences";
 
     private GameResourceRepository() {
     }
@@ -32,7 +30,6 @@ public final class GameResourceRepository {
         return switch (kind) {
             case MIRROR -> new Table("tc_game_mirrors", "deviceid", "tc_devices");
             case GROUP -> new Table("tc_game_session_groups", "groupid", "tc_groups");
-            case GEOFENCE -> new Table("tc_game_session_geofences", "geofenceid", "tc_geofences");
         };
     }
 
@@ -49,12 +46,6 @@ public final class GameResourceRepository {
                 GameTransaction.longOrNull(rows, "memberid"), rows.getString("state"));
     }
 
-    private static GameResource.Geofence geofence(ResultSet rows) throws SQLException {
-        return new GameResource.Geofence(rows.getLong("id"), rows.getLong("gamesessionid"),
-                GameTransaction.longOrNull(rows, "geofenceid"), rows.getString("plankey"), rows.getString("purpose"),
-                rows.getString("state"));
-    }
-
     // Any kind ----------------------------------------------------------------------------------------------
 
     public static Optional<? extends GameResource> find(
@@ -63,7 +54,6 @@ public final class GameResourceRepository {
         return switch (kind) {
             case MIRROR -> transaction.first(MIRRORS + where, GameResourceRepository::mirror, sessionId, id);
             case GROUP -> transaction.first(GROUPS + where, GameResourceRepository::group, sessionId, id);
-            case GEOFENCE -> transaction.first(GEOFENCES + where, GameResourceRepository::geofence, sessionId, id);
         };
     }
 
@@ -158,27 +148,6 @@ public final class GameResourceRepository {
         return transaction.insert("INSERT INTO tc_game_session_groups"
                 + " (gamesessionid, groupid, purpose, memberid, state) VALUES (?, ?, ?, ?, ?)",
                 sessionId, groupId, purpose, memberId, GameResource.ACTIVE);
-    }
-
-    // Geofences ---------------------------------------------------------------------------------------------
-
-    public static List<GameResource.Geofence> geofences(GameTransaction transaction, long sessionId)
-            throws SQLException {
-        return transaction.list(GEOFENCES + " WHERE gamesessionid = ? ORDER BY id",
-                GameResourceRepository::geofence, sessionId);
-    }
-
-    public static Optional<GameResource.Geofence> geofenceByPlanKey(GameTransaction transaction, long sessionId,
-                                                                    String planKey) throws SQLException {
-        return transaction.first(GEOFENCES + " WHERE gamesessionid = ? AND plankey = ?",
-                GameResourceRepository::geofence, sessionId, planKey);
-    }
-
-    public static long insertGeofence(GameTransaction transaction, long sessionId, long geofenceId, String planKey,
-                                      String purpose) throws SQLException {
-        return transaction.insert("INSERT INTO tc_game_session_geofences"
-                + " (gamesessionid, geofenceid, plankey, purpose, state) VALUES (?, ?, ?, ?, ?)",
-                sessionId, geofenceId, planKey, purpose, GameResource.ACTIVE);
     }
 
 }

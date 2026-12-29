@@ -2329,4 +2329,98 @@
       onDelete="CASCADE" />
   </changeSet>
 
+  <!--
+    Playing fields: the geofences a session uses, one row each. A use per role (applies or sees) instead of a table of
+    roles, so no role can have both. geofencename is the name the geofence had when the row last changed; it tells what
+    a row was about once its geofence was deleted.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_playing_fields">
+    <createTable tableName="tc_game_playing_fields">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="geofenceid" type="INT" />
+      <column name="geofencename" type="VARCHAR(128)"><constraints nullable="false" /></column>
+      <column name="playeruse" type="VARCHAR(16)" />
+      <column name="supporteruse" type="VARCHAR(16)" />
+      <column name="hunteruse" type="VARCHAR(16)" />
+      <column name="state" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="showat" type="DATETIME(3)" />
+      <column name="activeat" type="DATETIME(3)" />
+      <column name="shownat" type="DATETIME(3)" />
+      <column name="activatedat" type="DATETIME(3)" />
+      <column name="remindedat" type="DATETIME(3)" />
+      <column name="revision" type="BIGINT"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_playing_fields_geofence">
+    <addUniqueConstraint tableName="tc_game_playing_fields" columnNames="geofenceid"
+      constraintName="uq_gm_playing_fields_geofence" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_playing_fields_session">
+    <addForeignKeyConstraint baseTableName="tc_game_playing_fields" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_playing_fields_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_playing_fields_geofence">
+    <addForeignKeyConstraint baseTableName="tc_game_playing_fields" baseColumnNames="geofenceid"
+      referencedTableName="tc_geofences" referencedColumnNames="id" constraintName="fk_gm_playing_fields_geofence"
+      onDelete="SET NULL" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_playing_fields_show">
+    <createIndex tableName="tc_game_playing_fields" indexName="idx_gm_playing_fields_show">
+      <column name="state" /><column name="showat" />
+    </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="idx_gm_playing_fields_active">
+    <createIndex tableName="tc_game_playing_fields" indexName="idx_gm_playing_fields_active">
+      <column name="state" /><column name="activeat" />
+    </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_playing_fields_use">
+    <sql>
+      ALTER TABLE tc_game_playing_fields ADD CONSTRAINT ck_gm_playing_fields_use
+        CHECK ((playeruse IS NULL OR playeruse IN ('applies', 'sees'))
+          AND (supporteruse IS NULL OR supporteruse IN ('applies', 'sees'))
+          AND (hunteruse IS NULL OR hunteruse IN ('applies', 'sees')))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_playing_fields_state">
+    <sql>
+      ALTER TABLE tc_game_playing_fields ADD CONSTRAINT ck_gm_playing_fields_state
+        CHECK ((state = 'hidden' AND shownat IS NULL AND activatedat IS NULL AND remindedat IS NULL)
+          OR (state = 'shown' AND shownat IS NOT NULL AND activatedat IS NULL AND showat IS NULL
+            AND (remindedat IS NULL OR activeat IS NOT NULL))
+          OR (state = 'active' AND shownat IS NOT NULL AND activatedat IS NOT NULL AND showat IS NULL
+            AND activeat IS NULL AND remindedat IS NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_playing_fields_order">
+    <sql>
+      ALTER TABLE tc_game_playing_fields ADD CONSTRAINT ck_gm_playing_fields_order
+        CHECK (showat IS NULL OR activeat IS NULL OR showat &lt;= activeat)
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_geofence_plans-drop">
+    <dropTable tableName="tc_game_geofence_plans" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_session_geofences-drop">
+    <dropTable tableName="tc_game_session_geofences" />
+  </changeSet>
+  <!--
+    When an active field got its present boundary and groups. Whoever judges by a location must not use an older one.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_playing_fields-appliessince">
+    <addColumn tableName="tc_game_playing_fields">
+      <column name="appliessince" type="DATETIME(3)" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_playing_fields_applies">
+    <sql>
+      ALTER TABLE tc_game_playing_fields ADD CONSTRAINT ck_gm_playing_fields_applies
+        CHECK ((state = 'active' AND appliessince IS NOT NULL) OR (state &lt;&gt; 'active' AND appliessince IS NULL))
+    </sql>
+  </changeSet>
+
 </databaseChangeLog>

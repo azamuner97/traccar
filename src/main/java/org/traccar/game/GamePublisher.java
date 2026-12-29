@@ -6,6 +6,7 @@
  */
 package org.traccar.game;
 
+import org.traccar.model.BaseModel;
 import org.traccar.model.Position;
 
 import java.util.Collection;
@@ -33,6 +34,8 @@ public interface GamePublisher {
     String PROXIMITY = "game-proximity";
     /** Rides and building visits: private to their member, the spectators and the operators, never the hunters. */
     String TRANSPORT = "game-transport";
+    /** The playing fields of a session or the geofences it could take ({@link #operators}). */
+    String PLAYING_FIELDS = "game-playing-fields";
     /** Entries of the Tool were added to the session log ({@link #operators}). */
     String LOG = "game-log";
 
@@ -41,6 +44,14 @@ public interface GamePublisher {
      * session; operators are always told.
      */
     record Invalidation(long gameSessionId, String topic, Set<Long> members) {
+    }
+
+    /** A link of a geofence to an account or a tracker was added or removed. */
+    record GeofenceLink(Class<? extends BaseModel> owner, long ownerId, long geofenceId, boolean added) {
+    }
+
+    /** Traccar geofences that a game change stored or deleted, and links of geofences that it changed. */
+    record Geofences(Set<Long> updated, Set<Long> deleted, List<GeofenceLink> links) {
     }
 
     /** Publishes nothing; for tests and tools that do not run inside the server. */
@@ -72,6 +83,10 @@ public interface GamePublisher {
         @Override
         public void gameEvents(List<GameEvent> events) {
         }
+
+        @Override
+        public void geofences(Geofences changed) {
+        }
     };
 
     /**
@@ -99,5 +114,8 @@ public interface GamePublisher {
 
     /** Execution events were committed: pushed to administrators only ({@code {"gameEvents": [...]}}). */
     void gameEvents(List<GameEvent> events);
+
+    /** Geofences or their links changed: caches read them again and clients load their geofences again. */
+    void geofences(Geofences changed);
 
 }

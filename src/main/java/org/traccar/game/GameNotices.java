@@ -35,6 +35,7 @@ final class GameNotices {
     static final GameText LIVE_TRACKING = new GameText("Live tracking", "Live-Tracking");
     static final GameText TRANSPORT = new GameText("Transport and buildings", "Fahrten und Gebäude");
     static final GameText JOKERS = new GameText("Jokers", "Joker");
+    static final GameText PLAYING_FIELD = new GameText("Playing field", "Spielfeld");
 
     /** What a role without a group is called in German. */
     private static final Map<String, String> GERMAN_ROLES = Map.of(
@@ -42,6 +43,8 @@ final class GameNotices {
 
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT);
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.ENGLISH);
+    private static final DateTimeFormatter GERMAN_DAY = DateTimeFormatter.ofPattern("d.M., HH:mm", Locale.ROOT);
 
     private GameNotices() {
     }
@@ -55,6 +58,15 @@ final class GameNotices {
     /** A time as texts for people show it: "15:40" in the session's time zone. */
     static String clock(GameTransaction transaction, long sessionId, Instant time) throws SQLException {
         return CLOCK.format(time.atZone(zone(transaction, sessionId)));
+    }
+
+    /** A time that may be on another day: "18:00" today, otherwise "29 Dec, 18:00". */
+    static GameText moment(GameTransaction transaction, long sessionId, Instant time) throws SQLException {
+        ZoneId zone = zone(transaction, sessionId);
+        var local = time.atZone(zone);
+        return local.toLocalDate().equals(transaction.now().atZone(zone).toLocalDate())
+                ? new GameText(CLOCK.format(local), null)
+                : new GameText(DAY.format(local), GERMAN_DAY.format(local));
     }
 
     /**
@@ -303,6 +315,24 @@ final class GameNotices {
                         + (quantity == 1 ? " weiteren " : " weitere ")
                         + germanJoker(transaction, sessionId, type, durationSeconds) + ". " + available
                         + " verfügbar."));
+    }
+
+    // Playing fields ----------------------------------------------------------------------------------------
+
+    /** Tells members something about the playing field they see. */
+    static void playingField(GameTransaction transaction, GamePublisher publisher, long sessionId,
+                             List<GameMember> recipients, GameText text) throws SQLException {
+        send(transaction, publisher, sessionId, GameNotificationService.PLAYING_FIELD_CHANGED, recipients, null,
+                PLAYING_FIELD, text);
+    }
+
+    /** The groups of some roles inside a sentence, with their article in German: "für" and then this text. */
+    static GameText groups(GameTransaction transaction, long sessionId, List<String> roles) throws SQLException {
+        Map<String, String> names = GameMemberRepository.groupNames(transaction, sessionId);
+        return new GameText(GameEventData.list(roles.stream()
+                        .map(role -> names.getOrDefault(role, role + "s")).toList()),
+                "die " + String.join(" und ", roles.stream()
+                        .map(role -> names.getOrDefault(role, GERMAN_ROLES.get(role))).toList()));
     }
 
 }

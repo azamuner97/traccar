@@ -24,6 +24,8 @@ import java.util.List;
  * proximity circle shows them, and their own monitoring row; their own hunter proximity joker.</li>
  * <li>Hunters: every participant's speedhunt state and active break under roster labels, the speedhunt limits, the
  * last target and the live shares that reach them.</li>
+ * <li>Players, supporters and hunters: the announced playing field that applies to their role next, never one that
+ * is still hidden.</li>
  * <li>Spectators: the hunters' view with display names and real trackers, and every participant's live shares
  * (speedhunt included, with their audiences), proximity episodes, monitoring rows and hunter proximity jokers.
  * Hunters never see a hunter proximity joker.</li>
@@ -165,17 +167,26 @@ public final class GameStatus {
                 new HunterProximity(false, null, null, null, null, null, null, null, null);
     }
 
+    /** The shown playing field that applies to the member's role next, from {@code activeAt}. */
+    public record NextField(String name, String activeAt) {
+
+        static NextField of(GamePlayingField field) {
+            return new NextField(field.name(), field.activeAt().toString());
+        }
+    }
+
     /**
      * {@code live}, {@code receiving} and {@code proximity} are lists (empty when nothing applies);
-     * {@code hunterPositions} and {@code monitoring} are left out when nothing applies; {@code hunterProximity} is
-     * always present.
+     * {@code hunterPositions}, {@code monitoring} and {@code nextField} are left out when nothing applies;
+     * {@code hunterProximity} is always present.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record PlayerView(SpeedhuntProgress speedhunt, @JsonProperty("break") Break pause, RunningFake runningFake,
                              List<RosterEntry> participantOverview, List<OwnFake> fakes,
                              List<PlannedBreak> plannedBreaks, List<OwnLive> live, HunterPositions hunterPositions,
                              List<Receiving> receiving, List<ProximityEpisode> proximity, boolean exposed,
-                             Monitoring monitoring, HunterProximity hunterProximity) implements Projection {
+                             Monitoring monitoring, NextField nextField, HunterProximity hunterProximity)
+            implements Projection {
     }
 
     /** A participant's speedhunt state; {@code revision} is the member state revision hunter requests carry. */
@@ -208,8 +219,10 @@ public final class GameStatus {
                             List<String> audiences, String penaltyType) {
     }
 
+    /** {@code nextField} is left out when nothing is announced. */
     public record HunterView(SpeedhuntProgress speedhunt, List<Participant> participants, Limits limits,
-                             Long lastSpeedhuntMemberId, List<LiveShare> liveShares) implements Projection {
+                             Long lastSpeedhuntMemberId, List<LiveShare> liveShares,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) NextField nextField) implements Projection {
     }
 
     /** A participant's monitoring row, for spectators. */

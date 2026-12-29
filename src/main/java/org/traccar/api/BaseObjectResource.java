@@ -80,10 +80,19 @@ public abstract class BaseObjectResource<T extends BaseModel> extends BaseResour
         permissionsService.checkEdit(getUserId(), entity, true, false);
 
         entity.setId(storage.addObject(entity, new Request(new Columns.Exclude("id"))));
+        if (getUserId() != ServiceAccountUser.ID) {
+            storage.addPermission(new Permission(User.class, getUserId(), baseClass, entity.getId()));
+        }
+        announceAdded(entity);
+
+        return Response.ok(entity).build();
+    }
+
+    /** Logs a stored object and its link to the signed-in account, and tells the caches and clients about both. */
+    protected void announceAdded(T entity) throws Exception {
         actionLogger.create(request, getUserId(), entity);
 
         if (getUserId() != ServiceAccountUser.ID) {
-            storage.addPermission(new Permission(User.class, getUserId(), baseClass, entity.getId()));
             cacheManager.invalidatePermission(true, User.class, getUserId(), baseClass, entity.getId(), true);
             connectionManager.invalidatePermission(true, User.class, getUserId(), baseClass, entity.getId(), true);
             actionLogger.link(request, getUserId(), User.class, getUserId(), baseClass, entity.getId());
@@ -91,8 +100,6 @@ public abstract class BaseObjectResource<T extends BaseModel> extends BaseResour
 
         cacheManager.invalidateObject(true, entity.getClass(), entity.getId(), ObjectOperation.ADD);
         connectionManager.invalidateObject(true, entity.getClass(), entity.getId(), ObjectOperation.ADD);
-
-        return Response.ok(entity).build();
     }
 
     /** The object a request names in its path must be the one its body changes. */

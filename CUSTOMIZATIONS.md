@@ -7,12 +7,13 @@ web app pinned by the `traccar-web` submodule.
 
 - **Server-owned sessions.** Game data model 2 stores sessions, stable member
   identities, tracker and account bindings, managed resources, and game state in
-  Traccar. The matching Tool requires game-session API version 23.
+  Traccar. The matching Tool requires game-session API version 24.
 - **Game control.** One Tool instance holds the server-wide controller lease,
   and one session can be running at a time. The server runs timetables, live
-  uploads, hunter relays, break timers, and ride and building limits even if the
-  Tool disconnects. The Tool sends one-off ping intents to the server, which
-  applies the game rules and routes positions to the appropriate mirror devices.
+  uploads, hunter relays, break timers, ride and building limits, and the
+  planned times of playing fields even if the Tool disconnects. The Tool sends
+  one-off ping intents to the server, which applies the game rules and routes
+  positions to the appropriate mirror devices.
 - **Game actions.** The server tracks catches, speedhunts, requests, and break
   and fake-ping jokers. When break or fake-ping jokers are in use, hunters must
   see players and supporters through mirrors. Spectators can see real trackers.
@@ -43,18 +44,29 @@ web app pinned by the `traccar-web` submodule.
   limit starts a penalty, a live upload to hunters that breaks withhold only if
   configured, or leaves it for an operator to decide. The Tool warns about
   unregistered rides from the tracker's activity.
+- **Playing fields.** A session uses geofences as playing fields, each of which
+  applies to some groups and can be visible to others. A field is hidden, shown
+  (announced on the map, not yet in force) or active, and changes by hand or at
+  a planned time, also while the game is stopped or no Tool is connected.
+  Members see a geofence only while it is shown or active for them, and the
+  server checks a tracker only against its session's active field. An activated
+  field replaces the one its groups had. While the game runs, those concerned
+  get a push about every change and a reminder 15 minutes before a field
+  applies. Geofences are drawn or uploaded (KML) in the web app and exported
+  there; one that is in use or planned can be edited only by the controlling
+  Tool while a Tool has control.
 - **Game reset.** The controlling Tool can reset a stopped game to play the same
   session again: catches, speedhunts, breaks, requests, rides and building
   visits with their penalties, used jokers, and the notification history are
-  deleted, while granted jokers, the timetable, and the log stay.
+  deleted, while granted jokers, the timetable, the playing fields with their
+  times, and the log stay.
 - **Session log.** One log per session holds the controlling Tool's entries and
   the server's own events: game state, Silenthunt-Pings, timetable edits, live
   tracking, relays, breaks, requests, jokers, speedhunts, catches, rides and
-  building visits, control changes, settings and member changes, and pushes that
-  failed.
-  Each server event is written with the change it reports, so the log has it
-  whatever caused it. Only administrators read it; it holds no passwords and no
-  account addresses.
+  building visits, playing fields, control changes, settings and member changes,
+  and pushes that failed. Each server event is written with the change it
+  reports, so the log has it whatever caused it. Only administrators read it; it
+  holds no passwords and no account addresses.
 - **Language of texts for members.** Every game alert and push exists in English and German.
   The push, the banner and the history use the language the app shows: German, or
   English for every other language. The language stored with the account or the

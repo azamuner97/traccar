@@ -27,9 +27,9 @@ import java.util.Map;
  * balance still equals its ledger. The limit jokers of transport and buildings are never booked as used: they extend
  * the limits of the next game.
  *
- * <p>It keeps the session's configuration, members, resources, the timetable (executed rows stay executed), the log,
- * which gets a {@code gameReset} event, and the applied effects deliveries, so a late retry of a delivery from before
- * the reset answers its stored outcome instead of being applied to the new game.
+ * <p>It keeps the session's configuration, members, resources, playing fields, the timetable (executed rows stay
+ * executed), the log, which gets a {@code gameReset} event, and the applied effects deliveries, so a late retry of a
+ * delivery from before the reset answers its stored outcome instead of being applied to the new game.
  */
 @Singleton
 public class GameResetService {

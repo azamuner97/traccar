@@ -44,7 +44,7 @@ public abstract class GameTimetableRunnerTest extends GameTestBase {
 
     private void startRunner() {
         runner = new GameTimetableRunner(transactions, publisher, engine());
-        task = new TaskGameExecution(transactions, scheduler, List.of(runner));
+        task = execution(runner);
         task.schedule(null);
     }
 
@@ -371,7 +371,7 @@ public abstract class GameTimetableRunnerTest extends GameTestBase {
         // With no running game the task asks no runner at all.
         stopGame(game.session());
         int[] asked = {0};
-        var counting = new TaskGameExecution(transactions, scheduler, List.of(new GameExecutionRunner<Object>() {
+        var counting = execution(new GameExecutionRunner<Object>() {
             @Override
             public List<Object> due(long sessionId, Instant now) {
                 asked[0]++;
@@ -381,7 +381,7 @@ public abstract class GameTimetableRunnerTest extends GameTestBase {
             @Override
             public void run(long sessionId, Object item) {
             }
-        }));
+        });
         counting.run();
         assertEquals(0, asked[0]);
         startGame(other.session());

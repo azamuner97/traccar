@@ -25,6 +25,8 @@ import org.traccar.game.GameNotificationService;
 import org.traccar.game.GameOperation;
 import org.traccar.game.GamePingEngine;
 import org.traccar.game.GamePlanInvalidation;
+import org.traccar.game.GamePlayingFieldLinks;
+import org.traccar.game.GamePlayingFieldService;
 import org.traccar.game.GameProximityService;
 import org.traccar.game.GamePushLanguages;
 import org.traccar.game.GamePushOutbox;
@@ -105,7 +107,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions),
+                new GamePlayingFieldLinks(publisher));
     }
 
     @Override
@@ -116,6 +119,7 @@ public abstract class GameApiTest extends GameTestBase {
                 timetables = new GameTimetableService(transactions, mapper, publisher),
                 new GameDocumentService(transactions, mapper, cipher()), new GameLogService(transactions, publisher),
                 new GameDeviceListService(transactions, mapper),
+                new GamePlayingFieldService(transactions, publisher),
                 effectsService(), outbox, languages,
                 new GameNotificationService(transactions, publisher), new GameProximityService(transactions, publisher),
                 new GameTransportService(transactions, publisher),
@@ -284,8 +288,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(23), sessionsApi.capabilities());
-        assertEquals(23, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(24), sessionsApi.capabilities());
+        assertEquals(24, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -330,13 +334,9 @@ public abstract class GameApiTest extends GameTestBase {
                 "hunter", null));
         long mirrorId = mirror.get("id").asLong();
         sessionsApi.addGroup(session, new GameSessionResource.GroupInput((long) group(), "player", null));
-        sessionsApi.addGeofence(session, new GameSessionResource.GeofenceInput(
-                insert("INSERT INTO tc_geofences (name, area) VALUES ('Zone', 'CIRCLE (1 1, 100)')"), "zone-1",
-                "planned"));
         JsonNode rows = sessionsApi.resources(session);
         assertEquals(1, rows.get("mirrors").size());
         assertEquals(1, rows.get("groups").size());
-        assertEquals(1, rows.get("geofences").size());
         assertEquals("retiring", sessionsApi.retireResource(session, "mirrors", mirrorId).get("state").asText());
         assertEquals("active", sessionsApi.reactivateResource(session, "mirrors", mirrorId).get("state").asText());
         long replacement = device();
@@ -344,12 +344,9 @@ public abstract class GameApiTest extends GameTestBase {
                 new GameSessionResource.RebindInput(replacement)).get("deviceId").asLong());
         sessionsApi.retireResource(session, "mirrors", mirrorId);
         assertEquals(204, sessionsApi.removeResource(session, "mirrors", mirrorId).getStatus());
-        assertCode(404, () -> sessionsApi.retireResource(session, "drawings", 1));
+        assertCode(404, () -> sessionsApi.retireResource(session, "geofences", 1));
 
         // Documents, checkpoints, timetable and logs.
-        assertEquals(1, sessionsApi.updateGeofencePlans(session, new GameSessionResource.DocumentUpdate(0L, 1,
-                json("{\"zones\": []}"))).revision());
-        assertEquals(1, sessionsApi.geofencePlans(session).get("revision").asLong());
         // The device list: revision 0 without one, 422 with every failing row, the stored (trimmed) list.
         JsonNode emptyList = sessionsApi.deviceList(session);
         assertEquals(0, emptyList.get("revision").asLong());
@@ -461,6 +458,49 @@ public abstract class GameApiTest extends GameTestBase {
         sessionsApi.retire(session, hunter.get("id").asLong());
         assertEquals(204, sessionsApi.delete(session).getStatus());
         assertCode(404, () -> sessionsApi.get(session));
+    }
+
+    @Test
+    void operatorsManageThePlayingFieldsOfASession() throws Exception {
+        long session = session(SETTINGS);
+        GameMember anna = bound(session, "player");
+        long zone = polygon("Zone " + UUID.randomUUID(), 47);
+        long unused = polygon("Unused " + UUID.randomUUID(), 48);
+        JsonNode before = sessionsApi.playingFields(session);
+        assertEquals(session, before.get("gameSessionId").asLong());
+        assertEquals(0, before.get("fields").size());
+        assertTrue(before.get("available").findValues("geofenceId").stream().anyMatch(id -> id.asLong() == zone));
+
+        String activeAt = T0.plus(Duration.ofHours(2)).toString();
+        JsonNode taken = sessionsApi.updatePlayingField(session, zone, new GamePlayingFieldService.Input(0L,
+                List.of("supporter", "player"), List.of("hunter"), null, activeAt, null, null, null));
+        JsonNode shown = sessionsApi.changePlayingFieldState(session, zone,
+                new GamePlayingFieldService.StateInput(1L, "shown"));
+        assertEquals("hidden", taken.path("fields").get(0).get("state").asText());
+        JsonNode field = shown.path("fields").get(0);
+        assertEquals(json("{\"id\": " + field.get("id") + ", \"gameSessionId\": " + session + ", \"geofenceId\": "
+                + zone + ", \"revision\": 2, \"name\": " + field.get("name") + ", \"area\": \"" + square(47)
+                + "\", \"applies\": [\"player\", \"supporter\"], \"sees\": [\"hunter\"], \"state\": \"shown\","
+                + " \"showAt\": null, \"activeAt\": \"" + activeAt + "\", \"shownAt\": \"" + T0
+                + "\", \"activatedAt\": null, \"appliesSince\": null, \"remindedAt\": null}"), json(field.toString()));
+        assertFalse(shown.get("available").findValues("geofenceId").stream().anyMatch(id -> id.asLong() == zone));
+        assertEquals(shown.get("fields"),
+                ((JsonNode) sessionsApi.snapshot(session).getEntity()).get("playingFields"));
+
+        assertCode(400, () -> sessionsApi.updatePlayingField(session, zone, null));
+        assertCode(400, () -> sessionsApi.changePlayingFieldState(session, zone,
+                new GamePlayingFieldService.StateInput(null, "active")));
+        assertEquals(204, sessionsApi.deletePlayingField(session, unused, 0).getStatus());
+        assertCode(409, () -> sessionsApi.deletePlayingField(session, zone, 0));
+
+        caller = anna.userId();
+        assertEquals(activeAt, statusApi.status().path("status").path("nextField").path("activeAt").asText());
+        assertCode(403, () -> sessionsApi.playingFields(session));
+        assertCode(403, () -> sessionsApi.updatePlayingField(session, zone,
+                new GamePlayingFieldService.Input(2L, null, null, null, null, null, null, null)));
+        assertCode(403, () -> sessionsApi.changePlayingFieldState(session, zone,
+                new GamePlayingFieldService.StateInput(2L, "hidden")));
+        assertCode(403, () -> sessionsApi.deletePlayingField(session, zone, 2));
     }
 
     @Test

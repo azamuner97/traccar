@@ -64,6 +64,10 @@ public class GameEventPushTest {
             }
         }
 
+        @Override
+        public void geofences(Geofences changed) {
+        }
+
         List<Long> ids() {
             List<Long> ids = new ArrayList<>();
             batches.forEach(batch -> batch.forEach(event -> ids.add(event.id())));

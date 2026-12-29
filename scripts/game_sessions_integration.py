@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP audit of game data model 2 (game-session API version 22) with isolated fixtures.
+"""Local MySQL/HTTP audit of game data model 2 (game-session API version 24) with isolated fixtures.
 
 Creates a temporary administrator and temporary members' accounts, exercises the game-session, controller, member,
 request, joker, timetable and status endpoints directly and, with ``--tool-source``, through Traccar Tool's model-2
@@ -296,7 +296,7 @@ def audit_http(fixtures, user_credentials):
     """Admin-only access, revisions, encryption at rest, timetable identity by member, logs, cascading deletion."""
     api.request("GET", "/game-sessions", credentials=user_credentials, expected=403)
     api.request("GET", "/game-sessions/capabilities", credentials=user_credentials, expected=403)
-    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 22}
+    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 24}
     session_id = api.create_game_session("http", {"pings_per_speedhunt": 4})
     api.request("POST", "/game-sessions", {"name": api.PREFIX + "-http", "schemaVersion": 5, "config": {}},
                 expected=409)
@@ -1841,6 +1841,7 @@ def audit_tool_requests(tool_source, game):
     from traccar_game_manager.application.game_requests.processor import (
         GameRequestProcessor, RequestCheck, RequestResult)
     from traccar_game_manager.application.tracking.pings import effects, participant_ping
+    from traccar_game_manager.domain.alert_text import AlertText
     from traccar_game_manager.domain.game.settings import normalize_game_settings
 
     client, gateway = tool_gateway(tool_source, game)
@@ -1865,8 +1866,8 @@ def audit_tool_requests(tool_source, game):
                 "source": "real", "toHunters": True, "toPlayers": True, "toSupporters": True,
                 "requestId": int(parameters["requestId"])}]), on_not_delivered=effects(operations=[{
                     "type": "pingFailed", "targetMemberId": member_id}]))
-            return RequestResult(True, "Ping 1 of 4 sent.", pings=(intent,),
-                                 failure_message="No one could receive this ping.")
+            return RequestResult(True, AlertText("Ping 1 of 4 sent.", "Ping 1 von 4 gesendet."), pings=(intent,),
+                                 failure_message=AlertText.same("No one could receive this ping."))
 
     def revisions():
         return {member.id: member.state_revision for member in gateway.members()}
@@ -1891,7 +1892,8 @@ def audit_tool_requests(tool_source, game):
     assert game.requests("hunter")[0]["approvalRequired"] is True
     processor.approve(request["id"])
     done = game.operator_request(request["id"])
-    assert done["status"] == "succeeded" and done["message"] == "Ping 1 of 4 sent.", (done, logs)
+    assert (done["status"], done["message"], done["messageDe"]) \
+        == ("succeeded", "Ping 1 of 4 sent.", "Ping 1 von 4 gesendet."), (done, logs)
     assert executed == ["speedhuntStaticPing"]
     # The ping and the request's completion were one delivery: the hunters' mirror shows Ben's real position.
     assert api.request("GET", f"/positions?deviceId={game.mirrors['ben']['id']}")[-1]["latitude"] == 47.21
@@ -1906,6 +1908,7 @@ def run_break_through_tool(tool_source, game, seconds):
     from traccar_game_manager.application.game_actions.breaks import BreakService
     from traccar_game_manager.application.game_requests.processor import (
         GameRequestProcessor, RequestCheck, RequestResult)
+    from traccar_game_manager.domain.alert_text import AlertText
     from traccar_game_manager.domain.game.settings import normalize_game_settings
 
     class Clock:
@@ -1936,7 +1939,7 @@ def run_break_through_tool(tool_source, game, seconds):
                 result = next(entry for entry in outcome["operations"] if entry["operation"] == "breakStarted")
                 breaks.identify(item["id"], result["id"])
 
-            return RequestResult(True, f"Your break runs for {seconds} s.", operations=(operation,),
+            return RequestResult(True, AlertText.same(f"Your break runs for {seconds} s."), operations=(operation,),
                                  on_outcome=recorded)
 
     def revisions():
@@ -1968,51 +1971,44 @@ def audit_tool(tool_source):
         ServerSessionLogStore,
         ServerSessionRepository,
     )
-    from traccar_game_manager.infrastructure.persistence.session_preferences import JsonSessionPreferences
-    import tempfile
-    from pathlib import Path
 
     client = tool_api(tool_source)
     client.check_compatible()
     server = {"web_url": api.BASE, "client_url": api.UPLOAD, "username": api.EMAIL, "password": api.PASSWORD}
     jobs = ServerJobQueue()
-    with tempfile.TemporaryDirectory() as tmp:
-        repository = ServerSessionRepository(
-            client, server=server, preferences=JsonSessionPreferences(Path(tmp) / "prefs.json"), jobs=jobs)
-        name = api.PREFIX + "-tool"
-        draft = default_session_template(name)
-        draft["user_passwords"]["player"] = "player-" + secrets.token_hex(4)
-        session = repository.create(name, validate_session_document(draft, name))
-        session_id = repository.session_id(name)
-        api.GAME_SESSION_IDS.append(session_id)
-        session["game_settings"]["pings_per_speedhunt"] = 7
-        repository.save(name, session)
-        repository.plan_members(name, {"anna-tracker": {"role": "player", "number": 1, "display_name": "Anna"},
-                                       "ben-tracker": {"role": "player", "number": 2, "display_name": "Ben"},
-                                       "hunter-tracker": {"role": "hunter", "number": 1, "display_name": "H"}})
-        members = api.request("GET", f"/game-sessions/{session_id}/members")
-        assert sorted((item["role"], item["number"], item["displayName"]) for item in members) == [
-            ("hunter", 1, "H"), ("player", 1, "Anna"), ("player", 2, "Ben")], members
-        logs = ServerSessionLogStore(client, jobs, repository.session_id)
-        entry = new_entry("field.exit", "Left the playing field", at=datetime.now(timezone.utc), key="audit-1")
-        logs.store(name, entry)
-        assert jobs.flush(30), "Background writes did not finish"
-        assert jobs.drain_events() == []
-        reloaded = ServerSessionRepository(
-            client, server=server, preferences=JsonSessionPreferences(Path(tmp) / "other.json"),
-            jobs=ServerJobQueue()).load(name)
-        assert reloaded["game_settings"]["pings_per_speedhunt"] == 7
-        assert reloaded["user_passwords"]["player"] == draft["user_passwords"]["player"]
-        assert "device_list_path" not in reloaded, "The device list is a server document, not a local path"
-        assert "game_status" not in reloaded
-        stored = api.request("GET", f"/game-sessions/{session_id}")
-        assert api.PASSWORD not in json.dumps(stored), "The Traccar admin password must not be stored centrally"
-        logs.prefetch(name)
-        assert [(row["source"], row["key"], row["message"], row["data"]["type"]) for row in logs.rows(name)
-                if row["source"] == "tool"] == [("tool", "audit-1", entry.title, "field.exit")], logs.rows(name)
-        assert repository.delete(name)
-        api.GAME_SESSION_IDS.remove(session_id)
-        jobs.close(5)
+    repository = ServerSessionRepository(client, server=server, jobs=jobs)
+    name = api.PREFIX + "-tool"
+    draft = default_session_template(name)
+    draft["user_passwords"]["player"] = "player-" + secrets.token_hex(4)
+    session = repository.create(name, validate_session_document(draft, name))
+    session_id = repository.session_id(name)
+    api.GAME_SESSION_IDS.append(session_id)
+    session["game_settings"]["pings_per_speedhunt"] = 7
+    repository.save(name, session)
+    repository.plan_members(name, {"anna-tracker": {"role": "player", "number": 1, "display_name": "Anna"},
+                                   "ben-tracker": {"role": "player", "number": 2, "display_name": "Ben"},
+                                   "hunter-tracker": {"role": "hunter", "number": 1, "display_name": "H"}})
+    members = api.request("GET", f"/game-sessions/{session_id}/members")
+    assert sorted((item["role"], item["number"], item["displayName"]) for item in members) == [
+        ("hunter", 1, "H"), ("player", 1, "Anna"), ("player", 2, "Ben")], members
+    logs = ServerSessionLogStore(client, jobs, repository.session_id)
+    entry = new_entry("field.exit", "Left the playing field", at=datetime.now(timezone.utc), key="audit-1")
+    logs.store(name, entry)
+    assert jobs.flush(30), "Background writes did not finish"
+    assert jobs.drain_events() == []
+    reloaded = ServerSessionRepository(client, server=server, jobs=ServerJobQueue()).load(name)
+    assert reloaded["game_settings"]["pings_per_speedhunt"] == 7
+    assert reloaded["user_passwords"]["player"] == draft["user_passwords"]["player"]
+    assert "device_list_path" not in reloaded, "The device list is a server document, not a local path"
+    assert "game_status" not in reloaded
+    stored = api.request("GET", f"/game-sessions/{session_id}")
+    assert api.PASSWORD not in json.dumps(stored), "The Traccar admin password must not be stored centrally"
+    logs.prefetch(name)
+    assert [(row["source"], row["key"], row["message"], row["data"]["type"]) for row in logs.rows(name)
+            if row["source"] == "tool"] == [("tool", "audit-1", entry.title, "field.exit")], logs.rows(name)
+    assert repository.delete(name)
+    api.GAME_SESSION_IDS.remove(session_id)
+    jobs.close(5)
 
 
 def main(tool_source=None):
@@ -2048,7 +2044,7 @@ def main(tool_source=None):
         if tool_source:
             audit_one_off_pings(tool_source, game)
             audit_tool(tool_source)
-        print("MySQL/HTTP game-session audit passed: admin-only access, API version 22 (operator break stops and length changes), the device list (stored "
+        print("MySQL/HTTP game-session audit passed: admin-only access, API version 24 (operator break stops and length changes), the device list (stored "
               "trimmed, retry, 409, 422 with every failing row, fenced while running, deleted with its session), "
               "one-off pings as "
               "intents through the Tool (manual, speedhunt static and operator fake, relay with its joker and "

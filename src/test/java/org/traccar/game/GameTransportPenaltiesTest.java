@@ -133,8 +133,8 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
     private void startServer() {
         scheduler.shutdown();
         liveUploads = new GameLiveUploadRunner(transactions, publisher, engine());
-        new TaskGameExecution(transactions, scheduler, List.of(new GameTransportRunner(transactions, publisher),
-                liveUploads, new GameBreakRunner(transactions, publisher))).schedule(null);
+        execution(new GameTransportRunner(transactions, publisher),
+                liveUploads, new GameBreakRunner(transactions, publisher)).schedule(null);
     }
 
     /** Time that passes while the server is down; it starts again at the end. */

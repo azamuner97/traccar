@@ -18,13 +18,15 @@ import java.util.Set;
  * The Traccar resources that game sessions own, derived from member bindings and resource rows, as the controller
  * fence reads them.
  *
- * <p>Owned are the bound accounts and trackers of members, mirror devices, groups and managed geofences of every
- * session, including rows that are retiring, because they stay owned until cleanup removes them.
+ * <p>Owned are the bound accounts and trackers of members, mirror devices and groups of every session, including
+ * rows that are retiring, because they stay owned until cleanup removes them, and the geofences of playing fields
+ * that are shown, active or planned for a time. A hidden field without a time also belongs to its session
+ * ({@link GamePlayingFieldService}), but anybody may still edit it on the map: no member sees or awaits it.
  */
 @Singleton
 public class GameOwnershipService {
 
-    /** Traccar resources that belong to any session. */
+    /** Traccar resources that any session is using. */
     public record Owned(Set<Long> devices, Set<Long> groups, Set<Long> users, Set<Long> geofences) {
         public boolean any() {
             return !devices.isEmpty() || !groups.isEmpty() || !users.isEmpty() || !geofences.isEmpty();
@@ -41,7 +43,8 @@ public class GameOwnershipService {
             + " UNION ALL SELECT 1, deviceid FROM tc_game_mirrors WHERE deviceid IS NOT NULL"
             + " UNION ALL SELECT 2, userid FROM tc_game_session_members WHERE userid IS NOT NULL"
             + " UNION ALL SELECT 3, groupid FROM tc_game_session_groups WHERE groupid IS NOT NULL"
-            + " UNION ALL SELECT 4, geofenceid FROM tc_game_session_geofences WHERE geofenceid IS NOT NULL";
+            + " UNION ALL SELECT 4, geofenceid FROM tc_game_playing_fields WHERE geofenceid IS NOT NULL"
+            + " AND (state <> 'hidden' OR showat IS NOT NULL OR activeat IS NOT NULL)";
 
     private final GameTransactions transactions;
 

@@ -863,7 +863,7 @@ public abstract class GameStatusTest extends GameTestBase {
                 snapshot.jokers().boundFakes().getFirst().fake().boundRunId());
         assertEquals(1, snapshot.jokers().reservations().size());
         assertEquals(0, snapshot.timetable().revision());
-        assertEquals(0, snapshot.geofencePlans().revision());
+        assertEquals(List.of(), snapshot.playingFields());
         assertEquals(List.of("monitoring"), snapshot.checkpoints().stream()
                 .map(GameDocumentService.Checkpoint::component).toList());
         assertEquals(1, snapshot.notifications().revision());

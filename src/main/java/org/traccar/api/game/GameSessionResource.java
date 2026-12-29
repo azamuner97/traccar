@@ -29,6 +29,7 @@ import org.traccar.game.GameEffectsService;
 import org.traccar.game.GameExecutionService;
 import org.traccar.game.GameJokerService;
 import org.traccar.game.GameLogService;
+import org.traccar.game.GamePlayingFieldService;
 import org.traccar.game.GameRequestService;
 import org.traccar.game.GameResetService;
 import org.traccar.game.GameResource;
@@ -45,7 +46,7 @@ import java.util.Map;
 
 /**
  * Game sessions of data model 2 for operators (administrators): sessions and their settings, members and their
- * bindings, resource rows, documents (credentials, geofence plans, the device list) and checkpoints, the timetable,
+ * bindings, resource rows, playing fields, documents (credentials, the device list) and checkpoints, the timetable,
  * logs, requests, jokers, rides and building visits, effects deliveries and the operator snapshot.
  *
  * <p>{@code GameControllerFilter} fences writes by path: effects, the game reset, {@code members/*},
@@ -87,9 +88,6 @@ public class GameSessionResource extends GameApiResource {
     }
 
     public record GroupInput(Long groupId, String purpose, Long memberId) {
-    }
-
-    public record GeofenceInput(Long geofenceId, String planKey, String purpose) {
     }
 
     public record RebindInput(Long resourceId) {
@@ -149,6 +147,9 @@ public class GameSessionResource extends GameApiResource {
     private GameResourceService resources;
 
     @Inject
+    private GamePlayingFieldService playingFields;
+
+    @Inject
     private GameDocumentService documents;
 
     @Inject
@@ -192,7 +193,6 @@ public class GameSessionResource extends GameApiResource {
         return switch (value) {
             case "mirrors" -> GameResource.Kind.MIRROR;
             case "groups" -> GameResource.Kind.GROUP;
-            case "geofences" -> GameResource.Kind.GEOFENCE;
             default -> throw new NotFoundException("Unknown game resource kind");
         };
     }
@@ -374,7 +374,6 @@ public class GameSessionResource extends GameApiResource {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("mirrors", resources.mirrors(id));
         result.put("groups", resources.groups(id));
-        result.put("geofences", resources.geofences(id));
         return json(result);
     }
 
@@ -397,15 +396,6 @@ public class GameSessionResource extends GameApiResource {
                 input.memberId()));
     }
 
-    @POST
-    @Path("{id}/resources/geofences")
-    public JsonNode addGeofence(@PathParam("id") long id, GeofenceInput input) throws Exception {
-        checkOperator();
-        required(input, "Geofence required");
-        return json(resources.addGeofence(id, required(input.geofenceId(), "geofenceId is required"),
-                input.planKey(), input.purpose()));
-    }
-
     /** Moves an active row to retiring: it stays owned until cleanup removes it. */
     @POST
     @Path("{id}/resources/{kind}/{rowId}/retire")
@@ -423,7 +413,7 @@ public class GameSessionResource extends GameApiResource {
         return json(resources.reactivate(kind(kind), id, rowId));
     }
 
-    /** Replaces the Traccar device, group or geofence of an active row. */
+    /** Replaces the Traccar device or group of an active row. */
     @PUT
     @Path("{id}/resources/{kind}/{rowId}")
     public JsonNode rebindResource(@PathParam("id") long id, @PathParam("kind") String kind,
@@ -443,6 +433,46 @@ public class GameSessionResource extends GameApiResource {
         return Response.noContent().build();
     }
 
+    // Playing fields ----------------------------------------------------------------------------------------
+
+    /** The geofences the session uses, with their groups, states and times, and those it could take. */
+    @GET
+    @Path("{id}/playing-fields")
+    public JsonNode playingFields(@PathParam("id") long id) throws Exception {
+        checkOperator();
+        return json(playingFields.get(id));
+    }
+
+    /** Takes an available geofence into the session, or replaces the groups and times of a field. */
+    @PUT
+    @Path("{id}/playing-fields/{geofenceId}")
+    public JsonNode updatePlayingField(@PathParam("id") long id, @PathParam("geofenceId") long geofenceId,
+                                       GamePlayingFieldService.Input input) throws Exception {
+        checkOperator();
+        expected(required(input, "Playing field required").expectedRevision());
+        return json(playingFields.update(id, geofenceId, input, actor()));
+    }
+
+    /** Shows, activates or hides a field now. */
+    @POST
+    @Path("{id}/playing-fields/{geofenceId}/state")
+    public JsonNode changePlayingFieldState(@PathParam("id") long id, @PathParam("geofenceId") long geofenceId,
+                                            GamePlayingFieldService.StateInput input) throws Exception {
+        checkOperator();
+        expected(required(input, "State required").expectedRevision());
+        return json(playingFields.changeState(id, geofenceId, input, actor()));
+    }
+
+    /** Deletes a field with its geofence, or a geofence that no session uses. */
+    @DELETE
+    @Path("{id}/playing-fields/{geofenceId}")
+    public Response deletePlayingField(@PathParam("id") long id, @PathParam("geofenceId") long geofenceId,
+                                       @QueryParam("expectedRevision") long expectedRevision) throws Exception {
+        checkOperator();
+        playingFields.delete(id, geofenceId, expectedRevision, actor());
+        return Response.noContent().build();
+    }
+
     // Documents and checkpoints -----------------------------------------------------------------------------
 
     /** The decrypted generated credentials; 503 when the server's key is missing or wrong. */
@@ -459,22 +489,6 @@ public class GameSessionResource extends GameApiResource {
         checkOperator();
         required(request, "Credentials required");
         return new Revision(documents.updateCredentials(id, expected(request.expectedRevision()),
-                request.document()));
-    }
-
-    @GET
-    @Path("{id}/geofence-plans")
-    public JsonNode geofencePlans(@PathParam("id") long id) throws Exception {
-        checkOperator();
-        return json(documents.geofencePlans(id));
-    }
-
-    @PUT
-    @Path("{id}/geofence-plans")
-    public Revision updateGeofencePlans(@PathParam("id") long id, DocumentUpdate request) throws Exception {
-        checkOperator();
-        required(request, "Geofence plans required");
-        return new Revision(documents.updateGeofencePlans(id, expected(request.expectedRevision()),
                 request.document()));
     }
 

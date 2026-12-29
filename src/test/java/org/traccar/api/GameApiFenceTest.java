@@ -117,10 +117,12 @@ public class GameApiFenceTest {
                 "DELETE " + base + "/members/3/account", "PUT " + base + "/members/3/tracker",
                 "DELETE " + base + "/members/3/tracker", "POST " + base + "/members/3/retire",
                 "POST " + base + "/resources/mirrors",
-                "POST " + base + "/resources/groups", "POST " + base + "/resources/geofences",
+                "POST " + base + "/resources/groups",
                 "POST " + base + "/resources/mirrors/2/retire", "POST " + base + "/resources/mirrors/2/reactivate",
                 "PUT " + base + "/resources/mirrors/2", "DELETE " + base + "/resources/mirrors/2",
-                "PUT " + base + "/credentials", "PUT " + base + "/geofence-plans", "PUT " + base + "/device-list",
+                "PUT " + base + "/credentials", "PUT " + base + "/playing-fields/8",
+                "POST " + base + "/playing-fields/8/state", "DELETE " + base + "/playing-fields/8",
+                "PUT " + base + "/device-list",
                 "PUT " + base + "/checkpoints/monitoring", "DELETE " + base + "/checkpoints/monitoring",
                 "POST " + base + "/timetable/changes", "PUT " + base + "/timetable/execution",
                 "POST " + base + "/logs",
@@ -141,6 +143,19 @@ public class GameApiFenceTest {
     }
 
     @Test
+    void thePlayingFieldsOfTheRunningSessionNeedTheEpoch() throws Exception {
+        when(controller.check(anyLong(), any())).thenThrow(GameControllerService.locked("lease"));
+        for (String write : List.of("PUT playing-fields/8", "POST playing-fields/8/state",
+                "DELETE playing-fields/8")) {
+            String[] parts = write.split(" ");
+            var request = request(parts[0], "game-sessions/5/" + parts[1], null);
+            filter.filter(request);
+            GameUnfencedWrites.end();
+            verify(request).abortWith(org.mockito.ArgumentMatchers.argThat(response -> response.getStatus() == 423));
+        }
+    }
+
+    @Test
     void theLogOfTheRunningSessionIsLockedWithoutControl() throws Exception {
         when(controller.check(anyLong(), any())).thenThrow(GameControllerService.locked("lease"));
         for (String epoch : new String[] {null, "1"}) {
@@ -156,7 +171,8 @@ public class GameApiFenceTest {
         // Configuration of a session that is not running needs only its revision check; members, resource rows,
         // checkpoints and the game state are written by the controlling Tool and always fenced.
         Set<String> configuration = Set.of("DELETE game-sessions/6", "PUT game-sessions/6/config",
-                "PUT game-sessions/6/credentials", "PUT game-sessions/6/geofence-plans",
+                "PUT game-sessions/6/credentials", "PUT game-sessions/6/playing-fields/8",
+                "POST game-sessions/6/playing-fields/8/state", "DELETE game-sessions/6/playing-fields/8",
                 "PUT game-sessions/6/device-list", "POST game-sessions/6/timetable/changes",
                 "PUT game-sessions/6/timetable/execution", "POST game-sessions/6/logs",
                 "POST game-sessions/6/transport/entries", "PUT game-sessions/6/transport/entries/4",

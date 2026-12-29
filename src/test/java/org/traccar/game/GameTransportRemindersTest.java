@@ -126,9 +126,9 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
     /** Starts the game execution as the server does; a second call is a restart of the server. */
     private void startServer() {
         scheduler.shutdown();
-        new TaskGameExecution(transactions, scheduler, List.of(runner(),
+        execution(runner(),
                 new GameLiveUploadRunner(transactions, publisher, engine()),
-                new GameBreakRunner(transactions, publisher))).schedule(null);
+                new GameBreakRunner(transactions, publisher)).schedule(null);
     }
 
     /** Time that passes while the server is down; it starts again at the end, and checks a second later. */

@@ -29,8 +29,8 @@ public abstract class GameSchemaTest {
     private static final List<String> ACTIVE_TABLES = List.of(
             "tc_game_sessions", "tc_game_session_settings", "tc_game_session_credentials",
             "tc_game_session_checkpoints", "tc_game_session_logs", "tc_game_controller_history",
-            "tc_game_session_members", "tc_game_mirrors", "tc_game_session_groups", "tc_game_geofence_plans",
-            "tc_game_device_lists", "tc_game_session_geofences", "tc_game_timetables", "tc_game_timetable_entries",
+            "tc_game_session_members", "tc_game_mirrors", "tc_game_session_groups", "tc_game_playing_fields",
+            "tc_game_device_lists", "tc_game_timetables", "tc_game_timetable_entries",
             "tc_game_timetable_slots", "tc_game_timetable_participants", "tc_game_timetable_changes",
             "tc_game_requests",
             "tc_game_jokers", "tc_game_joker_pools", "tc_game_joker_reservations", "tc_game_joker_ledger",
@@ -777,6 +777,44 @@ public abstract class GameSchemaTest {
             rejected(connection, live, session, "geofenceAuto", member, false, false, false, T0);
             // A live speedhunt ping reaches several audiences.
             insert(connection, live, session, "speedhuntPing", member, true, true, true, T0);
+        }
+    }
+
+    /** Which real and planned times a state has, and one use per role. */
+    @Test
+    void playingFieldsHaveTheTimesOfTheirState() throws Exception {
+        try (Connection connection = source.getConnection()) {
+            String field = "INSERT INTO tc_game_playing_fields (gamesessionid, geofenceid, geofencename, playeruse,"
+                    + " state, showat, activeat, shownat, activatedat, appliessince, remindedat, revision)"
+                    + " VALUES (?, ?, 'Zone', ?, ?, ?, ?, ?, ?, ?, ?, 1)";
+            String geofences = "INSERT INTO tc_geofences (name, area) VALUES ('Zone', 'POLYGON ((1 1, 1 2, 2 2, 1 1))')";
+            Instant later = T0.plusSeconds(60);
+            long session = session(connection);
+            long geofence = insert(connection, geofences);
+            insert(connection, field, session, geofence, "applies", "hidden", T0, later, null, null, null, null);
+            // One session at most uses a geofence.
+            rejected(connection, field, session(connection), geofence, null, "hidden", null, null, null,
+                    null, null, null);
+            insert(connection, field, session, null, "sees", "shown", null, later, T0, null, null, T0);
+            insert(connection, field, session, null, null, "active", null, null, T0, later, later, null);
+            rejected(connection, field, session, null, "both", "hidden", null, null, null, null, null, null);
+            rejected(connection, field, session, null, null, "planned", null, null, null, null, null, null);
+            rejected(connection, field, session, null, null, "hidden", later, T0, null, null, null, null);
+            rejected(connection, field, session, null, null, "hidden", null, null, T0, null, null, null);
+            rejected(connection, field, session, null, null, "shown", null, null, null, null, null, null);
+            rejected(connection, field, session, null, null, "shown", T0, null, T0, null, null, null);
+            rejected(connection, field, session, null, null, "shown", null, null, T0, null, null, T0);
+            rejected(connection, field, session, null, null, "active", null, null, null, T0, T0, null);
+            rejected(connection, field, session, null, null, "active", null, null, T0, null, null, null);
+            rejected(connection, field, session, null, null, "active", null, later, T0, T0, T0, null);
+            rejected(connection, field, session, null, null, "active", null, null, T0, T0, null, null);
+            rejected(connection, field, session, null, null, "shown", null, null, T0, null, T0, null);
+
+            // Deleting the geofence in Traccar leaves the row, which the server then cleans up.
+            execute(connection, "DELETE FROM tc_geofences WHERE id = ?", geofence);
+            assertEquals(3, number(connection, "SELECT COUNT(*) FROM tc_game_playing_fields WHERE gamesessionid = ?"
+                    + " AND geofenceid IS NULL", session));
+            rejected(connection, "DELETE FROM tc_game_sessions WHERE id = ?", session);
         }
     }
 

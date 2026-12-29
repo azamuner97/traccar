@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * members, resource rows, checkpoints, requests and jokers of any session, every write of the running session (its
  * game state, {@code running}, its timetable changes and execution toggle), and every write of game notifications and
  * proximity except what an app reports: a shown alert and its language. Configuration edits of a stored session that
- * is not running (settings, credentials, geofence plans, the device list, timetable changes and toggle, logs) and
+ * is not running (settings, credentials, playing fields, the device list, timetable changes and toggle, logs) and
  * session creation need only their revision check; the game state is checked again under the session lock
  * ({@link GameUnfencedWrites}), so an edit that meets a game started meanwhile answers 423. Without a controller
  * nobody changes a running session, while the server's own execution goes on.</li>
@@ -56,10 +56,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * whether a Tool controls the game. A test event ({@code POST game-sessions/{id}/events/test}) is never fenced: it
  * only writes a log row.</li>
  * <li>Standard mutations of the Traccar resources that any session owns ({@link GameOwnershipService}: members'
- * accounts and trackers, mirrors, groups and geofences), and pushes that reach members of the running session,
- * require the epoch while a lease is held. While no lease is held, administrators may make them; the change is
- * recorded for Tool to report on its next acquisition. Pushes that reach members of the running session count as
- * such changes.</li>
+ * accounts and trackers, mirrors, groups, and the geofences of playing fields that are shown, active or planned for a
+ * time), and pushes that reach members of the running session, require the epoch while a lease is held. While no lease
+ * is held, administrators may make them; the change is recorded for Tool to report on its next acquisition. Pushes
+ * that reach members of the running session count as such changes.</li>
  * <li>A game write (also a configuration edit of a stored session) or a Traccar mutation fenced above that carries
  * an epoch must carry the current one; the controller endpoints, the test event and Traccar endpoints outside this
  * list ignore the header. A failed check answers 423 to administrators only; other accounts get 403 and learn

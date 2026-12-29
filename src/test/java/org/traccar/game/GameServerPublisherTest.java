@@ -5,11 +5,15 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.traccar.model.Device;
+import org.traccar.model.Geofence;
+import org.traccar.model.ObjectOperation;
 import org.traccar.model.Position;
+import org.traccar.model.User;
 import org.traccar.session.ConnectionManager;
 import org.traccar.session.cache.CacheManager;
 
 import javax.sql.DataSource;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Date;
 import java.util.List;
@@ -129,6 +133,45 @@ public class GameServerPublisherTest {
         publisher.invalidate(new GamePublisher.Invalidation(session, GamePublisher.STATUS, null));
         publisher.accounts(Set.of(player), GamePublisher.STATUS);
         publisher.positions(List.of(7L), List.of());
+    }
+
+    @Test
+    void geofencesReachPositionProcessingAndEveryClientOnceAlsoAfterAFailure() throws Exception {
+        doThrow(new IllegalStateException("cache")).when(cache).invalidateObject(
+                true, Geofence.class, 4L, ObjectOperation.UPDATE);
+        long shown = geofence("Shown");
+        insert("INSERT INTO tc_user_geofence (userid, geofenceid) VALUES (?, ?)", player, shown);
+        publisher.geofences(new GamePublisher.Geofences(Set.of(4L, 5L), Set.of(6L), List.of(
+                new GamePublisher.GeofenceLink(User.class, player, shown, true),
+                new GamePublisher.GeofenceLink(Device.class, 7, 4, false))));
+        verify(cache).invalidateObject(true, Geofence.class, 5L, ObjectOperation.UPDATE);
+        verify(cache).invalidateObject(true, Geofence.class, 6L, ObjectOperation.DELETE);
+        verify(cache).invalidatePermission(true, User.class, player, Geofence.class, shown, true);
+        verify(cache).invalidatePermission(true, Device.class, 7L, Geofence.class, 4L, false);
+        verify(connections).invalidateObject(eq(true), eq(Geofence.class), anyLong(), eq(ObjectOperation.UPDATE));
+    }
+
+    @Test
+    void aLinkIsToldAsItIsStoredWhenALaterChangeWasPublishedFirst() throws Exception {
+        long zone = geofence("Zone");
+        // A field was activated and hidden at once, and the activation is published last.
+        publisher.geofences(new GamePublisher.Geofences(Set.of(), Set.of(), List.of(
+                new GamePublisher.GeofenceLink(User.class, player, zone, true))));
+        verify(cache).invalidatePermission(true, User.class, player, Geofence.class, zone, false);
+    }
+
+    @Test
+    void aLinkIsToldAsItWasChangedWhenItCannotBeRead() throws Exception {
+        DataSource broken = mock(DataSource.class);
+        doThrow(new SQLException("no connection")).when(broken).getConnection();
+        new GameServerPublisher(new GameTransactions(broken), cache, connections, outbox).geofences(
+                new GamePublisher.Geofences(Set.of(), Set.of(), List.of(
+                        new GamePublisher.GeofenceLink(Device.class, 7, 4, false))));
+        verify(cache).invalidatePermission(true, Device.class, 7L, Geofence.class, 4L, false);
+    }
+
+    private long geofence(String name) throws Exception {
+        return insert("INSERT INTO tc_geofences (name, area) VALUES (?, ?)", name, "POLYGON ((0 0, 0 1, 1 1, 0 0))");
     }
 
 }

@@ -568,7 +568,7 @@ public abstract class GameExecutionTest extends GameTestBase {
         }));
         assertThrows(IllegalArgumentException.class, () -> transactions.write(transaction -> {
             transaction.lockSession(session);
-            return GameLogService.event(transaction, publisher, session, "field", "Unknown",
+            return GameLogService.event(transaction, publisher, session, "unknown", "Unknown",
                     JsonNodeFactory.instance.objectNode());
         }));
         assertStatus(400, () -> execution.testEvent(session, "y".repeat(513), alice));
