@@ -15,6 +15,7 @@ import org.traccar.game.GameOperation;
 import org.traccar.game.GamePlayingField;
 import org.traccar.game.GamePlayingFieldService;
 import org.traccar.game.GameProximityService;
+import org.traccar.game.GameSentPositionService;
 import org.traccar.game.GameSessionService;
 import org.traccar.game.GameSettings;
 import org.traccar.game.GameSnapshotService;
@@ -213,6 +214,23 @@ public class GameApiContractTest {
                 Map.entry("GameProximityMemberInput", GameProximityService.MemberInput.class),
                 Map.entry("GameProximityReplace", GameProximityResource.ReplaceRequest.class));
         schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void ownPingsHaveTheDocumentedProperties() throws Exception {
+        Map<String, Object> spec = spec();
+        Map<String, Class<?>> schemas = Map.of(
+                "GameStatus", GameStatus.Status.class,
+                "GameSentPings", GameSentPositionService.Sent.class,
+                "GameSentEntry", GameSentPositionService.Entry.class,
+                "GameSentPlace", GameSentPositionService.Place.class,
+                "GameSentPosition", GameSentPositionService.Position.class,
+                "GameSentPositions", GameSentPositionService.Track.class);
+        schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));
+        // The kinds a member may see, and no speedhunt or relay among them.
+        assertEquals(List.of("silenthunt", "manual", "live", "outside", "penalty"), resolve(spec,
+                "#/components/schemas/GameSentKind/enum"));
     }
 
     @Test

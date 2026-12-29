@@ -15,6 +15,7 @@
  */
 package org.traccar.storage;
 
+import org.traccar.game.GameMirrorDevices;
 import org.traccar.helper.ReflectionCache;
 import org.traccar.model.BaseModel;
 import org.traccar.model.Device;
@@ -123,6 +124,8 @@ public class MemoryStorage extends Storage {
                     return value != null && value.toString().toLowerCase(Locale.ROOT).contains(needle);
                 });
             }
+            case Condition.NotGameMirror ignored ->
+                    !(object instanceof Device device && GameMirrorDevices.marked(device));
             case Condition.LatestPositions condition -> {
                 long positionId = (Long) retrieveValue(object, "id");
                 long positionDeviceId = (Long) retrieveValue(object, "deviceId");

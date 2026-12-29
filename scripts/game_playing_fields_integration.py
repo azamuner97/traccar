@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP audit of playing fields (game-session API version 24) with isolated fixtures.
+"""Local MySQL/HTTP audit of playing fields (game-session API version 25) with isolated fixtures.
 
 Plays one evening with short times against a running server: two zones uploaded as one KML file, the first active
 before the game starts, the second announced and activated by its times while no Tool has control, a reminder, a
@@ -24,7 +24,7 @@ import urllib.request
 
 import game_notification_integration as api
 
-API_VERSION = 24
+API_VERSION = 25
 KML = "application/vnd.google-earth.kml+xml"
 ROLES = {"player": "Anna", "supporter": "Sue", "hunter": "Hugo", "spectator": "Vera"}
 PLAYING = ("player", "supporter")

@@ -53,7 +53,7 @@ public class Device extends GroupedModel implements Disableable, Schedulable {
     }
 
     public void setUniqueId(String uniqueId) {
-        this.uniqueId = uniqueId.trim();
+        this.uniqueId = uniqueId != null ? uniqueId.trim() : null;
     }
 
     public static final String STATUS_UNKNOWN = "unknown";

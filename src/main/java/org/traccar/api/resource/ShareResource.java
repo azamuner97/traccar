@@ -24,6 +24,7 @@ import org.traccar.api.BaseResource;
 import org.traccar.api.signature.TokenManager;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
+import org.traccar.game.GameMirrorDevices;
 import org.traccar.model.BaseModel;
 import org.traccar.model.Device;
 import org.traccar.model.Group;
@@ -53,6 +54,9 @@ public class ShareResource extends BaseResource {
     @Inject
     private TokenManager tokenManager;
 
+    @Inject
+    private GameMirrorDevices mirrors;
+
     private String share(User user, Class<? extends BaseModel> clazz, long id, Date expiration)
             throws StorageException, GeneralSecurityException, IOException {
 
@@ -76,7 +80,7 @@ public class ShareResource extends BaseResource {
         }
 
         String shareEmail;
-        if (clazz == Device.class) {
+        if (clazz == Device.class && !mirrors.contains(id)) {
             shareEmail = user.getEmail() + ":" + ((Device) object).getUniqueId();
         } else {
             shareEmail = user.getEmail() + ":" + clazz.getSimpleName().toLowerCase(Locale.ROOT) + ":" + object.getId();

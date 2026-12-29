@@ -57,13 +57,13 @@ public abstract class GameStateTest extends GameTestBase {
     }
 
     private static GameOperation.PingDelivered ping(GameMember target, int number) {
-        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, GameState.REAL, true, true,
-                true, null, null, "Operator", true);
+        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, GameState.REAL, null, null,
+                "Operator", true);
     }
 
     private static GameOperation.PingDelivered livePing(GameMember target, int number, long upload) {
-        return new GameOperation.PingDelivered(target.id(), number, GameState.LIVE, GameState.REAL, true, true, true,
-                null, upload, "Operator", true);
+        return new GameOperation.PingDelivered(target.id(), number, GameState.LIVE, GameState.REAL, null, upload,
+                "Operator", true);
     }
 
     /**
@@ -75,7 +75,7 @@ public abstract class GameStateTest extends GameTestBase {
         boolean relay = GameState.HUNTER_RELAY.equals(purpose);
         boolean speedhunt = GameState.SPEEDHUNT_PING.equals(purpose);
         return new GameOperation.LiveUploadStarted(purpose, relay ? null : member.id(), relay ? member.id() : null,
-                toHunters && !relay, !relay && (speedhunt || !toHunters), speedhunt, 30, null, reason, null, null,
+                (speedhunt || toHunters) && !relay, !speedhunt && !relay && !toHunters, false, 30, null, reason, null, null,
                 speedhunt ? Boolean.TRUE : null, null, null);
     }
 
@@ -151,9 +151,9 @@ public abstract class GameStateTest extends GameTestBase {
 
         // The pool is empty now: another speedhunt needs a use beyond the allocation.
         assertStatus(409, () -> apply(session, new GameOperation.PingDelivered(ben.id(), 1, GameState.STATIC,
-                GameState.REAL, true, true, true, null, null, "Operator", false)));
-        apply(session, new GameOperation.PingDelivered(ben.id(), 1, GameState.STATIC, GameState.OPERATOR_FAKE, true,
-                false, true, null, null, "Operator", true));
+                GameState.REAL, null, null, "Operator", false)));
+        apply(session, new GameOperation.PingDelivered(ben.id(), 1, GameState.STATIC, GameState.OPERATOR_FAKE, null,
+                null, "Operator", true));
         assertEquals(List.of(), reconcile(session));
         var pool = jokers.pool(session).inventories().getFirst();
         assertEquals(1, pool.granted());
@@ -173,7 +173,6 @@ public abstract class GameStateTest extends GameTestBase {
         assertEquals(List.of(1, 2), annaRun.pings().stream().map(GameState.Ping::number).toList());
         var benRun = history.stream().filter(item -> item.run().targetMemberId() == ben.id()).findFirst()
                 .orElseThrow();
-        assertFalse(benRun.run().toPlayers());
         assertEquals(GameState.OPERATOR_FAKE, benRun.pings().getFirst().source());
 
         var statistics = state.statistics(session);
@@ -181,13 +180,11 @@ public abstract class GameStateTest extends GameTestBase {
                 new GameStateRepository.Statistics(ben.id(), 1, 1, 0, benRun.run().startedAt())), statistics);
 
         assertStatus(400, () -> apply(session, new GameOperation.PingDelivered(anna.id(), 1, "radio",
-                GameState.REAL, true, true, true, null, null, null, true)));
+                GameState.REAL, null, null, null, true)));
         assertStatus(400, () -> apply(session, new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC,
-                GameState.JOKER_FAKE, true, true, true, null, null, null, true)));
+                GameState.JOKER_FAKE, null, null, null, true)));
         assertStatus(400, () -> apply(session, new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC,
-                GameState.REAL, null, true, true, null, null, null, true)));
-        assertStatus(400, () -> apply(session, new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC,
-                GameState.REAL, true, true, true, null, 5L, null, true)));
+                GameState.REAL, null, 5L, null, true)));
         apply(session, new GameOperation.Catch(anna.id(), null));
         assertStatus(409, () -> apply(session, ping(anna, 1)));
     }

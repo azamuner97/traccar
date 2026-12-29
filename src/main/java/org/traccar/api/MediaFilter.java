@@ -77,10 +77,14 @@ public class MediaFilter implements Filter {
             String path = ((HttpServletRequest) request).getPathInfo();
             String[] parts = path != null ? path.split("/") : null;
             if (parts != null && parts.length >= 2) {
-                Device device = storage.getObject(Device.class, new Request(
-                        new Columns.All(), new Condition.Equals("uniqueId", parts[1])));
+                PermissionsService permissionsService = permissionsServiceProvider.get();
+                Condition condition = new Condition.Equals("uniqueId", parts[1]);
+                if (permissionsService.notAdmin(userId)) {
+                    condition = new Condition.And(condition, new Condition.NotGameMirror());
+                }
+                Device device = storage.getObject(Device.class, new Request(new Columns.All(), condition));
                 if (device != null) {
-                    permissionsServiceProvider.get().checkPermission(Device.class, userId, device.getId());
+                    permissionsService.checkPermission(Device.class, userId, device.getId());
                     chain.doFilter(request, response);
                     return;
                 }

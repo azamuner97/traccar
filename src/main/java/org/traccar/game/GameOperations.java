@@ -89,6 +89,7 @@ public final class GameOperations {
     private final Set<Long> succeededHunterProximity = new LinkedHashSet<>();
     private final Set<Long> startedHunterProximity = new LinkedHashSet<>();
     private final Set<Long> statusMembers = new TreeSet<>();
+    private final Set<Long> sentMembers = new TreeSet<>();
     private final List<GameJokerRepository.Reservation> positionJokers = new ArrayList<>();
     private final Set<Long> penalties = new LinkedHashSet<>();
     private boolean statusChanged;
@@ -186,6 +187,11 @@ public final class GameOperations {
         statusMembers.add(recipientMemberId);
     }
 
+    /** What the member reads about their own pings changed ({@link GamePublisher#SENT}); only they are told. */
+    void sent(long memberId) {
+        sentMembers.add(memberId);
+    }
+
     /**
      * A "Get hunter positions" or group hunter ping joker was used: a succeeded request's, or a direct use.
      * {@link GameEffectsService} reports those that no relay of the delivery used.
@@ -231,6 +237,10 @@ public final class GameOperations {
         } else if (!applied.statusMembers().isEmpty()) {
             invalidations.add(new GamePublisher.Invalidation(sessionId, GamePublisher.STATUS,
                     Set.copyOf(applied.statusMembers())));
+        }
+        if (!applied.sentMembers.isEmpty()) {
+            invalidations.add(new GamePublisher.Invalidation(sessionId, GamePublisher.SENT,
+                    Set.copyOf(applied.sentMembers)));
         }
         if (applied.historyChanged()) {
             invalidations.add(new GamePublisher.Invalidation(sessionId, GamePublisher.SPEEDHUNT_HISTORY, null));
@@ -568,9 +578,6 @@ public final class GameOperations {
                 throw GameErrors.conflict(label(target) + " has no running speedhunt; ping "
                         + item.number() + " cannot be delivered");
             }
-            if (item.toHunters() == null || item.toPlayers() == null || item.toSupporters() == null) {
-                throw GameErrors.invalid("The first ping of a speedhunt names its audiences");
-            }
             runId = startRun(target, item, usedFakes);
         } else {
             runId = active.get().id();
@@ -651,9 +658,8 @@ public final class GameOperations {
         }
         poolChanged = true;
         Long requestId = item.requestId() != null ? item.requestId() : used.requestId();
-        long runId = GameStateRepository.insertRun(transaction, session, target.id(), item.toHunters(),
-                item.toPlayers(), item.toSupporters(), item.startedBy() == null ? actor : item.startedBy(),
-                requestId, used.id());
+        long runId = GameStateRepository.insertRun(transaction, session, target.id(),
+                item.startedBy() == null ? actor : item.startedBy(), requestId, used.id());
         GameChangeEvents.speedhuntStarted(transaction, publisher, session,
                 GameStateRepository.run(transaction, session, runId).orElseThrow(), used.overAllocated(),
                 settings().pingsPerSpeedhunt());
@@ -758,6 +764,9 @@ public final class GameOperations {
         }
         if (relay && (item.toHunters() || item.toPlayers() || item.toSupporters())) {
             throw GameErrors.invalid("A hunter relay has no audiences");
+        }
+        if (speedhunt && (!item.toHunters() || item.toPlayers() || item.toSupporters())) {
+            throw GameErrors.invalid(GamePingEngine.HUNTERS_ONLY);
         }
         if (!relay && !item.toHunters() && !item.toPlayers() && !item.toSupporters()) {
             throw GameErrors.invalid("A live upload names its audiences");
@@ -937,7 +946,7 @@ public final class GameOperations {
      * end of its speedhunt, the game stopping, the member retiring. A live speedhunt ping that never reached anyone
      * returns the pool joker armed for the speedhunt it would have started ({@code pingFailed}); one whose ping was
      * the last of its speedhunt completes that speedhunt ({@code runEnded completed}), as the Tool did when such a
-     * Live Ping stopped. A catch, a retirement, the end of the speedhunt and a replacement do neither.
+     * Live Ping stopped. A catch, a retirement and the end of the speedhunt do neither.
      */
     void endUpload(GameState.LiveUpload upload, String reason) throws Exception {
         endUpload(upload, reason, null);
@@ -951,6 +960,9 @@ public final class GameOperations {
             visible(upload.memberId());
         }
         uploadChanged(upload);
+        if (upload.lastSampleAt() != null && GameSentPositions.visible(GameLiveUploadRunner.path(upload))) {
+            sent(upload.sourceMemberId());
+        }
         GameLiveEvents.Ended effects = GameLiveEvents.Ended.NONE;
         if (GameState.SPEEDHUNT_PING.equals(upload.purpose())) {
             historyChanged = true;

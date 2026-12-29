@@ -19,7 +19,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.core.Context;
 import org.traccar.api.BaseObjectResource;
 import org.traccar.database.MediaManager;
+import org.traccar.game.GameMirrorDevices;
 import org.traccar.helper.LogAction;
+import org.traccar.model.AttributeMap;
 import org.traccar.model.Device;
 import org.traccar.model.DeviceAccumulators;
 import org.traccar.model.LinkedDevice;
@@ -35,6 +37,7 @@ import org.traccar.storage.query.Request;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
@@ -52,6 +55,7 @@ import java.io.IOException;
 import java.util.Date;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 @Path("devices")
@@ -72,6 +76,9 @@ public class DeviceResource extends BaseObjectResource<Device> {
     private MediaManager mediaManager;
 
     @Inject
+    private GameMirrorDevices mirrors;
+
+    @Inject
     private LogAction actionLogger;
 
     @Context
@@ -79,6 +86,51 @@ public class DeviceResource extends BaseObjectResource<Device> {
 
     public DeviceResource() {
         super(Device.class);
+    }
+
+    @Override
+    protected Device view(Device device) throws StorageException {
+        return permissionsService.notAdmin(getUserId()) ? mirrors.memberView(device) : device;
+    }
+
+    /**
+     * Members never see a mirror's {@code uniqueId}, so whatever they send for it, the stored one stays. They cannot
+     * remove the marker of a mirror either.
+     */
+    @Path("{id}")
+    @PUT
+    @Override
+    public Response update(@PathParam("id") long id, Device entity) throws Exception {
+        if (permissionsService.notAdmin(getUserId()) && mirrors.contains(entity.getId())) {
+            Device stored = storage.getObject(Device.class, new Request(
+                    new Columns.Include("uniqueId", "attributes"), new Condition.Equals("id", entity.getId())));
+            if (stored != null) {
+                entity.setUniqueId(stored.getUniqueId());
+                if (GameMirrorDevices.marked(stored)) {
+                    // First, so that a database that cuts off a too long value keeps it.
+                    AttributeMap attributes = new AttributeMap();
+                    attributes.put(GameMirrorDevices.MARKER, true);
+                    entity.getAttributes().forEach(attributes::putIfAbsent);
+                    entity.setAttributes(attributes);
+                }
+            }
+        }
+        return super.update(id, entity);
+    }
+
+    @Path("{id}")
+    @DELETE
+    @Override
+    public Response remove(@PathParam("id") long id) throws Exception {
+        permissionsService.checkWritePermission(Device.class, getUserId(), id);
+        checkNoMirror(id);
+        return super.remove(id);
+    }
+
+    private void checkNoMirror(long deviceId) throws StorageException {
+        if (permissionsService.notAdmin(getUserId()) && mirrors.contains(deviceId)) {
+            throw new SecurityException("Write access denied");
+        }
     }
 
     @GET
@@ -92,16 +144,20 @@ public class DeviceResource extends BaseObjectResource<Device> {
             @QueryParam("keyword") String keyword) throws StorageException {
 
         Columns columns = excludeAttributes ? new Columns.Exclude("attributes") : new Columns.All();
+        boolean member = permissionsService.notAdmin(getUserId());
+        UnaryOperator<Device> view = member ? mirrors.memberView() : UnaryOperator.identity();
 
         if (!uniqueIds.isEmpty() || !deviceIds.isEmpty()) {
 
             List<Device> result = new LinkedList<>();
             for (String uniqueId : uniqueIds) {
-                result.addAll(storage.getObjects(Device.class, new Request(
-                        columns,
-                        new Condition.And(
-                                new Condition.Equals("uniqueId", uniqueId),
-                                new Condition.Permission(User.class, getUserId(), Device.class)))));
+                Condition condition = new Condition.And(
+                        new Condition.Equals("uniqueId", uniqueId),
+                        new Condition.Permission(User.class, getUserId(), Device.class));
+                if (member) {
+                    condition = new Condition.And(condition, new Condition.NotGameMirror());
+                }
+                result.addAll(storage.getObjects(Device.class, new Request(columns, condition)));
             }
             for (Long deviceId : deviceIds) {
                 result.addAll(storage.getObjects(Device.class, new Request(
@@ -110,14 +166,14 @@ public class DeviceResource extends BaseObjectResource<Device> {
                                 new Condition.Equals("id", deviceId),
                                 new Condition.Permission(User.class, getUserId(), Device.class)))));
             }
-            return result.stream();
+            return result.stream().map(view);
 
         } else {
 
             var conditions = new LinkedList<Condition>();
 
             if (all) {
-                if (permissionsService.notAdmin(getUserId())) {
+                if (member) {
                     conditions.add(new Condition.Permission(User.class, getUserId(), baseClass));
                 }
             } else {
@@ -136,12 +192,14 @@ public class DeviceResource extends BaseObjectResource<Device> {
             }
 
             if (keyword != null && !keyword.isEmpty()) {
-                conditions.add(new Condition.Contains(
-                        List.of("name", "uniqueId", "phone", "model", "contact"), keyword));
+                Condition byUniqueId = new Condition.Contains(List.of("uniqueId"), keyword);
+                conditions.add(new Condition.Or(
+                        new Condition.Contains(List.of("name", "phone", "model", "contact"), keyword),
+                        member ? new Condition.And(byUniqueId, new Condition.NotGameMirror()) : byUniqueId));
             }
 
             return storage.getObjectsStream(baseClass, new Request(
-                    columns, Condition.merge(conditions), new Order("name", false, limit, offset)));
+                    columns, Condition.merge(conditions), new Order("name", false, limit, offset))).map(view);
 
         }
     }
@@ -152,6 +210,7 @@ public class DeviceResource extends BaseObjectResource<Device> {
         checkPathId(id, entity.getDeviceId());
         permissionsService.checkWritePermission(Device.class, getUserId(), entity.getDeviceId());
         permissionsService.checkEdit(getUserId(), Device.class, false, false);
+        checkNoMirror(id);
 
         Position position = storage.getObject(Position.class, new Request(
                 new Columns.All(), new Condition.LatestPositions(entity.getDeviceId())));

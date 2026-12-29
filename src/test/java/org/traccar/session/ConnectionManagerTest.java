@@ -8,6 +8,7 @@ import org.traccar.broadcast.BroadcastService;
 import org.traccar.config.Config;
 import org.traccar.database.DeviceLookupService;
 import org.traccar.database.NotificationManager;
+import org.traccar.game.GameMirrorDevices;
 import org.traccar.model.Device;
 import org.traccar.model.Drawing;
 import org.traccar.model.Event;
@@ -52,13 +53,17 @@ public class ConnectionManagerTest {
         broadcastService = mock(BroadcastService.class);
         deviceLookupService = mock(DeviceLookupService.class);
 
+        var mirrors = mock(GameMirrorDevices.class);
+        when(mirrors.memberView(any(Device.class))).thenAnswer(call -> call.getArgument(0));
+
         connectionManager = new ConnectionManager(
                 new Config(),
                 mock(CacheManager.class),
                 storage,
                 mock(NotificationManager.class),
                 broadcastService,
-                deviceLookupService);
+                deviceLookupService,
+                mirrors);
 
         listener = mock(ConnectionManager.UpdateListener.class);
         secondListener = mock(ConnectionManager.UpdateListener.class);

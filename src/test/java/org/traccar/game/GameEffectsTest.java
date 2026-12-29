@@ -156,8 +156,8 @@ public abstract class GameEffectsTest extends GameTestBase {
     }
 
     /** A speedhunt static ping of the target: {@code pingDelivered} when it reaches someone. */
-    private static GamePingEngine.Intent speedhunt(GameMember target, int number, List<String> audiences) {
-        return new GamePingEngine.Intent(GamePingEngine.SPEEDHUNT, target.id(), null, audiences, null, null, null,
+    private static GamePingEngine.Intent speedhunt(GameMember target, int number) {
+        return new GamePingEngine.Intent(GamePingEngine.SPEEDHUNT, target.id(), null, List.of("hunters"), null, null, null,
                 new GamePingEngine.Effects(List.of(ping(target, number, GameState.STATIC, null)), null, null),
                 new GamePingEngine.Effects(List.of(new GameOperation.PingFailed(target.id(), "nobody")), null,
                         null));
@@ -172,8 +172,8 @@ public abstract class GameEffectsTest extends GameTestBase {
     }
 
     private static GameOperation.PingDelivered ping(GameMember target, int number, String mode, Long upload) {
-        return new GameOperation.PingDelivered(target.id(), number, mode, GameState.REAL, true, true, true, null,
-                upload, "Operator", true);
+        return new GameOperation.PingDelivered(target.id(), number, mode, GameState.REAL, null, upload, "Operator",
+                true);
     }
 
     private double latitude(long positionId) throws Exception {
@@ -196,13 +196,11 @@ public abstract class GameEffectsTest extends GameTestBase {
         jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
                 "Operator");
         publisher.clear();
-        // A second player, so Anna's players audience has a recipient.
-        bound(game.session(), "player");
         trackerPosition(tracker(game, game.anna()), 47.1, 8.5, T0.minusSeconds(3));
         publisher.clear();
         String id = id();
         var delivery = new GameEffectsService.Delivery(id, List.of(),
-                List.of(speedhunt(game.anna(), 1, List.of("hunters", "players"))), null, null,
+                List.of(speedhunt(game.anna(), 1)), null, null,
                 List.of(entry("speedhunt", T0.toString(), "Speedhunt started")), null, null);
         long before = revision(game.session());
         var outcome = deliver(game.session(), delivery);
@@ -210,13 +208,14 @@ public abstract class GameEffectsTest extends GameTestBase {
         assertEquals(EPOCH, outcome.epoch());
         assertEquals(before + 1, outcome.sessionRevision());
         var written = outcome.pings().getFirst().positions();
-        assertEquals(2, written.size());
-        assertTrue(written.stream().allMatch(GamePositions.Written::latest));
+        assertEquals(1, written.size());
+        assertTrue(written.getFirst().latest());
         assertEquals(written.getFirst().positionId(), latestPosition(game.annaToHunters()));
-        assertEquals(47.1, latitude(latestPosition(game.annaToPlayers())));
+        assertEquals(47.1, latitude(latestPosition(game.annaToHunters())));
+        assertTrue(latestPosition(game.annaToPlayers()) <= 0);
         assertEquals(1, outcome.pings().getFirst().operations().getFirst().number());
-        assertEquals(Set.of(game.annaToHunters(), game.annaToPlayers()), Set.copyOf(publisher.devices));
-        assertEquals(2, publisher.positions.size());
+        assertEquals(List.of(game.annaToHunters()), publisher.devices);
+        assertEquals(1, publisher.positions.size());
         assertEquals(1, publisher.topic(GamePublisher.STATUS).size());
         assertNull(publisher.topic(GamePublisher.STATUS).getFirst().members());
         assertEquals(1, publisher.topic(GamePublisher.SPEEDHUNT_HISTORY).size());
@@ -233,7 +232,7 @@ public abstract class GameEffectsTest extends GameTestBase {
                 + " AND source = 'tool'", game.session()));
         assertEquals(before + 1, revision(game.session()));
 
-        assertStatus(409, () -> deliver(game.session(), pings(id, speedhunt(game.anna(), 1, List.of("hunters")))));
+        assertStatus(409, () -> deliver(game.session(), pings(id, speedhunt(game.anna(), 1))));
         long other = session();
         assertStatus(409, () -> deliver(other, delivery));
         assertStatus(400, () -> deliver(game.session(), delivery("short")));
@@ -342,13 +341,12 @@ public abstract class GameEffectsTest extends GameTestBase {
                 "no position")), null, null);
         String id = id();
         var delivery = pings(id, new GamePingEngine.Intent(GamePingEngine.SPEEDHUNT,
-                game.anna().id(), null, List.of("hunters", "players"), null, null, null, delivered, notDelivered),
+                game.anna().id(), null, List.of("hunters"), null, null, null, delivered, notDelivered),
                 intent(game.ben(), List.of("hunters"), null, null));
         var outcome = deliver(game.session(), delivery);
         assertEquals(2, outcome.pings().size());
         var anna = outcome.pings().getFirst();
         assertEquals(GamePingEngine.SENT, anna.status());
-        // Anna is the only player: the players audience has no recipient and is dropped.
         assertEquals(List.of("hunters"), anna.delivered());
         assertEquals("pingDelivered", anna.operations().getFirst().operation());
         assertEquals(46.95, latitude(latestPosition(game.annaToHunters())));
@@ -408,7 +406,7 @@ public abstract class GameEffectsTest extends GameTestBase {
         jokers.change(game.session(), new GameJokerService.Change(null, GameJokerRepository.SPEEDHUNT, 1, null, null),
                 "Operator");
         long upload = deliver(game.session(), delivery(id(), new GameOperation.LiveUploadStarted(
-                GameState.SPEEDHUNT_PING, game.anna().id(), null, true, true, true, 10, null, null, null, null,
+                GameState.SPEEDHUNT_PING, game.anna().id(), null, true, false, false, 10, null, null, null, null,
                 null, null, null))).operations().getFirst().id();
         // The live ping's first sample, and every later one, is the server's tick (GameLiveUploadRunnerTest).
         assertStatus(400, () -> deliver(game.session(), delivery(id(),
@@ -473,7 +471,7 @@ public abstract class GameEffectsTest extends GameTestBase {
                 delivery(id(), stream(GameState.MANUAL, anna, true, false, true, null, null)))));
         // Live Pings reach several audiences and hunter relays none, as before.
         long livePing = started(game, new GameOperation.LiveUploadStarted(GameState.SPEEDHUNT_PING, anna.id(), null,
-                true, true, true, 10, null, null, null, null, null, null, null));
+                true, false, false, 10, null, null, null, null, null, null, null));
         long relay = started(game, new GameOperation.LiveUploadStarted(GameState.HUNTER_RELAY, null, anna.id(),
                 false, false, false, 10, null, null, null, null, null, null, null));
 

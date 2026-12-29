@@ -165,48 +165,16 @@ public final class GameChangeEvents {
 
     // Speedhunts --------------------------------------------------------------------------------------------
 
-    private static List<String> audiences(GameState.Run run) {
-        List<String> result = new ArrayList<>();
-        if (run.toHunters()) {
-            result.add(TimetableInstruction.HUNTERS);
-        }
-        if (run.toPlayers()) {
-            result.add(TimetableInstruction.PLAYERS);
-        }
-        if (run.toSupporters()) {
-            result.add(TimetableInstruction.SUPPORTERS);
-        }
-        return result;
-    }
-
-    /** " to Tschugger and Anarchist:in": a run's audiences by their group names. */
-    private static String recipients(GameTransaction transaction, long sessionId, GameState.Run run)
-            throws SQLException {
-        Map<String, String> groups = GameMemberRepository.groupNames(transaction, sessionId);
-        List<String> names = new ArrayList<>();
-        if (run.toHunters()) {
-            names.add(groups.getOrDefault(GameMember.HUNTER, TimetableInstruction.HUNTERS));
-        }
-        if (run.toPlayers()) {
-            names.add(groups.getOrDefault(GameMember.PLAYER, TimetableInstruction.PLAYERS));
-        }
-        if (run.toSupporters()) {
-            names.add(groups.getOrDefault(GameMember.SUPPORTER, TimetableInstruction.SUPPORTERS));
-        }
-        return names.isEmpty() ? "" : " to " + GameEventData.list(names);
-    }
-
     static void speedhuntStarted(GameTransaction transaction, GamePublisher publisher, long sessionId,
                                  GameState.Run run, boolean overAllocated, Integer limit) throws SQLException {
         GameEventData data = new GameEventData(STARTED);
         data.put("runId", run.id());
         String name = data.person(transaction, sessionId, run.targetMemberId());
-        data.strings("audiences", audiences(run)).name("actor", run.startedBy()).put("requestId", run.requestId())
+        data.name("actor", run.startedBy()).put("requestId", run.requestId())
                 .put("overAllocated", overAllocated).put("limit", limit);
         String who = GameEventData.name(run.startedBy());
         data.write(transaction, publisher, sessionId, GameEvent.SPEEDHUNT, "The speedhunt on " + name + " started"
-                + (who == null ? "" : " (by " + who + ")") + "; its pings go"
-                + recipients(transaction, sessionId, run)
+                + (who == null ? "" : " (by " + who + ")")
                 + (overAllocated ? ". It used a joker beyond the allocation." : "."));
     }
 
@@ -216,16 +184,14 @@ public final class GameChangeEvents {
         GameEventData data = new GameEventData(PING);
         data.put("runId", run.id());
         String name = data.person(transaction, sessionId, run.targetMemberId());
-        data.put("pingNumber", number).put("limit", limit).strings("audiences", audiences(run))
-                .code("source", source).put("requestId", requestId);
+        data.put("pingNumber", number).put("limit", limit).code("source", source).put("requestId", requestId);
         String how = switch (source) {
             case GameState.OPERATOR_FAKE -> " with the operator's coordinate";
             case GameState.JOKER_FAKE -> " with the coordinate of a fake ping joker";
             default -> "";
         };
         data.write(transaction, publisher, sessionId, GameEvent.SPEEDHUNT, "Speedhunt ping " + number
-                + (limit == null ? "" : " of " + limit) + " of " + name + " sent"
-                + recipients(transaction, sessionId, run) + how + ".");
+                + (limit == null ? "" : " of " + limit) + " of " + name + " sent" + how + ".");
     }
 
     static void speedhuntEnded(GameTransaction transaction, GamePublisher publisher, long sessionId,

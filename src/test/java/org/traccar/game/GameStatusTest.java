@@ -113,8 +113,8 @@ public abstract class GameStatusTest extends GameTestBase {
     }
 
     private static GameOperation.PingDelivered ping(GameMember target, int number) {
-        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, GameState.REAL, true, true,
-                true, null, null, "Operator", true);
+        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, GameState.REAL, null, null,
+                "Operator", true);
     }
 
     private GameStatus.Status statusOf(GameMember member) throws Exception {
@@ -124,8 +124,19 @@ public abstract class GameStatusTest extends GameTestBase {
     /** The JSON a member receives, without the caller's own identity. */
     private JsonNode observable(GameStatus.Status value) {
         var node = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.valueToTree(value);
-        node.remove(List.of("memberId", "number", "displayName"));
+        node.remove(List.of("memberId", "number", "displayName", "trackerId", "hash"));
         return node;
+    }
+
+    /** The hash of what a member receives without their own tracker, which alone may tell two members apart. */
+    private static String anonymousHash(GameStatus.Status value) throws Exception {
+        assertEquals(value.hash(), hash(value, value.trackerId()));
+        return hash(value, null);
+    }
+
+    private static String hash(GameStatus.Status value, Long trackerId) throws Exception {
+        return GameStatusService.hash(value.role(), trackerId, value.running(), value.timetableRunning(),
+                value.groups(), value.status());
     }
 
     private static Set<String> fieldNames(JsonNode node) {
@@ -143,7 +154,8 @@ public abstract class GameStatusTest extends GameTestBase {
     }
 
     private void assertNoPrivateFields(Object value) {
-        Set<String> leaked = new HashSet<>(fieldNames(mapper.valueToTree(value)));
+        Set<String> leaked = new HashSet<>(fieldNames(value instanceof GameStatus.Status own ? observable(own)
+                : mapper.valueToTree(value)));
         leaked.retainAll(PRIVATE_FIELDS);
         assertEquals(Set.of(), leaked);
     }
@@ -219,6 +231,21 @@ public abstract class GameStatusTest extends GameTestBase {
     }
 
     @Test
+    void everyMemberWithATrackerReadsWhichDeviceItIs() throws Exception {
+        Game game = game();
+        for (GameMember member : List.of(game.anna(), game.carl(), game.hunter())) {
+            assertEquals(member.trackerId(), statusOf(member).trackerId());
+            assertEquals(member.trackerId(), mapper.valueToTree(statusOf(member)).path("trackerId").asLong());
+        }
+        assertFalse(mapper.valueToTree(statusOf(game.spectator())).has("trackerId"));
+        GameMember untracked = members.bindAccount(game.session(), plan(game.session(), "player").id(), user());
+        assertFalse(mapper.valueToTree(statusOf(untracked)).has("trackerId"));
+        String before = statusOf(untracked).hash();
+        members.bindTracker(game.session(), untracked.id(), device());
+        assertNotEquals(before, statusOf(untracked).hash());
+    }
+
+    @Test
     void aTargetAndANonTargetGetIdenticalStatusAlsoWhenTheirFakesBind() throws Exception {
         Game game = game();
         long session = game.session();
@@ -238,7 +265,7 @@ public abstract class GameStatusTest extends GameTestBase {
         GameStatus.Status anna = statusOf(game.anna());
         GameStatus.Status ben = statusOf(game.ben());
         assertEquals(observable(anna), observable(ben));
-        assertEquals(anna.hash(), ben.hash());
+        assertEquals(anonymousHash(anna), anonymousHash(ben));
         GameStatus.PlayerView view = (GameStatus.PlayerView) anna.status();
         assertEquals(new GameStatus.SpeedhuntProgress(true, 1, 3, List.of(new GameStatus.PingTime(1,
                 T0.toString()))), view.speedhunt());
@@ -264,7 +291,7 @@ public abstract class GameStatusTest extends GameTestBase {
         anna = statusOf(game.anna());
         ben = statusOf(game.ben());
         assertEquals(observable(anna), observable(ben));
-        assertEquals(anna.hash(), ben.hash());
+        assertEquals(anonymousHash(anna), anonymousHash(ben));
         assertNoPrivateFields(anna);
         assertNull(((GameStatus.PlayerView) anna.status()).runningFake());
 
@@ -389,7 +416,7 @@ public abstract class GameStatusTest extends GameTestBase {
         apply(session, ping(game.anna(), 1));
         Instant liveUntil = T0.plus(Duration.ofMinutes(2));
         apply(session, new GameOperation.LiveUploadStarted(GameState.SPEEDHUNT_PING, game.ben().id(), null, true,
-                true, true, 10, liveUntil.toString(), null, null, null, true, null, null));
+                false, false, 10, liveUntil.toString(), null, null, null, true, null, null));
         apply(session, new GameOperation.LiveUploadStarted(GameState.MANUAL, game.dora().id(), null, true, false,
                 false, 10, T0.plus(Duration.ofMinutes(30)).toString(), "  Left the zone  ", null, null, null, null,
                 null));
@@ -434,7 +461,7 @@ public abstract class GameStatusTest extends GameTestBase {
         // Spectators see every live share with display names and the audiences it reaches now: Carl's break
         // withholds the hunters, the only audience of his geofence live tracking.
         assertEquals(List.of(new GameStatus.LiveShare(game.ben().id(), game.ben().displayName(),
-                liveUntil.toString(), "speedhunt", null, List.of("hunters", "players", "supporters"), null),
+                liveUntil.toString(), "speedhunt", null, List.of("hunters"), null),
                 new GameStatus.LiveShare(game.dora().id(), game.dora().displayName(),
                         T0.plus(Duration.ofMinutes(30)).toString(), "manual", "Left the zone", List.of("hunters"),
                         null)),
@@ -621,14 +648,14 @@ public abstract class GameStatusTest extends GameTestBase {
         long session = game.session();
         grant(session, null, GameJokerRepository.SPEEDHUNT, 3);
         Instant until = T0.plus(Duration.ofMinutes(2));
-        apply(session, live(GameState.SPEEDHUNT_PING, game.carl(), true, true, true, until, null));
+        apply(session, live(GameState.SPEEDHUNT_PING, game.carl(), true, false, false, until, null));
         // Ben's manual live ping reaches the supporters: the target and a non-target receive it alike.
         apply(session, live(GameState.MANUAL, game.ben(), false, false, true, null, null));
 
         GameStatus.Status carl = statusOf(game.carl());
         GameStatus.Status dora = statusOf(game.dora());
         assertEquals(observable(carl), observable(dora));
-        assertEquals(carl.hash(), dora.hash());
+        assertEquals(anonymousHash(carl), anonymousHash(dora));
         GameStatus.PlayerView view = (GameStatus.PlayerView) carl.status();
         assertTrue(view.speedhunt().active());
         assertEquals(List.of(), view.live());
@@ -640,8 +667,8 @@ public abstract class GameStatusTest extends GameTestBase {
         // Hunters see the speedhunt on the roster; spectators see the live shares with their audiences, by member.
         assertEquals(List.of(new GameStatus.LiveShare(game.ben().id(), game.ben().displayName(), null, "manual",
                 null, List.of("supporters"), null), new GameStatus.LiveShare(game.carl().id(),
-                game.carl().displayName(), until.toString(), "speedhunt", null,
-                List.of("hunters", "players", "supporters"), null)), spectator(game).liveShares());
+                game.carl().displayName(), until.toString(), "speedhunt", null, List.of("hunters"), null)),
+                spectator(game).liveShares());
     }
 
     @Test

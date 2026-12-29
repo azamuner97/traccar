@@ -53,15 +53,14 @@ public sealed interface GameOperation {
     }
 
     /**
-     * A logical speedhunt ping reached its audiences. Ping 1 of a member without a running speedhunt starts a run
-     * with the audience flags, uses a joker of the hunters' pool (the one held for the target, or one more, beyond
-     * the allocation only with {@code overAllocate}) and binds the armed speedhunt fakes. Later pings must be the
-     * next number. A live ping names its live upload, whose first delivered sample this is. {@code source} is
-     * {@code real} or {@code operatorFake}; the server stores {@code jokerFake} when the target's own fake applies.
+     * A logical speedhunt ping reached the hunters. Ping 1 of a member without a running speedhunt starts a run,
+     * uses a joker of the hunters' pool (the one held for the target, or one more, beyond the allocation only with
+     * {@code overAllocate}) and binds the armed speedhunt fakes. Later pings must be the next number. A live ping
+     * names its live upload, whose first delivered sample this is. {@code source} is {@code real} or
+     * {@code operatorFake}; the server stores {@code jokerFake} when the target's own fake applies.
      */
-    record PingDelivered(long targetMemberId, int number, String mode, String source, Boolean toHunters,
-                         Boolean toPlayers, Boolean toSupporters, Long requestId, Long liveUploadId,
-                         String startedBy, Boolean overAllocate) implements GameOperation {
+    record PingDelivered(long targetMemberId, int number, String mode, String source, Long requestId,
+                         Long liveUploadId, String startedBy, Boolean overAllocate) implements GameOperation {
     }
 
     /**
@@ -77,13 +76,13 @@ public sealed interface GameOperation {
 
     /**
      * Repeated uploads start, run by the server at {@code intervalSeconds} until {@code deadline} (plan phase 2): a
-     * live speedhunt ping, manual or geofence live tracking of {@code sourceMemberId} to exactly one audience (one
-     * stream per target: at most one active manual or geofence upload per member and audience), or a live hunter
-     * relay to {@code recipientMemberId}. A hunter relay with {@code useJoker} uses one "Get hunter positions" joker
-     * with its first tick that delivers; {@code overAllocate} allows that use beyond the allocation. A live speedhunt
-     * ping's first delivered sample is ping {@code pingNumber} (default: the next ping of the target's speedhunt)
-     * started by {@code startedBy}; when it starts a speedhunt, {@code overAllocate} allows a pool joker beyond the
-     * allocation.
+     * live speedhunt ping (to the hunters only), manual or geofence live tracking of {@code sourceMemberId} to
+     * exactly one audience (one stream per target: at most one active manual or geofence upload per member and
+     * audience), or a live hunter relay to {@code recipientMemberId}. A hunter relay with {@code useJoker} uses
+     * one "Get hunter positions" joker with its first tick that delivers; {@code overAllocate} allows that use beyond
+     * the allocation. A live speedhunt ping's first delivered sample is ping {@code pingNumber} (default: the next ping
+     * of the target's speedhunt) started by {@code startedBy}; when it starts a speedhunt, {@code overAllocate}
+     * allows a pool joker beyond the allocation.
      */
     record LiveUploadStarted(String purpose, Long sourceMemberId, Long recipientMemberId, boolean toHunters,
                              boolean toPlayers, boolean toSupporters, int intervalSeconds, String deadline,

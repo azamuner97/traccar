@@ -273,6 +273,26 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
     }
 
     @Test
+    void aLiveSpeedhuntPingToAnotherGroupEndsWithoutSending() throws Exception {
+        Game game = game();
+        GameMember anna = game.anna();
+        lease(game.session(), EPOCH);
+        trackerPosition(anna.trackerId(), 46.0, 7.0, T0);
+        long upload = start(game, live(GameState.SPEEDHUNT_PING, anna, true, false, false, 5, T0.plusSeconds(60)));
+        execute("UPDATE tc_game_live_uploads SET toplayers = TRUE WHERE id = ?", upload);
+        startRunner();
+        advance(12);
+        assertEquals(GameState.ENDED, upload(game, upload).state());
+        assertEquals(GameLiveEvents.REJECTED, upload(game, upload).endReason());
+        assertNull(upload(game, upload).pingId());
+        for (String role : List.of(GameMember.HUNTER, GameMember.PLAYER, GameMember.SUPPORTER)) {
+            assertEquals(0, positions(mirror(game, anna, role)));
+        }
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_sent_positions WHERE gamesessionid = ?",
+                game.session()));
+    }
+
+    @Test
     void waitingForLocationIsWrittenOnceAndTheFirstPositionResumesTheUploads() throws Exception {
         Game game = game();
         GameMember ben = game.ben();
@@ -691,20 +711,21 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         long toHunters = mirror(game, anna, GameMember.HUNTER);
         long toPlayers = mirror(game, anna, GameMember.PLAYER);
         publisher.clear();
-        start(game, live(GameState.SPEEDHUNT_PING, anna, true, true, false, 10, null));
+        start(game, live(GameState.SPEEDHUNT_PING, anna, true, false, false, 10, null));
         startRunner();
-        // The first sample binds both armed fakes; Anna's own reaches her hunter mirror with a 5-20 m offset.
+        // The first sample binds both armed fakes; Anna's own reaches her hunter mirror with a 5-20 m offset,
+        // and nobody else hears of the ping.
         advance(1);
         var ping = state.runs(game.session()).getFirst().pings().getFirst();
         assertEquals(GameState.JOKER_FAKE, ping.source());
         assertOffset(latest(toHunters)[0], 46.5);
-        assertArrayEquals(new double[] {47.1, 8.5}, latest(toPlayers));
+        assertNull(latest(toPlayers));
         JsonNode sample = events(GameEvent.LIVE, GameLiveEvents.SAMPLE).getFirst();
         assertTrue(sample.get("ping").get("jokerFake").asBoolean());
         for (int i = 0; i < 3; i++) {
             advance(10);
             assertOffset(latest(toHunters)[0], 46.5);
-            assertArrayEquals(new double[] {47.1, 8.5}, latest(toPlayers));
+            assertNull(latest(toPlayers));
         }
         assertEquals(List.of(), reconcile(game.session()));
     }
@@ -718,8 +739,8 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
                 "Operator");
         long upload = start(game, live(GameState.SPEEDHUNT_PING, anna, true, false, false, 10, null));
         // Meanwhile ping 1 was delivered as a static ping: the live ping's ping 1 is no longer the next one.
-        tool(game, new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC, GameState.REAL, true, false,
-                false, null, null, "Operator", true));
+        tool(game, new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC, GameState.REAL, null, null,
+                "Operator", true));
         trackerPosition(anna.trackerId(), 46.0, 7.0, T0);
         startRunner();
         advance(1);

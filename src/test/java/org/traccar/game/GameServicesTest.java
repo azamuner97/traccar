@@ -350,9 +350,8 @@ public abstract class GameServicesTest {
                 session, request, pool, T0);
         execute("INSERT INTO tc_game_catches (gamesessionid, memberid, caughtat, activememberid) VALUES (?, ?, ?, ?)",
                 session, supporter, T0, supporter);
-        long run = insert("INSERT INTO tc_game_speedhunts (gamesessionid, targetmemberid, tohunters, toplayers,"
-                + " tosupporters, startedat, requestid, reservationid, activememberid)"
-                + " VALUES (?, ?, TRUE, FALSE, FALSE, ?, ?, ?, ?)", session, player, T0, request, pool, player);
+        long run = insert("INSERT INTO tc_game_speedhunts (gamesessionid, targetmemberid, startedat, requestid,"
+                + " reservationid, activememberid) VALUES (?, ?, ?, ?, ?, ?)", session, player, T0, request, pool, player);
         execute("INSERT INTO tc_game_fake_ping_plans (reservationid, gamesessionid, memberid, latitude, longitude,"
                 + " pingnumber, boundrunid) VALUES (?, ?, ?, 47.0, 8.0, 1, ?)", fake, session, player, run);
         long ping = insert("INSERT INTO tc_game_speedhunt_pings (gamesessionid, runid, number, mode, source, sentat,"
@@ -362,6 +361,9 @@ public abstract class GameServicesTest {
                 + " toplayers, tosupporters, intervalseconds, startedat, state, requestid,"
                 + " reservationid) VALUES (?, 'speedhuntPing', ?, ?, TRUE, FALSE, FALSE, 10, ?, 'active', ?, ?)",
                 session, player, ping, T0, request, pool);
+        execute("INSERT INTO tc_game_sent_positions (gamesessionid, sourcememberid, destinationrole, path,"
+                + " liveuploadid, latitude, longitude, fixtime, sentat)"
+                + " VALUES (?, ?, 'hunter', 'speedhunt', ?, 47.0, 8.0, ?, ?)", session, player, live, T0, T0);
         execute("INSERT INTO tc_game_run_periods (gamesessionid, startedat, stoppedat) VALUES (?, ?, ?)", session,
                 T0.minusSeconds(600), T0);
         long ride = insert("INSERT INTO tc_game_transport_entries (gamesessionid, memberid, type, enteredat,"

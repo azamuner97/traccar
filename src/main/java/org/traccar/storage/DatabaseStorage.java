@@ -18,6 +18,7 @@ package org.traccar.storage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
+import org.traccar.game.GameMirrorDevices;
 import org.traccar.model.BaseModel;
 import org.traccar.model.Device;
 import org.traccar.model.Group;
@@ -351,6 +352,10 @@ public class DatabaseStorage extends Storage {
                         .map(column -> "LOWER(" + column + ") LIKE ?")
                         .collect(Collectors.joining(" OR ")));
                 result.append(')');
+
+            } else if (genericCondition instanceof Condition.NotGameMirror) {
+
+                result.append("id NOT IN (" + GameMirrorDevices.MIRROR_IDS + ")");
 
             } else if (genericCondition instanceof Condition.LatestPositions condition) {
 

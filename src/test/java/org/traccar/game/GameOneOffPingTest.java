@@ -23,6 +23,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
 
     private static final long EPOCH = 31;
     private static final List<String> ALL = List.of("hunters", "players", "supporters");
+    private static final List<String> HUNTERS = List.of("hunters");
 
     private GameEffectsService effects;
     private GameRequestService requests;
@@ -154,17 +155,15 @@ public abstract class GameOneOffPingTest extends GameTestBase {
     }
 
     private static GameOperation.PingDelivered delivered(GameMember target, int number, String source,
-                                                         List<String> audiences, boolean overAllocate) {
-        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, source,
-                audiences.contains("hunters"), audiences.contains("players"), audiences.contains("supporters"),
-                null, null, "Operator", overAllocate);
+                                                         boolean overAllocate) {
+        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, source, null, null, "Operator",
+                overAllocate);
     }
 
     /** The intent of a speedhunt static ping, as the Tool sends it. */
-    private static GamePingEngine.Intent staticPing(GameMember target, int number, List<String> audiences,
-                                                    boolean overAllocate) {
-        return ping(GamePingEngine.SPEEDHUNT, target, audiences, null,
-                operations(delivered(target, number, GameState.REAL, audiences, overAllocate)),
+    private static GamePingEngine.Intent staticPing(GameMember target, int number, boolean overAllocate) {
+        return ping(GamePingEngine.SPEEDHUNT, target, HUNTERS, null,
+                operations(delivered(target, number, GameState.REAL, overAllocate)),
                 operations(new GameOperation.PingFailed(target.id(), "No eligible target recipient")));
     }
 
@@ -204,8 +203,9 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         GameMember anna = game.anna();
         trackerPosition(anna.trackerId(), 46.95, 7.44, T0.minusSeconds(5));
         for (String path : List.of(GamePingEngine.MANUAL, GamePingEngine.SPEEDHUNT)) {
-            for (List<String> audiences : List.of(List.of("hunters"), List.of("players"), List.of("supporters"),
-                    List.of("hunters", "supporters"), ALL)) {
+            for (List<String> audiences : GamePingEngine.SPEEDHUNT.equals(path) ? List.of(HUNTERS)
+                    : List.of(HUNTERS, List.of("players"), List.of("supporters"), List.of("hunters", "supporters"),
+                            ALL)) {
                 long[] before = new long[ALL.size()];
                 for (int i = 0; i < ALL.size(); i++) {
                     before[i] = positions(mirror(game, anna, ALL.get(i)));
@@ -285,13 +285,12 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         }
         // A break withholds the hunters on every participant path, like a timetable b cell.
         onBreak(game.session(), anna, T0.plusSeconds(600));
+        var partly = deliver(game, manual(anna, List.of("hunters", "players"))).pings().getFirst();
+        assertEquals(GamePingEngine.SKIPPED, partly.status());
+        assertEquals(GamePingEngine.BREAK, partly.reason());
+        assertEquals(List.of("players"), partly.delivered());
+        assertEquals(List.of("hunters"), partly.withheld());
         for (String path : List.of(GamePingEngine.MANUAL, GamePingEngine.SPEEDHUNT)) {
-            var partly = deliver(game, ping(path, anna, List.of("hunters", "players"), null, null, null)).pings()
-                    .getFirst();
-            assertEquals(GamePingEngine.SKIPPED, partly.status());
-            assertEquals(GamePingEngine.BREAK, partly.reason());
-            assertEquals(List.of("players"), partly.delivered());
-            assertEquals(List.of("hunters"), partly.withheld());
             var nothing = deliver(game, ping(path, anna, List.of("hunters"), null, null, operations(
                     new GameOperation.PingFailed(anna.id(), "break")))).pings().getFirst();
             assertEquals(GamePingEngine.SKIPPED, nothing.status());
@@ -300,10 +299,11 @@ public abstract class GameOneOffPingTest extends GameTestBase {
             assertEquals("pingFailed", nothing.operations().getFirst().operation());
         }
         assertNull(latest(mirror(game, anna, "hunters")));
-        assertEquals(2, positions(mirror(game, anna, "players")));
-        // A speedhunt ping never counts on a participant on a break: the delivery is refused as a whole.
+        assertEquals(1, positions(mirror(game, anna, "players")));
+        // A speedhunt ping never counts on a participant on a break: nobody receives it, so no speedhunt starts.
         long before = mirrorPositions(game);
-        assertStatus(409, () -> deliver(game, staticPing(anna, 1, List.of("hunters", "players"), true)));
+        assertEquals("pingFailed", deliver(game, staticPing(anna, 1, true)).pings().getFirst().operations().getFirst()
+                .operation());
         assertEquals(before, mirrorPositions(game));
         assertTrue(state.runs(game.session()).isEmpty());
 
@@ -311,7 +311,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         trackerPosition(game.hunter().trackerId(), 47.5, 8.5, T0.minusSeconds(5));
         caught(game.session(), ben);
         for (String path : List.of(GamePingEngine.MANUAL, GamePingEngine.SPEEDHUNT)) {
-            var outcome = deliver(game, ping(path, ben, ALL, null, null, null)).pings().getFirst();
+            var outcome = deliver(game, ping(path, ben, HUNTERS, null, null, null)).pings().getFirst();
             assertEquals(GamePingEngine.SKIPPED, outcome.status());
             assertEquals(GamePingEngine.CAUGHT, outcome.reason());
             assertTrue(outcome.delivered().isEmpty() && outcome.positions().isEmpty());
@@ -348,10 +348,10 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         publisher.clear();
         // Ping 1 starts the speedhunt with a pool joker, in the transaction that writes its positions.
         String first = id();
-        var outcome = deliver(game, first, staticPing(anna, 1, List.of("hunters", "players"), false));
+        var outcome = deliver(game, first, staticPing(anna, 1, false));
         var ping = outcome.pings().getFirst();
         assertEquals(GamePingEngine.SENT, ping.status());
-        assertEquals(List.of("hunters", "players"), ping.delivered());
+        assertEquals(HUNTERS, ping.delivered());
         assertEquals("pingDelivered", ping.operations().getFirst().operation());
         var run = state.runs(game.session()).getFirst();
         assertEquals(run.run().id(), ping.operations().getFirst().runId());
@@ -361,25 +361,25 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         assertEquals(1, pool(game).used());
         assertEquals(revision + 1, memberRevision(anna.id()));
         assertArrayEquals(new double[] {46.95, 7.44}, latest(mirror(game, anna, "hunters")));
-        assertArrayEquals(new double[] {46.95, 7.44}, latest(mirror(game, anna, "players")));
+        assertNull(latest(mirror(game, anna, "players")));
         assertNull(latest(mirror(game, anna, "supporters")));
         assertEquals(1, publisher.topic(GamePublisher.SPEEDHUNT_HISTORY).size());
         // A lost answer is replayed with the destinations the delivery confirmed then; nothing counts twice.
         long written = mirrorPositions(game);
-        var replay = deliver(game, first, staticPing(anna, 1, List.of("hunters", "players"), false));
+        var replay = deliver(game, first, staticPing(anna, 1, false));
         assertTrue(replay.replayed());
         assertEquals(outcome.pings(), replay.pings());
         assertEquals(written, mirrorPositions(game));
         assertEquals(1, state.runs(game.session()).getFirst().pings().size());
 
         // The next ping must be the next number; a refused one writes nothing.
-        assertStatus(409, () -> deliver(game, staticPing(anna, 5, List.of("hunters"), false)));
+        assertStatus(409, () -> deliver(game, staticPing(anna, 5, false)));
         assertEquals(written, mirrorPositions(game));
-        assertEquals(2, deliver(game, staticPing(anna, 2, List.of("hunters"), false)).pings().getFirst()
+        assertEquals(2, deliver(game, staticPing(anna, 2, false)).pings().getFirst()
                 .operations().getFirst().number());
 
         // A ping that reaches nobody applies pingFailed instead; no speedhunt starts and no joker is used.
-        var failed = deliver(game, staticPing(game.sue(), 1, List.of("hunters"), false)).pings().getFirst();
+        var failed = deliver(game, staticPing(game.sue(), 1, false)).pings().getFirst();
         assertEquals(GamePingEngine.FAILED, failed.status());
         assertEquals(GamePingEngine.NO_POSITION, failed.reason());
         assertEquals("pingFailed", failed.operations().getFirst().operation());
@@ -387,9 +387,9 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         assertEquals(1, pool(game).used());
         // A new speedhunt needs a pool joker: held, available, or confirmed beyond the allocation.
         trackerPosition(game.sue().trackerId(), 47.3, 8.3, T0.minusSeconds(5));
-        assertStatus(409, () -> deliver(game, staticPing(game.sue(), 1, List.of("hunters"), false)));
+        assertStatus(409, () -> deliver(game, staticPing(game.sue(), 1, false)));
         assertNull(latest(mirror(game, game.sue(), "hunters")));
-        deliver(game, staticPing(game.sue(), 1, List.of("hunters"), true));
+        deliver(game, staticPing(game.sue(), 1, true));
         assertEquals(2, pool(game).used());
         assertEquals(List.of(), reconcile(game.session()));
     }
@@ -410,41 +410,36 @@ public abstract class GameOneOffPingTest extends GameTestBase {
     }
 
     @Test
-    void theTargetsOwnSpeedhuntFakeReachesOnlyTheHuntersOfAStaticPing() throws Exception {
+    void theTargetsOwnSpeedhuntFakeReachesTheHuntersOfAStaticPing() throws Exception {
         Game game = game();
         GameMember ben = game.ben();
         grantPool(game, 1);
         long reservation = armSpeedhuntFake(game, ben, 1, 46.5, 7.0);
         trackerPosition(ben.trackerId(), 47.1, 8.5, T0.minusSeconds(5));
-        var outcome = deliver(game, staticPing(ben, 1, List.of("hunters", "players"), false));
+        var outcome = deliver(game, staticPing(ben, 1, false));
         var ping = outcome.pings().getFirst();
-        // Hunters get the planned coordinate, the players the real one; one payload, one fix time.
         assertEquals(GameState.JOKER_FAKE, ping.operations().getFirst().source());
         assertArrayEquals(new double[] {46.5, 7.0}, latest(mirror(game, ben, "hunters")));
-        assertArrayEquals(new double[] {47.1, 8.5}, latest(mirror(game, ben, "players")));
-        assertEquals(fixTime(mirror(game, ben, "hunters")), fixTime(mirror(game, ben, "players")));
         assertEquals(GameJokerRepository.CONSUMED, reservationStatus(reservation));
         assertTrue(outcome.fakes().stream().anyMatch(item -> item.reservationId() == reservation));
     }
 
     @Test
-    void anOperatorFakeSendsItsCoordinateToTheRunAudiences() throws Exception {
+    void anOperatorFakeSendsItsCoordinateToTheHunters() throws Exception {
         Game game = game();
         GameMember anna = game.anna();
         grantPool(game, 1);
         long reservation = armSpeedhuntFake(game, anna, 1, 46.5, 7.0);
-        // No real position is needed: every audience of the run receives the operator's coordinate.
-        var fake = new GamePingEngine.Fake(46.2, 7.2, ALL);
+        // No real position is needed: the hunters receive the operator's coordinate.
+        var fake = new GamePingEngine.Fake(46.2, 7.2, HUNTERS);
         var outcome = deliver(game, ping(GamePingEngine.SPEEDHUNT, anna, List.of(), fake,
-                operations(delivered(anna, 1, GameState.OPERATOR_FAKE, ALL, false)),
+                operations(delivered(anna, 1, GameState.OPERATOR_FAKE, false)),
                 operations(new GameOperation.PingFailed(anna.id(), "Fake Ping failed")))).pings().getFirst();
         assertEquals(GamePingEngine.SENT, outcome.status());
-        assertEquals(ALL, outcome.delivered());
-        assertEquals(ALL, outcome.fake().audiences());
+        assertEquals(HUNTERS, outcome.delivered());
+        assertEquals(HUNTERS, outcome.fake().audiences());
         assertNull(outcome.position());
-        for (String audience : ALL) {
-            assertArrayEquals(new double[] {46.2, 7.2}, latest(mirror(game, anna, audience)));
-        }
+        assertArrayEquals(new double[] {46.2, 7.2}, latest(mirror(game, anna, "hunters")));
         var ping = state.runs(game.session()).getFirst().pings().getFirst();
         assertEquals(GameState.OPERATOR_FAKE, ping.source());
         assertEquals(1, pool(game).used());
@@ -454,7 +449,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         GameMember ben = game.ben();
         caught(game.session(), ben);
         var caught = deliver(game, ping(GamePingEngine.SPEEDHUNT, ben, List.of(), fake,
-                operations(delivered(ben, 1, GameState.OPERATOR_FAKE, ALL, true)),
+                operations(delivered(ben, 1, GameState.OPERATOR_FAKE, true)),
                 operations(new GameOperation.PingFailed(ben.id(), "Fake Ping failed")))).pings().getFirst();
         assertEquals(GamePingEngine.CAUGHT, caught.reason());
         assertEquals("pingFailed", caught.operations().getFirst().operation());
@@ -472,9 +467,8 @@ public abstract class GameOneOffPingTest extends GameTestBase {
     }
 
     private static GamePingEngine.Intent requestedPing(GameMember target, long request) {
-        return ping(GamePingEngine.SPEEDHUNT, target, List.of("hunters", "players"), null,
-                new GamePingEngine.Effects(List.of(delivered(target, 1, GameState.REAL,
-                        List.of("hunters", "players"), false)),
+        return ping(GamePingEngine.SPEEDHUNT, target, HUNTERS, null,
+                new GamePingEngine.Effects(List.of(delivered(target, 1, GameState.REAL, false)),
                         List.of(new GameRequestService.Completion(request, GameRequest.SUCCEEDED,
                                 "Ping 1 of 3 sent.", null)), null),
                 new GamePingEngine.Effects(List.of(new GameOperation.PingFailed(target.id(),

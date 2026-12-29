@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP audit of transport and buildings (game-session API version 24) with isolated fixtures.
+"""Local MySQL/HTTP audit of transport and buildings (game-session API version 25) with isolated fixtures.
 
 Plays rides and building visits of one temporary session against a running server: the limits and their jokers,
 entries of members and operators with every refusal, penalties (live pings to the hunters' mirrors) the server starts
@@ -22,7 +22,7 @@ from uuid import uuid4
 import game_notification_integration as api
 from game_sessions_integration import Game, positions_since, report_fix
 
-API_VERSION = 24
+API_VERSION = 25
 ADMIN = (api.EMAIL, api.PASSWORD)
 HUNTERS = "the hunters"
 

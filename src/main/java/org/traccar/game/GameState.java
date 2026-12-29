@@ -52,10 +52,9 @@ public final class GameState {
         }
     }
 
-    /** One speedhunt; it exists from its first delivered ping on. */
-    public record Run(long id, long targetMemberId, boolean toHunters, boolean toPlayers, boolean toSupporters,
-                      Instant startedAt, Instant endedAt, String outcome, String reason, String startedBy,
-                      Long requestId, Long reservationId) {
+    /** One speedhunt; it exists from its first delivered ping on. Its pings go to the hunters only. */
+    public record Run(long id, long targetMemberId, Instant startedAt, Instant endedAt, String outcome,
+                      String reason, String startedBy, Long requestId, Long reservationId) {
         public boolean active() {
             return endedAt == null;
         }

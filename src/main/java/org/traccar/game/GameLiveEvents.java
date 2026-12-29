@@ -41,11 +41,9 @@ public final class GameLiveEvents {
     public static final String RUN_ENDED = "runEnded";
     public static final String NO_JOKER = "noJoker";
     public static final String REJECTED = "rejected";
-    /** The Tool restarts the upload with other audiences: the live ping neither fails nor completes its run. */
-    public static final String REPLACED = "replaced";
 
     /** Ends that never fail a live ping nor complete its speedhunt. */
-    static final Set<String> QUIET_ENDS = Set.of(CAUGHT, RETIRED, RUN_ENDED, REPLACED);
+    static final Set<String> QUIET_ENDS = Set.of(CAUGHT, RETIRED, RUN_ENDED);
 
     private GameLiveEvents() {
     }
@@ -326,7 +324,6 @@ public final class GameLiveEvents {
             case RETIRED -> "the member was retired";
             case RUN_ENDED -> "the speedhunt ended";
             case NO_JOKER -> "no Get hunter positions joker is left";
-            case REPLACED -> "replaced with other targets";
             case GameExecutionService.GAME_STOPPED -> "the game was stopped";
             case GameTransportPenalties.LEFT -> "the person left";
             case GameTransportPenalties.DELETED -> "the entry was deleted";

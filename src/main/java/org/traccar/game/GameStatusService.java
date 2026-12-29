@@ -208,18 +208,20 @@ public class GameStatusService {
                 && GameTimetableRepository.header(transaction, member.gameSessionId()).enabled();
         Map<String, String> groups = GameMemberRepository.groupNames(transaction, member.gameSessionId());
         return new GameStatus.Status(member.gameSessionId(), member.id(), member.role(), member.number(),
-                member.displayName(), view.active, timetableRunning, transaction.now().toString(),
-                hash(member.role(), view.active, timetableRunning, groups, projection), groups, projection);
+                member.displayName(), member.trackerId(), view.active, timetableRunning,
+                transaction.now().toString(), hash(member.role(), member.trackerId(), view.active, timetableRunning,
+                        groups, projection), groups, projection);
     }
 
     /**
-     * A hash of what the member observes: role, game state, timetable execution, group names and projection; no
-     * identity, time or revision.
+     * A hash of what the member observes: role, own tracker, game state, timetable execution, group names and
+     * projection; no other identity, time or revision.
      */
-    static String hash(String role, boolean running, boolean timetableRunning, Map<String, String> groups,
-                       GameStatus.Projection projection) throws Exception {
+    static String hash(String role, Long trackerId, boolean running, boolean timetableRunning,
+                       Map<String, String> groups, GameStatus.Projection projection) throws Exception {
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("role", role);
+        content.put("trackerId", trackerId);
         content.put("running", running);
         content.put("timetableRunning", timetableRunning);
         content.put("groups", groups);

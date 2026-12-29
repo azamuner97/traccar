@@ -28,6 +28,7 @@ public final class GameSessionRepository {
             "tc_game_transport_violations",
             "tc_game_transport_entries",
             "tc_game_run_periods",
+            "tc_game_sent_positions",
             "tc_game_live_uploads",
             "tc_game_speedhunt_pings",
             "tc_game_fake_ping_plans",

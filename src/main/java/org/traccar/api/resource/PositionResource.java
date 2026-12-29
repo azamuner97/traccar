@@ -18,6 +18,7 @@ package org.traccar.api.resource;
 import org.traccar.api.BaseResource;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
+import org.traccar.game.GameMirrorDevices;
 import org.traccar.helper.model.PositionUtil;
 import org.traccar.model.Device;
 import org.traccar.model.Geofence;
@@ -70,6 +71,9 @@ public class PositionResource extends BaseResource {
     @Inject
     private Config config;
 
+    @Inject
+    private GameMirrorDevices mirrors;
+
     @GET
     public Stream<Position> getJson(
             @QueryParam("deviceId") long deviceId, @QueryParam("id") List<Long> positionIds,
@@ -105,6 +109,13 @@ public class PositionResource extends BaseResource {
         }
     }
 
+    /** Only the game writes the positions of a mirror, and only administrators delete them. */
+    private void checkNoMirror(long deviceId) throws StorageException {
+        if (permissionsService.notAdmin(getUserId()) && mirrors.contains(deviceId)) {
+            throw new SecurityException("Write access denied");
+        }
+    }
+
     @Path("{id}")
     @DELETE
     public Response removeById(@PathParam("id") long positionId) throws StorageException {
@@ -117,6 +128,7 @@ public class PositionResource extends BaseResource {
         }
 
         permissionsService.checkWritePermission(Device.class, getUserId(), position.getDeviceId());
+        checkNoMirror(position.getDeviceId());
 
         storage.removeObject(Position.class, request);
         return Response.status(Response.Status.NO_CONTENT).build();
@@ -128,6 +140,7 @@ public class PositionResource extends BaseResource {
             @QueryParam("from") Date from, @QueryParam("to") Date to) throws StorageException {
         permissionsService.checkWritePermission(Device.class, getUserId(), deviceId);
         permissionsService.checkRestriction(getUserId(), UserRestrictions::getReadonly);
+        checkNoMirror(deviceId);
 
         var conditions = new LinkedList<Condition>();
         conditions.add(new Condition.Equals("deviceId", deviceId));

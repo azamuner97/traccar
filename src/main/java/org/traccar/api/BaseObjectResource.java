@@ -62,6 +62,11 @@ public abstract class BaseObjectResource<T extends BaseModel> extends BaseResour
         this.baseClass = baseClass;
     }
 
+    /** The object as the signed-in account may see it. */
+    protected T view(T entity) throws StorageException {
+        return entity;
+    }
+
     @Path("{id}")
     @GET
     public Response getSingle(@PathParam("id") long id) throws StorageException {
@@ -69,7 +74,7 @@ public abstract class BaseObjectResource<T extends BaseModel> extends BaseResour
         T entity = storage.getObject(baseClass, new Request(
                 new Columns.All(), new Condition.Equals("id", id)));
         if (entity != null) {
-            return Response.ok(entity).build();
+            return Response.ok(view(entity)).build();
         } else {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
@@ -151,7 +156,7 @@ public abstract class BaseObjectResource<T extends BaseModel> extends BaseResour
         connectionManager.invalidateObject(true, entity.getClass(), entity.getId(), ObjectOperation.UPDATE);
         actionLogger.edit(request, getUserId(), entity);
 
-        return Response.ok(entity).build();
+        return Response.ok(view(entity)).build();
     }
 
     @Path("{id}")

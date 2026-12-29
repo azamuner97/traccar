@@ -19,6 +19,7 @@ import jakarta.inject.Inject;
 import org.jxls.util.JxlsHelper;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
+import org.traccar.game.GameMirrorDevices;
 import org.traccar.helper.model.PositionUtil;
 import org.traccar.model.Device;
 import org.traccar.model.Message;
@@ -38,6 +39,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Paths;
 import java.util.Collection;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 public class DevicesReportProvider {
@@ -45,12 +47,15 @@ public class DevicesReportProvider {
     private final Config config;
     private final ReportUtils reportUtils;
     private final Storage storage;
+    private final GameMirrorDevices mirrors;
 
     @Inject
-    public DevicesReportProvider(Config config, ReportUtils reportUtils, Storage storage) {
+    public DevicesReportProvider(Config config, ReportUtils reportUtils, Storage storage,
+            GameMirrorDevices mirrors) {
         this.config = config;
         this.reportUtils = reportUtils;
         this.storage = storage;
+        this.mirrors = mirrors;
     }
 
     public Collection<DeviceReportItem> getObjects(long userId) throws StorageException {
@@ -58,9 +63,15 @@ public class DevicesReportProvider {
         var positions = PositionUtil.getLatestPositions(storage, userId).stream()
                 .collect(Collectors.toMap(Message::getDeviceId, p -> p));
 
+        User user = storage.getObject(User.class, new Request(
+                new Columns.Include("administrator"), new Condition.Equals("id", userId)));
+        UnaryOperator<Device> view = user != null && user.getAdministrator()
+                ? UnaryOperator.identity() : mirrors.memberView();
+
         return storage.getObjects(Device.class, new Request(
                 new Columns.All(),
                 new Condition.Permission(User.class, userId, Device.class))).stream()
+                .map(view)
                 .map(device -> new DeviceReportItem(device, positions.get(device.getId())))
                 .toList();
     }

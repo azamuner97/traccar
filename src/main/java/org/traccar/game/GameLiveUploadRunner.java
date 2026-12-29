@@ -176,7 +176,8 @@ public class GameLiveUploadRunner implements GameExecutionRunner<GameLiveUploadR
 
     // Ticking -----------------------------------------------------------------------------------------------
 
-    private static String path(GameState.LiveUpload upload) {
+    /** The ping engine's path for the ticks of an upload. */
+    static String path(GameState.LiveUpload upload) {
         return switch (upload.purpose()) {
             case GameState.SPEEDHUNT_PING -> GamePingEngine.SPEEDHUNT;
             case GameState.GEOFENCE_AUTO -> GamePingEngine.GEOFENCE_LIVE;
@@ -192,8 +193,7 @@ public class GameLiveUploadRunner implements GameExecutionRunner<GameLiveUploadR
         if (GameState.SPEEDHUNT_PING.equals(upload.purpose()) && upload.pingId() == null) {
             delivered = new GameOperation.PingDelivered(upload.memberId(),
                     upload.pingNumber() == null ? 1 : upload.pingNumber(), GameState.LIVE, GameState.REAL,
-                    upload.toHunters(), upload.toPlayers(), upload.toSupporters(), upload.requestId(), upload.id(),
-                    upload.startedBy(), upload.overAllocate());
+                    upload.requestId(), upload.id(), upload.startedBy(), upload.overAllocate());
         } else {
             boolean joker = upload.relay() && upload.useJoker() && upload.reservationId() == null;
             delivered = new GameOperation.LiveUploadSample(upload.id(), joker ? Boolean.TRUE : null,
@@ -217,10 +217,10 @@ public class GameLiveUploadRunner implements GameExecutionRunner<GameLiveUploadR
             upload = transactions.read(transaction -> GameStateRepository.upload(transaction, sessionId, uploadId)
                     .filter(GameState.LiveUpload::active).orElse(null));
             // The type of a penalty never changes, whatever violation it belongs to.
-            context = upload == null || !GameState.PENALTY.equals(upload.purpose()) ? GamePingEngine.Context.NONE
-                    : GamePingEngine.Context.penalty(transactions.read(transaction -> GameTransportRepository
-                            .violationOf(transaction, sessionId, uploadId).map(GameTransport.Violation::type)
-                            .orElse(null)));
+            context = GamePingEngine.Context.live(uploadId, upload == null
+                    || !GameState.PENALTY.equals(upload.purpose()) ? null
+                    : transactions.read(transaction -> GameTransportRepository.violationOf(transaction, sessionId,
+                            uploadId).map(GameTransport.Violation::type).orElse(null)));
         } catch (Exception error) {
             inFlight.remove(uploadId);
             throw error;

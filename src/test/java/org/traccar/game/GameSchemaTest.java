@@ -137,9 +137,8 @@ public abstract class GameSchemaTest {
 
     private static final String CATCH = "INSERT INTO tc_game_catches"
             + " (gamesessionid, memberid, caughtat, releasedat, activememberid) VALUES (?, ?, ?, ?, ?)";
-    private static final String RUN = "INSERT INTO tc_game_speedhunts (gamesessionid, targetmemberid, tohunters,"
-            + " toplayers, tosupporters, startedat, endedat, outcome, activememberid)"
-            + " VALUES (?, ?, TRUE, FALSE, FALSE, ?, ?, ?, ?)";
+    private static final String RUN = "INSERT INTO tc_game_speedhunts (gamesessionid, targetmemberid, startedat,"
+            + " endedat, outcome, activememberid) VALUES (?, ?, ?, ?, ?, ?)";
     private static final String PING = "INSERT INTO tc_game_speedhunt_pings"
             + " (gamesessionid, runid, number, mode, source, sentat, fakeplanid) VALUES (?, ?, ?, ?, ?, ?, ?)";
     private static final String RESERVATION = "INSERT INTO tc_game_joker_reservations"

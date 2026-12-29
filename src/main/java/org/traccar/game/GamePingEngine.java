@@ -73,6 +73,9 @@ public class GamePingEngine {
     public static final Set<String> PATHS = Set.of(TIMETABLE, MANUAL, LIVE, GEOFENCE_LIVE, SPEEDHUNT, RELAY,
             GROUP_RELAY);
 
+    /** Nobody but the hunters may learn whom a speedhunt targets, and a ping to others would show it. */
+    static final String HUNTERS_ONLY = "A speedhunt ping goes to the hunters only";
+
     public static final String SENT = "sent";
     public static final String SKIPPED = "skipped";
     public static final String FAILED = "failed";
@@ -156,17 +159,17 @@ public class GamePingEngine {
 
     /**
      * What the server adds to an intent it runs itself: the timetable runner its entry's time and fake, the live
-     * upload runner the type of a penalty.
+     * upload runner the upload that ticks and the type of a penalty.
      */
-    public record Context(Instant scheduledAt, JokerFake jokerFake, String penaltyType) {
+    public record Context(Instant scheduledAt, JokerFake jokerFake, Long liveUploadId, String penaltyType) {
         static final Context NONE = new Context(null, null);
 
         public Context(Instant scheduledAt, JokerFake jokerFake) {
-            this(scheduledAt, jokerFake, null);
+            this(scheduledAt, jokerFake, null, null);
         }
 
-        static Context penalty(String type) {
-            return new Context(null, null, type);
+        static Context live(long liveUploadId, String penaltyType) {
+            return new Context(null, null, liveUploadId, penaltyType);
         }
     }
 
@@ -400,6 +403,9 @@ public class GamePingEngine {
         if (!relay && seen.isEmpty()) {
             throw GameErrors.invalid("A ping names its audiences");
         }
+        if (SPEEDHUNT.equals(intent.path()) && !seen.equals(Set.of(TimetableInstruction.HUNTERS))) {
+            throw GameErrors.invalid(HUNTERS_ONLY);
+        }
         if (intent.freshness() != null) {
             if (!own) {
                 throw GameErrors.invalid("Only the server's timetable waits for a fresh fix");
@@ -416,6 +422,11 @@ public class GamePingEngine {
                     || effects.requestList().stream().anyMatch(java.util.Objects::isNull)
                     || effects.jokerList().stream().anyMatch(java.util.Objects::isNull))) {
                 throw GameErrors.invalid("Invalid ping effect");
+            }
+            if (effects != null && !SPEEDHUNT.equals(intent.path()) && effects.operationList().stream()
+                    .anyMatch(GameOperation.PingDelivered.class::isInstance)) {
+                // Its source would read it among their own pings, and other groups could receive it.
+                throw GameErrors.invalid("Only a ping on the path speedhunt delivers a speedhunt ping");
             }
         }
     }
@@ -563,27 +574,34 @@ public class GamePingEngine {
         List<GamePositions.Written> written = new ArrayList<>();
         if (!delivered.isEmpty()) {
             Instant fixTime = now.truncatedTo(ChronoUnit.SECONDS);
-            GameOperations.AppliedFake speedhuntFake = applied.appliedFakes().get(source.id());
+            // The target's own speedhunt fake belongs to the speedhunt ping, never to another ping beside it.
+            GameOperations.AppliedFake speedhuntFake = SPEEDHUNT.equals(intent.path())
+                    ? applied.appliedFakes().get(source.id()) : null;
+            GameSentPositions.Ping log = new GameSentPositions.Ping(transaction, sessionId, source.id(),
+                    context.liveUploadId());
             for (String audience : TimetableInstruction.AUDIENCES) {
                 double latitude;
                 double longitude;
+                String faked = null;
                 if (decision.fake().contains(audience)) {
                     latitude = intent.fake().latitude();
                     longitude = intent.fake().longitude();
+                    faked = GameSentPositions.OPERATOR;
                 } else if (decision.real().contains(audience)) {
                     if (decision.jokerFakeUsed() && TimetableInstruction.HUNTERS.equals(audience)) {
                         latitude = joker.latitude();
                         longitude = joker.longitude();
+                        faked = GameSentPositions.JOKER;
                     } else {
                         latitude = fix.latitude();
                         longitude = fix.longitude();
                     }
-                    if (speedhuntFake != null && TimetableInstruction.HUNTERS.equals(audience)) {
-                        // The target's own speedhunt fake reaches hunter destinations only.
+                    if (speedhuntFake != null) {
                         double[] coordinate = GamePositions.fakeCoordinate(speedhuntFake.latitude(),
                                 speedhuntFake.longitude(), speedhuntFake.live());
                         latitude = coordinate[0];
                         longitude = coordinate[1];
+                        faked = GameSentPositions.JOKER;
                     }
                 } else {
                     continue;
@@ -591,6 +609,11 @@ public class GamePingEngine {
                 long device = mirrorDevice(transaction, sessionId, source.id(), role(audience), null);
                 written.add(GamePositions.write(transaction, objectMapper, device, latitude, longitude, fixTime,
                         collector));
+                log.write(intent.path(), role(audience), null, latitude, longitude,
+                        faked == null ? fix.fixTime() : null, faked);
+                if (GameSentPositions.visible(intent.path())) {
+                    applied.sent(source.id());
+                }
             }
         }
 
@@ -723,12 +746,16 @@ public class GamePingEngine {
             }
             results = effects(transaction, sessionId, applied,
                     items.isEmpty() ? intent.onNotDelivered() : intent.onDelivered());
+            Map<Long, GameSentPositions.Ping> logs = new LinkedHashMap<>();
             for (Item item : items) {
                 // A relayed position keeps the hunter's own fix time, so its age stays visible.
                 Instant fixTime = item.fix().fixTime() == null ? now : item.fix().fixTime();
                 written.add(GamePositions.write(transaction, objectMapper, item.device(), item.fix().latitude(),
                         item.fix().longitude(), GamePositions.fixTime(fixTime.isAfter(now) ? now : fixTime, now),
                         collector));
+                logs.computeIfAbsent(item.hunter(), hunter -> new GameSentPositions.Ping(transaction, sessionId,
+                        hunter, context.liveUploadId())).write(intent.path(), null, item.recipient(),
+                        item.fix().latitude(), item.fix().longitude(), item.fix().fixTime(), null);
                 relayed.add(item.hunter());
                 reached.merge(item.recipient(), 1, Integer::sum);
             }

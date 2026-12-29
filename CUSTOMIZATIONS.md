@@ -7,16 +7,33 @@ web app pinned by the `traccar-web` submodule.
 
 - **Server-owned sessions.** Game data model 2 stores sessions, stable member
   identities, tracker and account bindings, managed resources, and game state in
-  Traccar. The matching Tool requires game-session API version 24.
+  Traccar. The matching Tool requires game-session API version 25.
 - **Game control.** One Tool instance holds the server-wide controller lease,
   and one session can be running at a time. The server runs timetables, live
   uploads, hunter relays, break timers, ride and building limits, and the
   planned times of playing fields even if the Tool disconnects. The Tool sends
   one-off ping intents to the server, which applies the game rules and routes
   positions to the appropriate mirror devices.
+- **Mirrors are protected.** Only the game writes a mirror's positions: uploads for
+  it over any tracker protocol are answered like those of an unknown device and
+  change nothing. Only administrators receive a mirror's `uniqueId`, which
+  contains the real tracker's (`GameMirrorDevices`). A device is a mirror when a
+  session has a mirror row for it, or when its attribute `traccarToolMirror` is
+  `true`; the Tool creates every mirror with it. Members cannot remove it, nor
+  delete a mirror or its positions.
 - **Game actions.** The server tracks catches, speedhunts, requests, and break
   and fake-ping jokers. When break or fake-ping jokers are in use, hunters must
   see players and supporters through mirrors. Spectators can see real trackers.
+- **Speedhunt pings.** They go to the hunters only, live or static, real or
+  faked: a ping to anybody else would show whom a speedhunt targets.
+- **Ping log.** Every location the server writes to a mirror is logged with the
+  receiving group, the path, the time of the location, and whose fake it was.
+  Players and supporters read their own history of it, with a page of pings and
+  a track for the replay: timetable pings, manual and live pings, live pings
+  outside the playing field, and penalties. A list of allowed paths in
+  `GameSentPositions` decides what they see; every other path, speedhunt pings
+  above all, leaves no trace in an answer or a notification. Hunters are not
+  told that their positions were sent.
 - **Hunter positions jokers.** Two untimed jokers send every active hunter's
   latest position once: one to its holder only, the group hunter ping to its
   holder and the others of the holder's group, or of both participant groups
@@ -57,8 +74,8 @@ web app pinned by the `traccar-web` submodule.
   Tool while a Tool has control.
 - **Game reset.** The controlling Tool can reset a stopped game to play the same
   session again: catches, speedhunts, breaks, requests, rides and building
-  visits with their penalties, used jokers, and the notification history are
-  deleted, while granted jokers, the timetable, the playing fields with their
+  visits with their penalties, used jokers, the ping log, and the notification
+  history are deleted, while granted jokers, the timetable, the playing fields with their
   times, and the log stay.
 - **Session log.** One log per session holds the controlling Tool's entries and
   the server's own events: game state, Silenthunt-Pings, timetable edits, live

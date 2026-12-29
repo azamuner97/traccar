@@ -25,6 +25,7 @@ import org.traccar.config.Config;
 import org.traccar.config.Keys;
 import org.traccar.database.DeviceLookupService;
 import org.traccar.database.NotificationManager;
+import org.traccar.game.GameMirrorDevices;
 import org.traccar.model.BaseModel;
 import org.traccar.model.Device;
 import org.traccar.model.Drawing;
@@ -69,7 +70,7 @@ public class ConnectionManager implements BroadcastInterface {
     private final boolean showUnknownDevices;
     private final boolean statusEventsEnabled;
 
-    private record UnknownEntry(String uniqueId, long timestamp) {}
+    private record UnknownEntry(String uniqueId, long timestamp, boolean mirror) {}
 
     private final Map<Long, DeviceSession> sessionsByDeviceId = new ConcurrentHashMap<>();
     private final Map<ConnectionKey, Map<String, DeviceSession>> sessionsByEndpoint = new ConcurrentHashMap<>();
@@ -82,6 +83,7 @@ public class ConnectionManager implements BroadcastInterface {
     private final NotificationManager notificationManager;
     private final BroadcastService broadcastService;
     private final DeviceLookupService deviceLookupService;
+    private final GameMirrorDevices mirrors;
 
     private final Map<Long, Set<UpdateListener>> listeners = new HashMap<>();
     private final List<Consumer<Position>> positionObservers = new CopyOnWriteArrayList<>();
@@ -97,13 +99,14 @@ public class ConnectionManager implements BroadcastInterface {
     public ConnectionManager(
             Config config, CacheManager cacheManager, Storage storage,
             NotificationManager notificationManager, BroadcastService broadcastService,
-            DeviceLookupService deviceLookupService) {
+            DeviceLookupService deviceLookupService, GameMirrorDevices mirrors) {
         this.config = config;
         this.cacheManager = cacheManager;
         this.storage = storage;
         this.notificationManager = notificationManager;
         this.broadcastService = broadcastService;
         this.deviceLookupService = deviceLookupService;
+        this.mirrors = mirrors;
         deviceTimeout = config.getLong(Keys.STATUS_TIMEOUT);
         showUnknownDevices = config.getBoolean(Keys.WEB_SHOW_UNKNOWN_DEVICES);
         statusEventsEnabled = config.getBoolean(Keys.EVENT_STATUS_ENABLE);
@@ -124,6 +127,10 @@ public class ConnectionManager implements BroadcastInterface {
         return sessionsByDeviceId.get(deviceId);
     }
 
+    /**
+     * The session of an uploading device. Every tracker protocol passes here for every message, so this refuses
+     * mirrors, whose positions only the game writes: the answer is the one for an unknown device.
+     */
     public DeviceSession getDeviceSession(
             Protocol protocol, Channel channel, SocketAddress remoteAddress,
             String... uniqueIds) throws Exception {
@@ -137,6 +144,10 @@ public class ConnectionManager implements BroadcastInterface {
                 for (String uniqueId : uniqueIds) {
                     DeviceSession deviceSession = endpointSessions.get(uniqueId);
                     if (deviceSession != null) {
+                        if (mirrors.contains(deviceSession.getDeviceId())) {
+                            refuseMirror(deviceSession.getDeviceId(), connectionKey, uniqueId);
+                            return null;
+                        }
                         deviceSession.setLastUpdate(System.currentTimeMillis());
                         return deviceSession;
                     }
@@ -146,6 +157,10 @@ public class ConnectionManager implements BroadcastInterface {
             if (endpointSessions != null) {
                 DeviceSession deviceSession = endpointSessions.values().stream().findAny().orElse(null);
                 if (deviceSession != null) {
+                    if (mirrors.contains(deviceSession.getDeviceId())) {
+                        refuseMirror(deviceSession.getDeviceId(), connectionKey, deviceSession.getUniqueId());
+                        return null;
+                    }
                     deviceSession.setLastUpdate(System.currentTimeMillis());
                 }
                 return deviceSession;
@@ -154,6 +169,11 @@ public class ConnectionManager implements BroadcastInterface {
         }
 
         Device device = deviceLookupService.lookup(uniqueIds);
+
+        if (device != null && mirrors.contains(device.getId())) {
+            refuseMirror(device.getId(), connectionKey, device.getUniqueId());
+            return null;
+        }
 
         String firstUniqueId = uniqueIds[0];
         if (device == null && config.getBoolean(Keys.DATABASE_REGISTER_UNKNOWN)) {
@@ -190,11 +210,24 @@ public class ConnectionManager implements BroadcastInterface {
 
             return deviceSession;
         } else {
-            unknownByEndpoint.put(connectionKey, new UnknownEntry(firstUniqueId, System.currentTimeMillis()));
+            unknownByEndpoint.put(connectionKey, new UnknownEntry(firstUniqueId, System.currentTimeMillis(), false));
             LOGGER.warn("Unknown device - " + String.join(" ", uniqueIds)
                     + " (" + ((InetSocketAddress) remoteAddress).getHostString() + ")");
             return null;
         }
+    }
+
+    /**
+     * Forgets a session from before the device became a mirror, without touching its status or last update. The
+     * last-seen time stays, so an online status still expires.
+     */
+    private void refuseMirror(long deviceId, ConnectionKey connectionKey, String uniqueId) {
+        DeviceSession deviceSession = sessionsByDeviceId.remove(deviceId);
+        if (deviceSession != null) {
+            removeEndpointSession(deviceSession);
+        }
+        unknownByEndpoint.put(connectionKey, new UnknownEntry(uniqueId, System.currentTimeMillis(), true));
+        LOGGER.warn("Refused upload for mirror device {}", deviceId);
     }
 
     private Device addUnknownDevice(String uniqueId) {
@@ -245,13 +278,17 @@ public class ConnectionManager implements BroadcastInterface {
         lastSeenByDeviceId.remove(deviceId);
         DeviceSession deviceSession = sessionsByDeviceId.remove(deviceId);
         if (deviceSession != null) {
-            ConnectionKey connectionKey = deviceSession.getConnectionKey();
-            cacheManager.removeDevice(deviceId, connectionKey);
-            sessionsByEndpoint.computeIfPresent(connectionKey, (e, sessions) -> {
-                sessions.remove(deviceSession.getUniqueId());
-                return sessions.isEmpty() ? null : sessions;
-            });
+            removeEndpointSession(deviceSession);
         }
+    }
+
+    private void removeEndpointSession(DeviceSession deviceSession) {
+        ConnectionKey connectionKey = deviceSession.getConnectionKey();
+        cacheManager.removeDevice(deviceSession.getDeviceId(), connectionKey);
+        sessionsByEndpoint.computeIfPresent(connectionKey, (e, sessions) -> {
+            sessions.remove(deviceSession.getUniqueId());
+            return sessions.isEmpty() ? null : sessions;
+        });
     }
 
     public void updateDevice(long deviceId, String status, Date time) {
@@ -316,14 +353,22 @@ public class ConnectionManager implements BroadcastInterface {
         } else if (Device.STATUS_ONLINE.equals(device.getStatus())) {
             removeDeviceSession(device.getId());
         }
+        Device memberView = null;
         for (long userId : deviceUsers.getOrDefault(device.getId(), Collections.emptySet())) {
             if (!canReadDevice(userId, device.getId())) {
                 continue;
             }
             Set<UpdateListener> userListeners = listeners.get(userId);
             if (userListeners != null) {
+                Device view = device;
+                if (!administrators.contains(userId)) {
+                    if (memberView == null) {
+                        memberView = mirrors.memberView(device);
+                    }
+                    view = memberView;
+                }
                 for (UpdateListener listener : userListeners) {
-                    listener.onUpdateDevice(device);
+                    listener.onUpdateDevice(view);
                 }
             }
         }
@@ -518,17 +563,28 @@ public class ConnectionManager implements BroadcastInterface {
             UnknownEntry unknown = unknownByEndpoint.get(record.getConnectionKey());
             if (unknown != null && showUnknownDevices) {
                 record.setUniqueId(unknown.uniqueId());
-                listeners.values().stream()
-                        .flatMap(Set::stream)
+                listeners.entrySet().stream()
+                        .filter(entry -> !unknown.mirror() || administrators.contains(entry.getKey()))
+                        .flatMap(entry -> entry.getValue().stream())
                         .forEach((listener) -> listener.onUpdateLog(record));
             }
         } else {
             var firstEntry = sessions.entrySet().iterator().next();
             record.setUniqueId(firstEntry.getKey());
             record.setDeviceId(firstEntry.getValue().getDeviceId());
+            Boolean hidden = null;
             for (long userId : deviceUsers.getOrDefault(record.getDeviceId(), Set.of())) {
                 if (!canReadDevice(userId, record.getDeviceId())) {
                     continue;
+                }
+                if (!administrators.contains(userId)) {
+                    // A log record carries the device's uniqueId, in its data as well.
+                    if (hidden == null) {
+                        hidden = mirrors.hidden(record.getDeviceId());
+                    }
+                    if (hidden) {
+                        continue;
+                    }
                 }
                 for (UpdateListener listener : listeners.getOrDefault(userId, Set.of())) {
                     listener.onUpdateLog(record);

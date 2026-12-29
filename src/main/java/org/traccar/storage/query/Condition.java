@@ -207,6 +207,10 @@ public interface Condition {
         }
     }
 
+    /** Devices that are not a mirror, as {@link org.traccar.game.GameMirrorDevices} tells. */
+    class NotGameMirror implements Condition {
+    }
+
     class LatestPositions implements Condition {
         private final long deviceId;
 

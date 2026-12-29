@@ -113,8 +113,8 @@ public abstract class GameJokerTest extends GameTestBase {
     }
 
     private static GameOperation.PingDelivered ping(GameMember target, int number, String source) {
-        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, source, true, true, true, null,
-                null, "Operator", true);
+        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, source, null, null, "Operator",
+                true);
     }
 
     private void assertReconciled(long session) throws Exception {
@@ -474,7 +474,7 @@ public abstract class GameJokerTest extends GameTestBase {
 
         // While any speedhunt runs, the target and everybody else get the same answer.
         long upload = apply(session, new GameOperation.LiveUploadStarted(GameState.SPEEDHUNT_PING, anna.id(), null,
-                true, true, true, 30, null, null, null, null, true, null, null)).results().getFirst().id();
+                true, false, false, 30, null, null, null, null, true, null, null)).results().getFirst().id();
         assertEquals(GameRequestService.BREAK_UNAVAILABLE.english(),
                 message(() -> submit(anna, GameRequest.BREAK, null)));
         assertEquals(GameRequestService.BREAK_UNAVAILABLE.english(),

@@ -15,17 +15,19 @@ import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Resets the game of a stopped session, in one transaction, so the same session can be played again from the start.
  *
  * <p>It deletes what the game produced ({@link #RESET_ORDER}): catches, speedhunts with their pings, breaks, hunter
- * proximity jokers in use, rides and building visits with their violations, the times the game ran, live uploads,
- * relays, requests, joker reservations with their fake ping plans, monitoring checkpoints and the notification history
- * (a new generation starts); published proximity content is cleared with its next revision. Granted jokers stay and
- * count as unused: the used quantities return to 0 and the ledger keeps only its grants and revocations, so every
- * balance still equals its ledger. The limit jokers of transport and buildings are never booked as used: they extend
- * the limits of the next game.
+ * proximity jokers in use, rides and building visits with their violations, the times the game ran, the log of
+ * sent pings, live uploads, relays, requests, joker reservations with their fake ping plans, monitoring checkpoints
+ * and the notification history (a new generation starts); published proximity content is cleared with its next
+ * revision. Granted jokers stay and count as unused: the used quantities return to 0 and the ledger keeps only its
+ * grants and revocations, so every balance still equals its ledger. The limit jokers of transport and buildings are
+ * never booked as used: they extend the limits of the next game.
  *
  * <p>It keeps the session's configuration, members, resources, playing fields, the timetable (executed rows stay
  * executed), the log, which gets a {@code gameReset} event, and the applied effects deliveries, so a late retry of a
@@ -40,6 +42,7 @@ public class GameResetService {
             "tc_game_transport_violations",
             "tc_game_transport_entries",
             "tc_game_run_periods",
+            "tc_game_sent_positions",
             "tc_game_live_uploads",
             "tc_game_speedhunt_pings",
             "tc_game_fake_ping_plans",
@@ -120,6 +123,11 @@ public class GameResetService {
                 transaction.afterCommit(() -> publisher.invalidate(
                         new GamePublisher.Invalidation(sessionId, topic, null)));
             }
+            Set<Long> participants = new TreeSet<>(GameMemberRepository.withRole(transaction, sessionId,
+                    GameMember.PLAYER));
+            participants.addAll(GameMemberRepository.withRole(transaction, sessionId, GameMember.SUPPORTER));
+            transaction.afterCommit(() -> publisher.invalidate(
+                    new GamePublisher.Invalidation(sessionId, GamePublisher.SENT, participants)));
             if (transport) {
                 GameTransportService.announceAll(transaction, publisher, sessionId);
             }

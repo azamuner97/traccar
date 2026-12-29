@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP audit of game data model 2 (game-session API version 24) with isolated fixtures.
+"""Local MySQL/HTTP audit of game data model 2 (game-session API version 25) with isolated fixtures.
 
 Creates a temporary administrator and temporary members' accounts, exercises the game-session, controller, member,
 request, joker, timetable and status endpoints directly and, with ``--tool-source``, through Traccar Tool's model-2
@@ -136,8 +136,6 @@ class Game:
     def ping(self, key, number, request_id=None, expected=200, **extra):
         operation = {"type": "pingDelivered", "targetMemberId": self.member_id(key), "number": number,
                      "mode": "static", "source": "real", "requestId": request_id}
-        if number == 1:
-            operation.update(toHunters=True, toPlayers=True, toSupporters=True)
         operation.update(extra)
         return self.effects(expected=expected, operations=[operation])
 
@@ -296,7 +294,7 @@ def audit_http(fixtures, user_credentials):
     """Admin-only access, revisions, encryption at rest, timetable identity by member, logs, cascading deletion."""
     api.request("GET", "/game-sessions", credentials=user_credentials, expected=403)
     api.request("GET", "/game-sessions/capabilities", credentials=user_credentials, expected=403)
-    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 24}
+    assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 25}
     session_id = api.create_game_session("http", {"pings_per_speedhunt": 4})
     api.request("POST", "/game-sessions", {"name": api.PREFIX + "-http", "schemaVersion": 5, "config": {}},
                 expected=409)
@@ -578,8 +576,7 @@ def audit_requests(game, tool_source):
     outcome = game.effects(requests=[{"id": pending["id"], "status": "succeeded", "message": "Ping 1 of 4 sent.",
                                       "detail": "operator only"}],
                            operations=[{"type": "pingDelivered", "targetMemberId": game.member_id("anna"),
-                                        "number": 1, "mode": "static", "source": "real", "toHunters": True,
-                                        "toPlayers": True, "toSupporters": True, "requestId": pending["id"]}])
+                                        "number": 1, "mode": "static", "source": "real", "requestId": pending["id"]}])
     assert outcome["requests"] == [{"id": pending["id"], "status": "succeeded"}], outcome
     assert outcome["operations"][0]["runId"] and outcome["operations"][0]["number"] == 1, outcome
     seen = game.requests("hunter")[0]
@@ -1529,7 +1526,7 @@ def audit_participant_privacy(fixtures):
             view = game.status(key)
             view["status"].pop("fakes")
             views[key] = {name: value for name, value in view.items()
-                          if name not in ("serverTime", "memberId", "number", "displayName")}
+                          if name not in ("serverTime", "memberId", "number", "displayName", "trackerId", "hash")}
         return views
 
     before = own_views()
@@ -1545,13 +1542,12 @@ def audit_participant_privacy(fixtures):
     game.claim(hunter_request["id"])
     game.succeed(hunter_request["id"], "Ping 1 of 4 sent.", operations=[{
         "type": "pingDelivered", "targetMemberId": game.member_id("anna"), "number": 1, "mode": "static",
-        "source": "real", "toHunters": True, "toPlayers": True, "toSupporters": True,
-        "requestId": hunter_request["id"]}])
+        "source": "real", "requestId": hunter_request["id"]}])
     announced = [sorted(set(api.invalidations(socket))) for socket in sockets]
     assert announced[0] == announced[1] and "game-status" in announced[0], announced
     views = member_views()
-    # The anonymous speedhunt status and its hash are the same for the target and everyone else.
-    assert views["anna"]["status"] == views["ben"]["status"] and views["anna"]["hash"] == views["ben"]["hash"], views
+    # The anonymous speedhunt status is the same for the target and everyone else; the hash covers the own tracker too.
+    assert views["anna"] == views["ben"], views
     assert views["anna"]["status"]["speedhunt"]["active"] is True, views
     after = own_views()
     for key in ("anna", "ben"):
@@ -1562,7 +1558,7 @@ def audit_participant_privacy(fixtures):
         == refusal("/game-requests", {"type": "jokerBreak"}, ben) == BREAK_UNAVAILABLE
     game.end_run("anna")
     views = member_views()
-    assert views["anna"]["status"] == views["ben"]["status"] and views["anna"]["hash"] == views["ben"]["hash"]
+    assert views["anna"] == views["ben"], views
     audit_timetable_privacy(game, sockets)
 
 
@@ -1676,7 +1672,7 @@ def audit_one_off_pings(tool_source, game):
                      "source": source}
         if number == 1:
             # As the Tool: a speedhunt the operator starts was confirmed when no pool joker is left.
-            delivered.update(toHunters=True, toPlayers=False, toSupporters=False, overAllocate=True)
+            delivered.update(overAllocate=True)
         return ping_outcomes(deliveries.deliver(pings=[participant_ping(
             "speedhunt", sue, ("hunters",), coordinate=coordinate,
             on_delivered=ping_effects(operations=[delivered]),
@@ -1863,8 +1859,7 @@ def audit_tool_requests(tool_source, game):
             # completion (added by the processor) commit with the positions the server writes.
             intent = participant_ping("speedhunt", member_id, ("hunters",), on_delivered=effects(operations=[{
                 "type": "pingDelivered", "targetMemberId": member_id, "number": 1, "mode": "static",
-                "source": "real", "toHunters": True, "toPlayers": True, "toSupporters": True,
-                "requestId": int(parameters["requestId"])}]), on_not_delivered=effects(operations=[{
+                "source": "real", "requestId": int(parameters["requestId"])}]), on_not_delivered=effects(operations=[{
                     "type": "pingFailed", "targetMemberId": member_id}]))
             return RequestResult(True, AlertText("Ping 1 of 4 sent.", "Ping 1 von 4 gesendet."), pings=(intent,),
                                  failure_message=AlertText.same("No one could receive this ping."))
@@ -2044,7 +2039,7 @@ def main(tool_source=None):
         if tool_source:
             audit_one_off_pings(tool_source, game)
             audit_tool(tool_source)
-        print("MySQL/HTTP game-session audit passed: admin-only access, API version 24 (operator break stops and length changes), the device list (stored "
+        print("MySQL/HTTP game-session audit passed: admin-only access, API version 25 (operator break stops and length changes), the device list (stored "
               "trimmed, retry, 409, 422 with every failing row, fenced while running, deleted with its session), "
               "one-off pings as "
               "intents through the Tool (manual, speedhunt static and operator fake, relay with its joker and "
@@ -2065,7 +2060,7 @@ def main(tool_source=None):
               "(fake used, events caught up by ID, completion), a live upload and a live relay the server runs while "
               "no lease is held (joker used with the first delivering tick, live share kept, events, stops), "
               "speedhunt fakes bound at a run's first ping and applied to the "
-              "hunters' mirror, a retired speedhunt target ending its run, requests and live uploads, participant privacy (identical status, hash, refusals and announcements for a "
+              "hunters' mirror, a retired speedhunt target ending its run, requests and live uploads, participant privacy (identical status, refusals and announcements for a "
               "speedhunt's target), and timetable pings without cell content"
               + (", plus the Tool's request processor, break service and repository round trip." if tool_source
                  else "."))

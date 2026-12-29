@@ -109,8 +109,8 @@ public abstract class GameBreakRunnerTest extends GameTestBase {
 
     /** A static speedhunt ping on {@code target}: a speedhunt runs until it ends. */
     private void speedhunt(Game game, GameMember target) throws Exception {
-        tool(game, new GameOperation.PingDelivered(target.id(), 1, GameState.STATIC, GameState.REAL, true, true, true,
-                null, null, "Operator", true));
+        tool(game, new GameOperation.PingDelivered(target.id(), 1, GameState.STATIC, GameState.REAL, null, null,
+                "Operator", true));
     }
 
     private void speedhuntEnds(Game game, GameMember target) throws Exception {
@@ -327,7 +327,7 @@ public abstract class GameBreakRunnerTest extends GameTestBase {
                 publisher.events.getLast().message());
         // No speedhunt starts on her now.
         assertStatus(409, () -> tool(game, new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC,
-                GameState.REAL, true, true, true, null, null, "Operator", true)));
+                GameState.REAL, null, null, "Operator", true)));
         assertEquals(1, number("SELECT COUNT(*) FROM tc_game_joker_ledger WHERE gamesessionid = ? AND kind = ?"
                 + " AND actor = 'Server'", game.session(), GameJokerRepository.USE));
 

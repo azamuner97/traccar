@@ -26,8 +26,8 @@ import java.util.Set;
 public final class GameStateRepository {
 
     private static final String CATCHES = "SELECT id, memberid, caughtat, releasedat, actor FROM tc_game_catches";
-    private static final String RUNS = "SELECT id, targetmemberid, tohunters, toplayers, tosupporters, startedat,"
-            + " endedat, outcome, reason, startedby, requestid, reservationid FROM tc_game_speedhunts";
+    private static final String RUNS = "SELECT id, targetmemberid, startedat, endedat, outcome, reason,"
+            + " startedby, requestid, reservationid FROM tc_game_speedhunts";
     private static final String PINGS = "SELECT id, runid, number, mode, source, sentat, requestid, fakeplanid"
             + " FROM tc_game_speedhunt_pings";
     private static final String BREAKS = "SELECT id, memberid, state, plannedstart, startedat, deadline, endedat,"
@@ -46,8 +46,7 @@ public final class GameStateRepository {
     }
 
     private static GameState.Run run(ResultSet rows) throws SQLException {
-        return new GameState.Run(rows.getLong("id"), rows.getLong("targetmemberid"), rows.getBoolean("tohunters"),
-                rows.getBoolean("toplayers"), rows.getBoolean("tosupporters"), GameTime.get(rows, "startedat"),
+        return new GameState.Run(rows.getLong("id"), rows.getLong("targetmemberid"), GameTime.get(rows, "startedat"),
                 GameTime.get(rows, "endedat"), rows.getString("outcome"), rows.getString("reason"),
                 rows.getString("startedby"), GameTransaction.longOrNull(rows, "requestid"),
                 GameTransaction.longOrNull(rows, "reservationid"));
@@ -145,14 +144,12 @@ public final class GameStateRepository {
                 GameStateRepository::run, sessionId);
     }
 
-    public static long insertRun(GameTransaction transaction, long sessionId, long targetMemberId, boolean toHunters,
-                                 boolean toPlayers, boolean toSupporters, String startedBy, Long requestId,
-                                 Long reservationId) throws SQLException {
-        return transaction.insert("INSERT INTO tc_game_speedhunts (gamesessionid, targetmemberid, tohunters,"
-                + " toplayers, tosupporters, startedat, startedby, requestid, reservationid, activememberid)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", sessionId, targetMemberId, toHunters, toPlayers,
-                toSupporters, transaction.now(), GameJokerRepository.clip(startedBy, 128), requestId, reservationId,
-                targetMemberId);
+    public static long insertRun(GameTransaction transaction, long sessionId, long targetMemberId, String startedBy,
+                                 Long requestId, Long reservationId) throws SQLException {
+        return transaction.insert("INSERT INTO tc_game_speedhunts (gamesessionid, targetmemberid, startedat,"
+                + " startedby, requestid, reservationid, activememberid) VALUES (?, ?, ?, ?, ?, ?, ?)", sessionId,
+                targetMemberId, transaction.now(), GameJokerRepository.clip(startedBy, 128), requestId,
+                reservationId, targetMemberId);
     }
 
     public static void endRun(GameTransaction transaction, long sessionId, long runId, String outcome, String reason)

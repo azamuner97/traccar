@@ -34,6 +34,11 @@ public interface GamePublisher {
     String PROXIMITY = "game-proximity";
     /** Rides and building visits: private to their member, the spectators and the operators, never the hunters. */
     String TRANSPORT = "game-transport";
+    /**
+     * The pings of a member that other groups received ({@link GameSentPositionService}): only to that member, and
+     * never for a speedhunt ping or to hunters.
+     */
+    String SENT = "game-sent";
     /** The playing fields of a session or the geofences it could take ({@link #operators}). */
     String PLAYING_FIELDS = "game-playing-fields";
     /** Entries of the Tool were added to the session log ({@link #operators}). */

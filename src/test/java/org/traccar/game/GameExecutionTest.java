@@ -285,8 +285,8 @@ public abstract class GameExecutionTest extends GameTestBase {
         assertEquals(409, conflictOf(() -> deliver(session, epoch, "after-the-stop-1", List.of(manualLive(anna)),
                 null), stopped));
         assertEquals(409, conflictOf(() -> deliver(session, epoch, "after-the-stop-2", List.of(
-                new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC, GameState.REAL, true, false, false,
-                        null, null, "Operator", true)), null), stopped));
+                new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC, GameState.REAL, null, null,
+                        "Operator", true)), null), stopped));
         assertEquals(409, conflictOf(() -> deliver(session, epoch, "after-the-stop-3", null, List.of(
                 new GamePingEngine.Intent(GamePingEngine.MANUAL, anna.id(), null, List.of("hunters"), null, null,
                         null, null, null))), stopped));
@@ -316,8 +316,8 @@ public abstract class GameExecutionTest extends GameTestBase {
         long epoch = acquire(alice, A);
         start(session, epoch);
         GameOperation caught = new GameOperation.Catch(ben.id(), "Operator");
-        GameOperation firstPing = new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC, GameState.REAL, true,
-                false, false, null, null, "Operator", null);
+        GameOperation firstPing = new GameOperation.PingDelivered(anna.id(), 1, GameState.STATIC, GameState.REAL, null,
+                null, "Operator", null);
         deliver(session, epoch, "before-the-reset-1", List.of(caught, firstPing), null);
         requests.submit(anna, new GameRequestService.Submission(GameRequest.HUNTER_POSITIONS, null, null, null));
         assertEquals(1, number("SELECT used FROM tc_game_joker_pools WHERE gamesessionid = ?", session));

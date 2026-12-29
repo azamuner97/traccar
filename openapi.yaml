@@ -85,7 +85,7 @@ tags:
     description: >-
       Sessions, settings, members, resource rows, playing fields, documents (including the device list), timetable
       and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 24): each
+      (operators only). The game endpoints describe game data model 2 (game-session API version 25): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. Members are resolved from the caller's account; an account without membership gets 403 from
@@ -640,7 +640,9 @@ paths:
             type: integer
         - name: keyword
           in: query
-          description: Search keyword filter (searches name, uniqueId, phone, model, contact)
+          description: >-
+            Search keyword filter (searches name, uniqueId, phone, model, contact). For accounts that are not
+            administrators, a mirror of a game session is not found by its uniqueId.
           schema:
             type: string
       responses:
@@ -742,6 +744,7 @@ paths:
     delete:
       operationId: deleteDevicesId
       summary: Delete a Device
+      description: Administrators only for a mirror of a game session (400).
       tags:
         - Devices
       parameters:
@@ -1255,7 +1258,7 @@ paths:
     delete:
       operationId: deletePositions
       summary: Deletes all the Positions of a device in the time span specified
-      description: ''
+      description: Administrators only for a mirror of a game session (400).
       tags:
         - Positions
       parameters:
@@ -1290,6 +1293,7 @@ paths:
     delete:
       operationId: deletePositionsId
       summary: Delete a Position
+      description: Administrators only for positions of a mirror of a game session (400).
       tags:
         - Positions
       parameters:
@@ -5735,8 +5739,8 @@ paths:
       summary: Deletes what the stopped game of a session produced, so it can be played again (fenced, API 17)
       description: >-
         In one transaction, deletes the session's catches, speedhunts and their pings, breaks, hunter proximity
-        jokers in use, rides and building visits with their violations, the times the game ran, live uploads, relays,
-        requests, joker reservations with their fake ping plans, checkpoints and notification history (resetId becomes the new generation), and publishes empty proximity content. Granted
+        jokers in use, rides and building visits with their violations, the times the game ran, the log of sent
+        pings, live uploads, relays, requests, joker reservations with their fake ping plans, checkpoints and notification history (resetId becomes the new generation), and publishes empty proximity content. Granted
         jokers stay and count as unused; the joker ledger keeps its grants and revocations. The settings, members,
         resources, the timetable (executed rows stay executed), effects deliveries and the log stay; the log gets a
         gameReset event. Positions are not deleted. Answers 409 while the game runs. Repeating a reset with the
@@ -5829,6 +5833,74 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameSpeedhuntProgress'
+        '403':
+          $ref: '#/components/responses/NoMembership'
+  /game-status/sent:
+    get:
+      operationId: getGameSentPings
+      summary: The signed-in player's or supporter's own pings that other groups received (not cached, API 25)
+      description: >-
+        Timetable pings, manual pings, live pings, live pings outside the playing field, and penalties. Every other
+        ping is left out, speedhunt pings above all: nobody may learn that they are or were the target, so the answer
+        has no IDs, numbers or totals either. A group that did not receive a ping is not named in it, and a ping that
+        nobody received is no entry. It also answers while the game is stopped, until the game is reset. The topic
+        game-sent is invalidated over /api/socket for the member whenever a location listed here was sent, on every
+        tick of a live ping, when a live ping ends, and with a reset.
+      tags: [Game Members]
+      parameters:
+        - name: before
+          in: query
+          description: Only entries that started before this time (startedAt of the last entry of the page before)
+          schema:
+            $ref: '#/components/schemas/Time'
+        - name: limit
+          in: query
+          description: Entries that started at the same time stay on one page, so a page can hold more
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSentPings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/NoMembership'
+  /game-status/sent/positions:
+    get:
+      operationId: getGameSentPositions
+      summary: Every location of those pings in a span of time, for the replay (not cached, API 25)
+      description: >-
+        The same pings as in /game-status/sent, but each location of a live ping, in the order of sending.
+      tags: [Game Members]
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Included
+          schema:
+            $ref: '#/components/schemas/Time'
+        - name: to
+          in: query
+          required: true
+          description: Included, at most 7 days after from
+          schema:
+            $ref: '#/components/schemas/Time'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSentPositions'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/NoMembership'
   /game-requests:
@@ -6797,7 +6869,13 @@ components:
           description: Human friendly device label
         uniqueId:
           type: string
-          description: Hardware or protocol specific unique identifier
+          description: >-
+            Hardware or protocol specific unique identifier. Of a mirror of a game session only administrators
+            receive it: every other account gets an empty string, over REST and the WebSocket, cannot find the
+            device by it, and keeps the stored value when it saves the device. Uploads to a mirror over a tracker
+            protocol are answered like those of an unknown device. A device is a mirror when a game session has a
+            mirror row for it, or when its attribute `traccarToolMirror` is `true`; only administrators can remove
+            that attribute from a mirror.
         status:
           type: string
           description: Current connection status such as `online`, `offline`, or `unknown`
@@ -7661,8 +7739,8 @@ components:
             or group hunter ping joker without a relay sent.
 
             speedhunt (speedhunts of a participant, the person): started, ping, ended. started has runId, the person,
-            audiences, actor, requestId, overAllocated and limit; ping has runId, the person, pingNumber, limit,
-            audiences, source (real, operatorFake or jokerFake) and requestId; ended has runId, the person, outcome,
+            actor, requestId, overAllocated and limit; ping has runId, the person, pingNumber, limit,
+            source (real, operatorFake or jokerFake) and requestId; ended has runId, the person, outcome,
             reason and pings (how many were sent). A live ping has its live sample instead of a ping event.
 
             catch (a participant is out of the game or back in it): added, removed. Both have the person, catchId and
@@ -7812,7 +7890,7 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 24
+          const: 25
     GameSessionSummary:
       type: object
       properties:
@@ -9084,9 +9162,10 @@ components:
         One typed state operation; the server validates each transition against the row's current state and answers
         409 for an illegal one. Ping sources are real or operatorFake; the server stores jokerFake when the target's
         own fake applies. pingDelivered is static only (400 for mode live): a live ping is delivered by the server
-        with its live upload's first sample. liveUploadStarted (purpose speedhuntPing, manual, geofenceAuto with
-        sourceMemberId and at least one of toHunters/toPlayers/toSupporters, or hunterRelay with recipientMemberId
-        and no audiences; intervalSeconds 1-3600; deadline; reason; requestId) starts an upload that the server runs
+        with its live upload's first sample. Speedhunt pings go to the hunters only (API 25), so pingDelivered names
+        no audiences. liveUploadStarted (purpose speedhuntPing with sourceMemberId, toHunters true and the other two
+        false, 400 "A speedhunt ping goes to the hunters only" otherwise; manual or geofenceAuto with sourceMemberId
+        and one of toHunters/toPlayers/toSupporters; or hunterRelay with recipientMemberId and no audiences; intervalSeconds 1-3600; deadline; reason; requestId) starts an upload that the server runs
         at its interval until its deadline while the game runs, whatever the controller lease does. Live tracking
         is one stream per target: a manual or geofenceAuto upload names exactly one of toHunters/toPlayers/
         toSupporters (400 "Live tracking names exactly one audience"), and a member has at most one active manual or
@@ -9105,9 +9184,8 @@ components:
         joker must be held for the target by a hunter's request, available, or allowed by overAllocate (409
         otherwise). Its run completes when the upload ends after delivering the speedhunt's last ping
         (pings_per_speedhunt); one that ends without reaching anyone returns the pool joker armed for it.
-        liveUploadEnded (liveUploadId, endReason) is the Tool's stop, also of a penalty; endReason replaced (restarting with other
-        audiences) neither fails the live ping nor completes its run. A catch ends the member's uploads and the
-        relays to them, runEnded ends the target's live ping (runEnded). breakStarted (requestId; it carries no
+        liveUploadEnded (liveUploadId, endReason) is the Tool's stop, also of a penalty. A catch ends the member's
+        uploads and the relays to them, runEnded ends the target's live ping (runEnded). breakStarted (requestId; it carries no
         deadline: the break lasts the duration of the request's break joker from now, and a deadline property
         refuses the delivery with 400) starts the immediate break of a jokerBreak request that succeeds in the same
         delivery; an active
@@ -9289,8 +9367,11 @@ components:
         otherwise; their request completions, operations and joker uses commit with the ping. The Tool's one-off
         pings: a manual ping is path manual with the chosen audiences (an operator coordinate is a fake for them);
         a speedhunt static ping is path speedhunt with pingDelivered (mode static, source real) in onDelivered and
-        pingFailed in onNotDelivered; an operator fake is the same with a fake for the run's audiences, no real
-        audience, and source operatorFake; a request's ping adds the request's completion to both (succeeded in
+        pingFailed in onNotDelivered; an operator fake is the same with a fake for the hunters, no real
+        audience, and source operatorFake; path speedhunt names exactly the audience hunters, as real or as fake
+        audience (400 "A speedhunt ping goes to the hunters only" otherwise, API 25), and only this path has a
+        pingDelivered in its effects (400); a delivery with a pingDelivered on a member has no ping of that member on
+        another path (400); a request's ping adds the request's completion to both (succeeded in
         onDelivered, failed in onNotDelivered); a one-off hunter relay is path relay with its "Get hunter
         positions" joker use in onDelivered, or with the completion of the jokerHunterPositions request it
         fulfils, whose own joker its success uses; a jokerGroupHunterPing request is fulfilled the same way with path
@@ -10300,8 +10381,8 @@ components:
       type: object
       description: >-
         The caller's membership, whether the game runs (its game state; never whether a Tool is connected), whether
-        the timetable runs, the server time for countdowns, the role group names, a hash of the projection, both flags
-        and the group names (it changes only with what this member observes; members never see the session revision)
+        the timetable runs, the server time for countdowns, the role group names, a hash of the projection, both flags,
+        the own tracker and the group names (it changes only with what this member observes; members never see the session revision)
         and the role projection. A change
         of the game state or of the timetable execution toggle invalidates `game-status`. Changes that only some
         members' "Now" fields show (a manual or geofence live upload toward players or supporters, a live hunter
@@ -10321,6 +10402,11 @@ components:
           type: integer
         displayName:
           type: string
+        trackerId:
+          $ref: '#/components/schemas/Id'
+          description: >-
+            The device ID of the caller's own tracker (API 25), part of the hash; left out without one, and always
+            for spectators
         running:
           type: boolean
         timetableRunning:
@@ -10354,6 +10440,102 @@ components:
             - $ref: '#/components/schemas/GamePlayerView'
             - $ref: '#/components/schemas/GameHunterView'
             - $ref: '#/components/schemas/GameSpectatorView'
+    GameSentKind:
+      type: string
+      description: >-
+        silenthunt: a timetable ping. manual: a single ping by the operators. live: a live ping. outside: the live
+        ping outside the playing field. penalty: the live ping for an exceeded limit of transport and buildings.
+      enum: [silenthunt, manual, live, outside, penalty]
+    GameSentPlace:
+      type: object
+      description: The last location of an entry that these groups received
+      required: [audiences, sentAt, fixTime, latitude, longitude]
+      properties:
+        audiences:
+          type: array
+          minItems: 1
+          description: In the order hunters, players, supporters
+          items:
+            $ref: '#/components/schemas/GamePingAudience'
+        sentAt:
+          $ref: '#/components/schemas/Time'
+        fixTime:
+          $ref: '#/components/schemas/Time'
+          description: The time of the location; for a fake the time of sending
+        latitude:
+          type: number
+        longitude:
+          type: number
+        fake:
+          type: boolean
+          const: true
+          description: The groups received a faked location, whoever faked it; left out for the real one
+    GameSentPosition:
+      description: A location that these groups received
+      allOf:
+        - $ref: '#/components/schemas/GameSentPlace'
+        - type: object
+          required: [kind]
+          properties:
+            kind:
+              $ref: '#/components/schemas/GameSentKind'
+    GameSentEntry:
+      type: object
+      description: >-
+        A single ping, or a live ping (live true). Live pings of one kind to several groups that started together are
+        one entry, every penalty is an entry of its own.
+      required: [kind, live, startedAt, places]
+      properties:
+        kind:
+          $ref: '#/components/schemas/GameSentKind'
+        live:
+          type: boolean
+        startedAt:
+          $ref: '#/components/schemas/Time'
+          description: The time of sending, or the start of the live ping
+        endedAt:
+          $ref: '#/components/schemas/Time'
+          description: When a live ping ended for the last group; left out while it runs and for a single ping
+        places:
+          type: array
+          minItems: 1
+          description: The last place per group; more than one item only when groups received different ones
+          items:
+            $ref: '#/components/schemas/GameSentPlace'
+    GameSentPings:
+      type: object
+      required: [gameSessionId, memberId, serverTime, latest, entries, more]
+      properties:
+        gameSessionId:
+          $ref: '#/components/schemas/Id'
+        memberId:
+          $ref: '#/components/schemas/Id'
+        serverTime:
+          $ref: '#/components/schemas/Time'
+        latest:
+          type: array
+          description: >-
+            What each group received last, whatever the page; groups that received the same ping with the same
+            coordinates share an item
+          items:
+            $ref: '#/components/schemas/GameSentPosition'
+        entries:
+          type: array
+          description: Newest first by startedAt
+          items:
+            $ref: '#/components/schemas/GameSentEntry'
+        more:
+          type: boolean
+          description: Whether there are entries before the last one of this page
+    GameSentPositions:
+      type: object
+      required: [positions]
+      properties:
+        positions:
+          type: array
+          description: Ascending by sentAt
+          items:
+            $ref: '#/components/schemas/GameSentPosition'
     GameSpeedhuntProgress:
       type: object
       description: >-

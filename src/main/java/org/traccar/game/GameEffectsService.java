@@ -32,7 +32,7 @@ import java.util.Set;
  * server's ping engine from an intent. The one-off pings are intents of a delivery: a manual ping (path
  * {@code manual}), a speedhunt static ping (path {@code speedhunt} with {@code pingDelivered} in
  * {@code onDelivered} and {@code pingFailed} in {@code onNotDelivered}), an operator fake (the same with a
- * {@code fake} for the run's audiences and source {@code operatorFake}), a request's ping (its completion in
+ * {@code fake} for the hunters and source {@code operatorFake}), a request's ping (its completion in
  * {@code onDelivered} and {@code onNotDelivered}, so it commits with the ping) and a one-off hunter relay (path
  * {@code relay}, its joker use in {@code onDelivered}), which leaves a {@code tc_game_relays} row when it delivers. A
  * group hunter ping (path {@code groupRelay}, its request's completion in both branches) leaves one row per recipient.
@@ -146,6 +146,7 @@ public class GameEffectsService {
                 }
             }
         }
+        checkTargets(delivery);
         if (delivery.notifications() != null) {
             var input = delivery.notifications();
             GameNotificationService.generation(input.generation());
@@ -161,6 +162,33 @@ public class GameEffectsService {
                     || push.notificator() != null && !push.notificator().matches("[A-Za-z0-9_]{1,64}")
                     || push.alertId() != null && !push.alertId().matches("[A-Za-z0-9_-]{1,64}")) {
                 throw GameErrors.invalid("Invalid delivery push");
+            }
+        }
+    }
+
+    /**
+     * Refuses a delivery that counts a speedhunt ping on a member and also sends a ping of theirs on another path:
+     * that one would be the speedhunt ping, visible to the target and to other groups.
+     */
+    private static void checkTargets(Delivery delivery) {
+        List<GameOperation> operations = new ArrayList<>(list(delivery.operations()));
+        for (GamePingEngine.Intent intent : list(delivery.pings())) {
+            for (GamePingEngine.Effects effects : new GamePingEngine.Effects[] {intent.onDelivered(),
+                    intent.onNotDelivered()}) {
+                if (effects != null) {
+                    operations.addAll(effects.operationList());
+                }
+            }
+        }
+        Set<Long> targets = new LinkedHashSet<>();
+        for (GameOperation operation : operations) {
+            if (operation instanceof GameOperation.PingDelivered ping) {
+                targets.add(ping.targetMemberId());
+            }
+        }
+        for (GamePingEngine.Intent intent : list(delivery.pings())) {
+            if (!GamePingEngine.SPEEDHUNT.equals(intent.path()) && targets.contains(intent.sourceMemberId())) {
+                throw GameErrors.invalid("A delivery with a speedhunt ping has no other ping of its target");
             }
         }
     }

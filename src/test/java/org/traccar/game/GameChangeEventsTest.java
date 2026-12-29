@@ -66,9 +66,9 @@ abstract class GameChangeEventsTest extends GameTestBase {
                             "pingNumber", "runId", "actor"))),
             Map.entry("joker:returned", List.of(Set.of("joker", "reservationId", "overAllocated"), JOKER_OPTIONAL)),
             Map.entry("joker:used", List.of(Set.of("joker", "reservationId", "overAllocated"), JOKER_OPTIONAL)),
-            Map.entry("speedhunt:started", List.of(fields(PERSON, "runId", "audiences", "overAllocated"),
+            Map.entry("speedhunt:started", List.of(fields(PERSON, "runId", "overAllocated"),
                     Set.of("trackerId", "actor", "requestId", "limit"))),
-            Map.entry("speedhunt:ping", List.of(fields(PERSON, "runId", "pingNumber", "audiences", "source"),
+            Map.entry("speedhunt:ping", List.of(fields(PERSON, "runId", "pingNumber", "source"),
                     Set.of("trackerId", "limit", "requestId"))),
             Map.entry("speedhunt:ended", List.of(fields(PERSON, "runId", "outcome", "pings"),
                     Set.of("trackerId", "reason"))),
@@ -269,8 +269,8 @@ abstract class GameChangeEventsTest extends GameTestBase {
     }
 
     private static GameOperation.PingDelivered ping(GameMember target, int number, String source, Long request) {
-        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, source, true, false, false,
-                request, null, "Operator", true);
+        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, source, request, null,
+                "Operator", true);
     }
 
     private void stop(Game game) throws Exception {
@@ -602,7 +602,9 @@ abstract class GameChangeEventsTest extends GameTestBase {
         JsonNode started = events.getFirst().data();
         assertPerson(game.anna(), started);
         long run = started.get("runId").asLong();
-        assertEquals("[\"hunters\"]", started.get("audiences").toString());
+        assertEquals("The speedhunt on " + game.anna().displayName() + " started (by Operator).",
+                events.getFirst().message());
+        assertEquals("Speedhunt ping 1 of 3 of " + game.anna().displayName() + " sent.", events.getLast().message());
         assertEquals("Operator", started.get("actor").asText());
         assertEquals(3, started.get("limit").asInt());
         assertFalse(started.get("overAllocated").asBoolean());

@@ -33,6 +33,7 @@ import org.traccar.game.GamePushOutbox;
 import org.traccar.game.GameRequest;
 import org.traccar.game.GameRequestService;
 import org.traccar.game.GameResetService;
+import org.traccar.game.GameSentPositionService;
 import org.traccar.game.GameSessionService;
 import org.traccar.game.GameSettings;
 import org.traccar.game.GameSnapshotService;
@@ -114,7 +115,8 @@ public abstract class GameApiTest extends GameTestBase {
     @Override
     protected void createServices() throws Exception {
         services.addAll(List.of(permissions, storage, sessions, members, resources,
-                new GameStatusService(transactions), new GameSnapshotService(transactions, mapper),
+                new GameStatusService(transactions), new GameSentPositionService(transactions),
+                new GameSnapshotService(transactions, mapper),
                 new GameRequestService(transactions, mapper, publisher), new GameJokerService(transactions, publisher),
                 timetables = new GameTimetableService(transactions, mapper, publisher),
                 new GameDocumentService(transactions, mapper, cipher()), new GameLogService(transactions, publisher),
@@ -253,7 +255,7 @@ public abstract class GameApiTest extends GameTestBase {
     /** The status JSON without the caller's own identity. */
     private static JsonNode observable(JsonNode status) {
         ObjectNode copy = status.deepCopy();
-        copy.remove(List.of("memberId", "number", "displayName"));
+        copy.remove(List.of("memberId", "number", "displayName", "trackerId", "hash"));
         return copy;
     }
 
@@ -275,8 +277,8 @@ public abstract class GameApiTest extends GameTestBase {
     }
 
     private static GameOperation.PingDelivered ping(GameMember target, int number) {
-        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, GameState.REAL, true, true,
-                true, null, null, "Operator", true);
+        return new GameOperation.PingDelivered(target.id(), number, GameState.STATIC, GameState.REAL, null, null,
+                "Operator", true);
     }
 
     private JsonNode grant(long session, GameMember member, String type, int quantity) throws Exception {
@@ -288,8 +290,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(24), sessionsApi.capabilities());
-        assertEquals(24, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(25), sessionsApi.capabilities());
+        assertEquals(25, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -597,6 +599,75 @@ public abstract class GameApiTest extends GameTestBase {
 
     // Members -----------------------------------------------------------------------------------------------
 
+    private static GamePingEngine.Intent speedhunt(GameMember target, int number) {
+        return new GamePingEngine.Intent(GamePingEngine.SPEEDHUNT, target.id(), null, List.of("hunters"), null, null,
+                null, new GamePingEngine.Effects(List.of(ping(target, number)), null, null), null);
+    }
+
+    @Test
+    void playersAndSupportersReadTheirOwnPingsWithoutSpeedhuntPings() throws Exception {
+        Game game = game();
+        long session = game.session();
+        grant(session, null, GameJokerRepository.SPEEDHUNT, 2);
+        for (GameMember member : List.of(game.anna(), game.ben(), game.carl())) {
+            resources.addMirror(session, device(), member.id(), "hunter", null);
+            trackerPosition(member.trackerId(), 47.1, 8.5, T0.minusSeconds(2));
+        }
+        List<GamePingEngine.Intent> intents = new ArrayList<>();
+        for (GameMember member : List.of(game.anna(), game.carl())) {
+            intents.add(new GamePingEngine.Intent(GamePingEngine.MANUAL, member.id(), null, List.of("hunters"), null,
+                    null, null, null, null));
+            intents.add(new GamePingEngine.Intent(GamePingEngine.TIMETABLE, member.id(), null, null,
+                    new GamePingEngine.Fake(46.0, 7.0, List.of("hunters")), null, null, null, null));
+        }
+        for (List<GamePingEngine.Intent> pings : List.of(List.of(speedhunt(game.anna(), 1)), intents)) {
+            sessionsApi.applyEffects(session, HEADER, new GameEffectsService.Delivery("own-pings-" + ++deliveries,
+                    List.of(), pings, null, null, null, null, null));
+        }
+
+        String place = "\"audiences\": [\"hunters\"], \"sentAt\": \"" + T0 + "\", \"fixTime\": ";
+        String real = "{" + place + "\"" + T0.minusSeconds(2) + "\", \"latitude\": 47.1, \"longitude\": 8.5}";
+        String fake = place + "\"" + T0 + "\", \"latitude\": 46.0, \"longitude\": 7.0, \"fake\": true";
+        for (GameMember member : List.of(game.anna(), game.carl())) {
+            as(member);
+            Response response = statusApi.sent(null, null);
+            assertEquals("no-store", response.getHeaderString("Cache-Control"));
+            assertEquals(mapper.readTree("{\"gameSessionId\": " + session + ", \"memberId\": " + member.id()
+                    + ", \"serverTime\": \"" + T0 + "\", \"latest\": [{\"kind\": \"silenthunt\", " + fake + "}],"
+                    + " \"entries\": [{\"kind\": \"manual\", \"live\": false, \"startedAt\": \"" + T0
+                    + "\", \"places\": [" + real + "]}, {\"kind\": \"silenthunt\", \"live\": false, \"startedAt\": \""
+                    + T0 + "\", \"places\": [{" + fake + "}]}], \"more\": false}"),
+                    mapper.readTree(response.getEntity().toString()));
+            response = statusApi.sentPositions(T0.toString(), T0.toString());
+            assertEquals("no-store", response.getHeaderString("Cache-Control"));
+            JsonNode track = (JsonNode) response.getEntity();
+            assertEquals(Set.of("positions"), Set.copyOf(names(track)));
+            assertEquals(2, track.get("positions").size());
+            assertFalse(track.toString().contains("speedhunt"));
+        }
+        as(game.ben());
+        assertEquals(0, ((JsonNode) statusApi.sent(null, null).getEntity()).get("entries").size());
+        assertCode(400, () -> statusApi.sent(null, 101));
+        assertCode(400, () -> statusApi.sentPositions(null, null));
+        Set<String> refusals = new HashSet<>();
+        for (long user : List.of(game.hunter().userId(), game.spectator().userId(), operator)) {
+            caller = user;
+            for (Executable call : List.<Executable>of(() -> statusApi.sent(null, null),
+                    () -> statusApi.sentPositions(null, null))) {
+                WebApplicationException refused = assertThrows(WebApplicationException.class, call);
+                assertEquals(403, refused.getResponse().getStatus());
+                refusals.add(refused.getMessage());
+            }
+        }
+        assertEquals(1, refusals.size());
+    }
+
+    private static List<String> names(JsonNode node) {
+        List<String> result = new ArrayList<>();
+        node.fieldNames().forEachRemaining(result::add);
+        return result;
+    }
+
     @Test
     void membersGetTheirRoleProjectionAndATargetLooksLikeANonTarget() throws Exception {
         Game game = game();
@@ -650,9 +721,13 @@ public abstract class GameApiTest extends GameTestBase {
         assertNoPrivateFields(history);
         assertEquals(T0.toString(), history.path("runs").get(0).path("pings").get(0).path("sentAt").asText());
 
+        // The own tracker is part of the answer.
+        assertEquals(game.anna().trackerId(), anna.get("trackerId").asLong());
+
         // Accounts outside every game get 403 from every member endpoint.
         caller = user();
         for (Executable call : List.<Executable>of(statusApi::status, statusApi::speedhunt,
+                () -> statusApi.sent(null, null), () -> statusApi.sentPositions(null, null),
                 statusApi::speedhuntHistory, () -> requestsApi.list(0), jokersApi::own, timetableApi::timetable,
                 () -> notificationsApi.list(null, null, null, 0), proximityApi::circles, proximityApi::access,
                 () -> notificationsApi.shown(new GameNotificationResource.ShownRequest("alert", "phone")))) {

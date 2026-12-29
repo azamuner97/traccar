@@ -42,17 +42,19 @@ public final class GameStatus {
     }
 
     /**
-     * A member's status: the caller's own membership, whether the game runs (its game state, never whether a Tool
-     * is connected), whether the timetable runs ({@code timetableRunning}: its execution toggle is on and the game
-     * runs, so the server sends due timetable pings), the server time for countdowns, and the role projection.
+     * A member's status: the caller's own membership with their tracker ({@code trackerId}, left out without one),
+     * whether the game runs (its game state, never whether a Tool is connected), whether the timetable runs
+     * ({@code timetableRunning}: its execution toggle is on and the game runs, so the server sends due
+     * timetable pings), the server time for countdowns, and the role projection.
      * {@code groups} names each role's group (player, supporter, hunter; a role without one is absent), which members
-     * are labelled by ("Anarchist:in 2"). {@code hash} identifies the content of the projection, both flags and the
-     * group names (not the session revision, which members never see), so it changes only with what this member can
-     * observe.
+     * are labelled by ("Anarchist:in 2"). {@code hash} identifies the content of the projection, both flags, the
+     * tracker and the group names (not the session revision, which members never see), so it changes only with what
+     * this member can observe.
      */
     public record Status(long gameSessionId, long memberId, String role, int number, String displayName,
-                         boolean running, boolean timetableRunning, String serverTime, String hash,
-                         java.util.Map<String, String> groups, Projection status) {
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Long trackerId, boolean running,
+                         boolean timetableRunning, String serverTime, String hash, java.util.Map<String, String> groups,
+                         Projection status) {
     }
 
     /** One of the role projections. */

@@ -2423,4 +2423,90 @@
     </sql>
   </changeSet>
 
+  <!--
+    The ping log: every location that GamePositions wrote to a copy, one row per ping and receiving group, or member for
+    the positions of hunters. fixtime is the time of the location itself, while the copy carries the time of sending; a
+    fake counts as located when it was sent. fake says whose coordinate it was. firstid names the first row of the same
+    ping (null in that row), because one transaction can send several pings of a member with the same sentat. It has no
+    foreign key, so that a session's rows can be deleted in any order.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_sent_positions">
+    <createTable tableName="tc_game_sent_positions">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="sourcememberid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="destinationrole" type="VARCHAR(16)" />
+      <column name="destinationmemberid" type="BIGINT" />
+      <column name="path" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="liveuploadid" type="BIGINT" />
+      <column name="firstid" type="BIGINT" />
+      <column name="fake" type="VARCHAR(16)" />
+      <column name="latitude" type="DOUBLE"><constraints nullable="false" /></column>
+      <column name="longitude" type="DOUBLE"><constraints nullable="false" /></column>
+      <column name="fixtime" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="sentat" type="DATETIME(3)"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <!-- The newest ping per group, and a member's pings in a span of time. -->
+  <changeSet author="traccar-tool" id="idx_gm_sent_positions_role">
+    <createIndex tableName="tc_game_sent_positions" indexName="idx_gm_sent_positions_role">
+      <column name="gamesessionid" /><column name="sourcememberid" /><column name="destinationrole" />
+      <column name="path" /><column name="sentat" />
+    </createIndex>
+  </changeSet>
+  <!-- The last place of each live upload, and single pings (without a live upload) by time. -->
+  <changeSet author="traccar-tool" id="idx_gm_sent_positions_upload">
+    <createIndex tableName="tc_game_sent_positions" indexName="idx_gm_sent_positions_upload">
+      <column name="gamesessionid" /><column name="sourcememberid" /><column name="liveuploadid" />
+      <column name="path" /><column name="destinationrole" /><column name="sentat" />
+    </createIndex>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_sent_positions_session">
+    <addForeignKeyConstraint baseTableName="tc_game_sent_positions" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_sent_positions_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_sent_positions_source">
+    <addForeignKeyConstraint baseTableName="tc_game_sent_positions" baseColumnNames="gamesessionid,sourcememberid"
+      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_sent_positions_source" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_sent_positions_destination">
+    <addForeignKeyConstraint baseTableName="tc_game_sent_positions"
+      baseColumnNames="gamesessionid,destinationmemberid" referencedTableName="tc_game_session_members"
+      referencedColumnNames="gamesessionid,id" constraintName="fk_gm_sent_positions_destination" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_sent_positions_upload">
+    <addForeignKeyConstraint baseTableName="tc_game_sent_positions" baseColumnNames="gamesessionid,liveuploadid"
+      referencedTableName="tc_game_live_uploads" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_sent_positions_upload" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_sent_positions_destination">
+    <sql>
+      ALTER TABLE tc_game_sent_positions ADD CONSTRAINT ck_gm_sent_positions_destination
+        CHECK ((destinationrole IS NOT NULL AND destinationrole IN ('player', 'supporter', 'hunter')
+            AND destinationmemberid IS NULL)
+          OR (destinationrole IS NULL AND destinationmemberid IS NOT NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_sent_positions_fake">
+    <sql>
+      ALTER TABLE tc_game_sent_positions ADD CONSTRAINT ck_gm_sent_positions_fake
+        CHECK (fake IS NULL OR fake IN ('joker', 'operator'))
+    </sql>
+  </changeSet>
+
+  <!-- A speedhunt's pings go to the hunters only, so a speedhunt no longer stores its audiences. -->
+  <changeSet author="traccar-tool" id="tc_game_speedhunts-tohunters-drop">
+    <dropColumn tableName="tc_game_speedhunts" columnName="tohunters" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_speedhunts-toplayers-drop">
+    <dropColumn tableName="tc_game_speedhunts" columnName="toplayers" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_speedhunts-tosupporters-drop">
+    <dropColumn tableName="tc_game_speedhunts" columnName="tosupporters" />
+  </changeSet>
+
 </databaseChangeLog>

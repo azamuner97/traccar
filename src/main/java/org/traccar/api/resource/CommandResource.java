@@ -27,6 +27,7 @@ import org.traccar.api.ExtendedObjectResource;
 import org.traccar.command.CommandSender;
 import org.traccar.command.CommandSenderManager;
 import org.traccar.database.CommandsManager;
+import org.traccar.game.GameMirrorDevices;
 import org.traccar.helper.LogAction;
 import org.traccar.helper.model.DeviceUtil;
 import org.traccar.model.Command;
@@ -76,6 +77,9 @@ public class CommandResource extends ExtendedObjectResource<Command> {
     @Inject
     private CommandSenderManager commandSenderManager;
 
+    @Inject
+    private GameMirrorDevices mirrors;
+
     @Context
     private HttpServletRequest request;
 
@@ -117,6 +121,11 @@ public class CommandResource extends ExtendedObjectResource<Command> {
         }).toList();
     }
 
+    /** A command can put the device's {@code uniqueId} into its answer, which members must not learn of a mirror. */
+    private boolean refused(long deviceId) throws StorageException {
+        return permissionsService.notAdmin(getUserId()) && mirrors.contains(deviceId);
+    }
+
     @POST
     @Path("send")
     public Response send(Command entity, @QueryParam("groupId") long groupId) throws Exception {
@@ -135,6 +144,9 @@ public class CommandResource extends ExtendedObjectResource<Command> {
             var devices = DeviceUtil.getAccessibleDevices(storage, getUserId(), List.of(), List.of(groupId));
             List<QueuedCommand> queuedCommands = new ArrayList<>();
             for (Device device : devices) {
+                if (refused(device.getId())) {
+                    continue;
+                }
                 permissionsService.checkWritePermission(Device.class, getUserId(), device.getId());
                 Command command = QueuedCommand.fromCommand(entity).toCommand();
                 command.setDeviceId(device.getId());
@@ -148,6 +160,9 @@ public class CommandResource extends ExtendedObjectResource<Command> {
             }
         } else {
             permissionsService.checkWritePermission(Device.class, getUserId(), entity.getDeviceId());
+            if (refused(entity.getDeviceId())) {
+                throw new SecurityException("Device access denied");
+            }
             QueuedCommand queuedCommand = commandsManager.sendCommand(entity);
             if (queuedCommand != null) {
                 return Response.accepted(queuedCommand).build();

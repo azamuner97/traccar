@@ -11,8 +11,10 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.traccar.game.GameSentPositionService;
 import org.traccar.game.GameStatusService;
 
 /**
@@ -26,6 +28,9 @@ public class GameStatusResource extends GameApiResource {
 
     @Inject
     private GameStatusService status;
+
+    @Inject
+    private GameSentPositionService sent;
 
     @GET
     public JsonNode status() throws Exception {
@@ -45,6 +50,20 @@ public class GameStatusResource extends GameApiResource {
     public Response speedhunt() throws Exception {
         Long sessionId = administrator() ? null : caller().gameSessionId();
         return noStore(status.speedhunt(sessionId));
+    }
+
+    /** The pings of the signed-in player or supporter that other groups received, except speedhunt pings. */
+    @GET
+    @Path("sent")
+    public Response sent(@QueryParam("before") String before, @QueryParam("limit") Integer limit) throws Exception {
+        return noStore(sent.sent(getUserId(), before, limit));
+    }
+
+    /** The locations of those pings in a span of time, for the replay. */
+    @GET
+    @Path("sent/positions")
+    public Response sentPositions(@QueryParam("from") String from, @QueryParam("to") String to) throws Exception {
+        return noStore(sent.positions(getUserId(), from, to));
     }
 
 }
