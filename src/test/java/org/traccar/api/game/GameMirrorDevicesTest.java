@@ -46,6 +46,7 @@ import org.traccar.database.StatisticsManager;
 import org.traccar.game.GameMember;
 import org.traccar.game.GameMirrorDevices;
 import org.traccar.game.GameResource;
+import org.traccar.game.GameSignIns;
 import org.traccar.game.GameTestBase;
 import org.traccar.helper.SessionHelper;
 import org.traccar.model.AttributeMap;
@@ -547,7 +548,8 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
         var response = mock(HttpServletResponse.class);
         when(response.getWriter()).thenReturn(new PrintWriter(new StringWriter()));
         var chain = mock(FilterChain.class);
-        new MediaFilter(storage, mock(StatisticsManager.class), () -> new PermissionsService(storage))
+        new MediaFilter(storage, mock(StatisticsManager.class), () -> new PermissionsService(storage),
+                new GameSignIns(transactions))
                 .doFilter(request, response, chain);
         return !mockingDetails(chain).getInvocations().isEmpty();
     }
@@ -723,8 +725,9 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
     // WebSocket ---------------------------------------------------------------------------------------------
 
     /** A WebSocket of an account; what it sends is collected in {@code sent}. */
-    private void socket(long user, List<String> sent) {
-        var socket = new AsyncSocket(json, connections, storage, user);
+    private void socket(long user, List<String> sent) throws Exception {
+        var socket = new AsyncSocket(json, connections, storage, new GameSignIns(transactions), user,
+                GameSignIns.NONE);
         var remote = mock(Session.class);
         when(remote.isOpen()).thenReturn(true);
         doAnswer(call -> sent.add(call.getArgument(0))).when(remote).sendText(anyString(), any());

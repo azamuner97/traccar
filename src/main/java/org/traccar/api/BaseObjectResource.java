@@ -67,6 +67,11 @@ public abstract class BaseObjectResource<T extends BaseModel> extends BaseResour
         return entity;
     }
 
+    /** The columns an update writes. */
+    protected Columns updatedColumns(T entity) {
+        return new Columns.Exclude("id");
+    }
+
     @Path("{id}")
     @GET
     public Response getSingle(@PathParam("id") long id) throws StorageException {
@@ -143,7 +148,7 @@ public abstract class BaseObjectResource<T extends BaseModel> extends BaseResour
         permissionsService.checkEdit(getUserId(), entity, false, skipReadonly);
 
         storage.updateObject(entity, new Request(
-                new Columns.Exclude("id"),
+                updatedColumns(entity),
                 new Condition.Equals("id", entity.getId())));
         if (entity instanceof User user) {
             if (user.getHashedPassword() != null) {

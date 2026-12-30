@@ -44,13 +44,13 @@ import com.nimbusds.openid.connect.sdk.UserInfoResponse;
 import com.nimbusds.openid.connect.sdk.claims.UserInfo;
 import com.nimbusds.openid.connect.sdk.op.OIDCProviderMetadata;
 import jakarta.servlet.http.HttpServletRequest;
+import org.traccar.api.security.LoginResult;
 import org.traccar.api.security.LoginService;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
 import org.traccar.helper.LogAction;
 import org.traccar.helper.SessionHelper;
 import org.traccar.helper.WebHelper;
-import org.traccar.model.User;
 import org.traccar.storage.StorageException;
 
 import java.io.IOException;
@@ -189,10 +189,11 @@ public class OpenIdProvider {
             throw new GeneralSecurityException("Your OpenID Groups do not permit access");
         }
 
-        User user = loginService.login(
-                userInfo.getEmailAddress(), userInfo.getName(), administrator).getUser();
+        LoginResult loginResult = loginService.login(
+                userInfo.getEmailAddress(), userInfo.getName(), administrator);
 
-        SessionHelper.userLogin(actionLogger, request, user, null);
+        SessionHelper.userLogin(
+                actionLogger, request, loginResult.getUser(), null, loginResult.getSignInsFrom());
 
         return baseUrl.resolve("?openid=success");
     }

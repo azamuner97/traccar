@@ -2637,4 +2637,79 @@
     </sql>
   </changeSet>
 
+  <!--
+    People: the permanent accounts of those who play, ordinary Traccar users that only an invitation creates. Each
+    sign-in, a token as well as an HTTP session, keeps the value that signinsfrom had when it was made, and ends when
+    the value changes: with a new password and when the person is blocked. Blocked is Traccar's tc_users.disabled. No
+    session owns these rows.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_people">
+    <createTable tableName="tc_game_people">
+      <column name="userid" type="INT">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_people" nullable="false" />
+      </column>
+      <column name="createdat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="createdby" type="INT" />
+      <column name="signinsfrom" type="DATETIME(3)"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_people_user">
+    <addForeignKeyConstraint baseTableName="tc_game_people" baseColumnNames="userid"
+      referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_people_user"
+      onDelete="CASCADE" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_people_creator">
+    <addForeignKeyConstraint baseTableName="tc_game_people" baseColumnNames="createdby"
+      referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_people_creator"
+      onDelete="SET NULL" />
+  </changeSet>
+
+  <!--
+    Invitations for new accounts, and codes for a new password of the person userid. codehash is the SHA-256 of the
+    code, which is shown once. No CHECK says that exactly the password codes have a person, because deleting the
+    person deletes them.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_invitations">
+    <createTable tableName="tc_game_invitations">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" />
+      </column>
+      <column name="codehash" type="VARCHAR(64)"><constraints nullable="false" /></column>
+      <column name="kind" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="userid" type="INT" />
+      <column name="uses" type="INT"><constraints nullable="false" /></column>
+      <column name="maxuses" type="INT"><constraints nullable="false" /></column>
+      <column name="expiresat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="revokedat" type="DATETIME(3)" />
+      <column name="createdat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="createdby" type="INT" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_invitations_code">
+    <addUniqueConstraint tableName="tc_game_invitations" columnNames="codehash"
+      constraintName="uq_gm_invitations_code" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_invitations_user">
+    <addForeignKeyConstraint baseTableName="tc_game_invitations" baseColumnNames="userid"
+      referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_invitations_user"
+      onDelete="CASCADE" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_invitations_creator">
+    <addForeignKeyConstraint baseTableName="tc_game_invitations" baseColumnNames="createdby"
+      referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_invitations_creator"
+      onDelete="SET NULL" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_invitations_kind">
+    <sql>
+      ALTER TABLE tc_game_invitations ADD CONSTRAINT ck_gm_invitations_kind
+        CHECK (kind = 'account' OR (kind = 'password' AND maxuses = 1))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_invitations_uses">
+    <sql>
+      ALTER TABLE tc_game_invitations ADD CONSTRAINT ck_gm_invitations_uses
+        CHECK (uses &gt;= 0 AND maxuses &gt;= 1 AND uses &lt;= maxuses)
+    </sql>
+  </changeSet>
+
 </databaseChangeLog>

@@ -90,7 +90,8 @@ public class OidcResource extends BaseResource {
         }
 
         String code = sessionManager.issueCode(
-                getUserId(), clientId, target, scope, nonce, codeChallenge, codeChallengeMethod);
+                getUserId(), getPrincipal().getSignInsFrom(), clientId, target,
+                scope, nonce, codeChallenge, codeChallengeMethod);
 
         UriBuilder redirectBuilder = UriBuilder.fromUri(target).queryParam("code", code);
         if (state != null) {
@@ -131,7 +132,7 @@ public class OidcResource extends BaseResource {
             throw new WebApplicationException(Response.Status.BAD_REQUEST);
         }
 
-        String token = tokenManager.generateToken(authCode.userId());
+        String token = tokenManager.generateToken(authCode.userId(), null, authCode.signInsFrom());
         TokenManager.TokenData tokenData = tokenManager.decodeToken(token);
         long expiresIn = Math.max(0, (tokenData.getExpiration().getTime() - System.currentTimeMillis()) / 1000);
         Set<String> scopes = sessionManager.parseScopes(authCode.scope());

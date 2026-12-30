@@ -105,6 +105,12 @@ tags:
     description: The notification journal, keyed by game session
   - name: Game Proximity
     description: Participant proximity grants and circles, keyed by game session; no generation
+  - name: Game People
+    description: >-
+      Permanent accounts of those who play, and the invitations that create them. A person is an ordinary Traccar
+      user without rights in Traccar and never an administrator. Everything but checking and accepting a code is for
+      operators; nothing here needs the controller lease. Operators are told of changes over /api/socket with the
+      topic game-people.
   - name: Game Controller
     description: >-
       Server-wide controller lease for Traccar Tool (administrators only). Fenced requests carry the current
@@ -1084,6 +1090,9 @@ paths:
         '200':
           description: OK
           content: {}
+        '409':
+          description: A person, who needs a password code of the operator (/game-people/{id}/password-code)
+          content: {}
         '404':
           description: User not found
           content: {}
@@ -1602,8 +1611,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        '401':
+          description: The token is not valid, the account is disabled, or the sign-in of a person has ended
+          content: {}
         '404':
-          description: Not found
+          description: Not signed in
           content: {}
     post:
       operationId: postSession
@@ -1894,6 +1906,9 @@ paths:
         '400':
           description: Bad request
           content: {}
+        '409':
+          description: The name, password, rights or blocking of a person, which only /game-people changes
+          content: {}
     delete:
       operationId: deleteUsersId
       summary: Delete a User
@@ -1908,6 +1923,9 @@ paths:
       responses:
         '204':
           description: No Content
+          content: {}
+        '409':
+          description: A person, whom only /game-people deletes
           content: {}
         '401':
           description: Unauthorized
@@ -6456,6 +6474,295 @@ paths:
                   $ref: '#/components/schemas/GameProximityAccess'
         '403':
           $ref: '#/components/responses/NoMembership'
+  /game-people:
+    get:
+      operationId: getGamePeople
+      summary: All people by name, with the sessions they are in
+      tags: [Game People]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GamePerson'
+              example:
+                - id: 44
+                  name: Mattia
+                  blocked: false
+                  createdAt: '2026-12-30T18:04:11.250Z'
+                  sessions:
+                    - {id: 7, name: Manhunt January, phase: prepared, role: player, number: 1}
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /game-people/{id}:
+    parameters:
+      - $ref: '#/components/parameters/GamePersonId'
+    put:
+      operationId: renameGamePerson
+      summary: Renames a person, for signing in and for display
+      description: The person stays signed in, and the names in sessions stay as they are.
+      tags: [Game People]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GamePersonName'
+            example: {name: Mattia B.}
+      responses:
+        '200':
+          $ref: '#/components/responses/Person'
+        '400':
+          description: nameInvalid, or no body (plain text)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePeopleRefusal'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/UnknownPerson'
+        '409':
+          description: nameTaken
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePeopleRefusal'
+    delete:
+      operationId: deleteGamePerson
+      summary: Deletes a person with the account
+      description: Refused while the person is in a prepared or open session. Closed sessions keep the name.
+      tags: [Game People]
+      responses:
+        '204':
+          description: Deleted
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/UnknownPerson'
+        '409':
+          description: inSessions, with the names of the sessions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePeopleRefusal'
+              example:
+                code: inSessions
+                message: This person takes part in Manhunt January. Take the person out first, or block them instead.
+                messageDe: >-
+                  Diese Person macht mit bei Manhunt January. Nimm sie zuerst heraus oder sperre sie stattdessen.
+                sessions: [Manhunt January]
+  /game-people/{id}/block:
+    parameters:
+      - $ref: '#/components/parameters/GamePersonId'
+    post:
+      operationId: blockGamePerson
+      summary: Blocks a person at once
+      description: >-
+        Ends all sign-ins (HTTP sessions, tokens and WebSockets, which close with 1008), refuses new ones with 401, and
+        revokes an open password code. The person gets no pushes, but stays in their sessions. Blocking a blocked
+        person changes nothing they notice.
+      tags: [Game People]
+      responses:
+        '200':
+          $ref: '#/components/responses/Person'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/UnknownPerson'
+  /game-people/{id}/unblock:
+    parameters:
+      - $ref: '#/components/parameters/GamePersonId'
+    post:
+      operationId: unblockGamePerson
+      summary: Lets a person sign in again
+      description: The sign-ins that blocking ended stay ended; the password is the same.
+      tags: [Game People]
+      responses:
+        '200':
+          $ref: '#/components/responses/Person'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/UnknownPerson'
+  /game-people/{id}/password-code:
+    parameters:
+      - $ref: '#/components/parameters/GamePersonId'
+    post:
+      operationId: createGamePasswordCode
+      summary: A code with which the person chooses a new password
+      description: Valid for 24 hours and once. An older code of the person is revoked.
+      tags: [Game People]
+      responses:
+        '200':
+          $ref: '#/components/responses/InvitationCode'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/UnknownPerson'
+        '409':
+          description: blocked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePeopleRefusal'
+  /game-invitations:
+    get:
+      operationId: getGameInvitations
+      summary: All invitations and password codes, the newest first, without their codes
+      tags: [Game People]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GameInvitation'
+              example:
+                - id: 12
+                  kind: account
+                  personId: null
+                  personName: null
+                  state: open
+                  uses: 3
+                  maxUses: 30
+                  createdAt: '2026-12-30T18:00:00.000Z'
+                  expiresAt: '2027-01-06T18:00:00.000Z'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createGameInvitation
+      summary: Invites up to maxUses people with one code
+      description: >-
+        Valid for 7 days. The address for the people is https://<server>/invite#<code>; what follows # reaches no
+        server and no log.
+      tags: [Game People]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameInvitationInput'
+            example: {maxUses: 30}
+      responses:
+        '200':
+          $ref: '#/components/responses/InvitationCode'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: registrationOpen, while Traccar lets anybody register
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePeopleRefusal'
+  /game-invitations/{id}:
+    delete:
+      operationId: revokeGameInvitation
+      summary: Revokes an invitation or a password code
+      description: The accounts it created stay. Revoking again changes nothing.
+      tags: [Game People]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '204':
+          description: Revoked
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Unknown invitation
+  /game-invitations/check:
+    post:
+      operationId: checkGameInvitation
+      summary: What a code is for, without using it
+      description: Needs no sign-in. Spaces around the code and small letters do not matter.
+      tags: [Game People]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameInvitationCheckInput'
+            example: {code: MZXW6YTBOI2GEZDGN5XWKZLNOB2HK3DM}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameInvitationCheck'
+              examples:
+                account:
+                  value: {kind: account, name: null, expiresAt: '2027-01-06T18:00:00.000Z'}
+                password:
+                  value: {kind: password, name: Mattia, expiresAt: '2026-12-31T18:00:00.000Z'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/InvalidCode'
+        '409':
+          description: expired or used
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePeopleRefusal'
+  /game-invitations/accept:
+    post:
+      operationId: acceptGameInvitation
+      summary: Creates the account, or sets the new password, and signs the person in
+      description: >-
+        Needs no sign-in, and signs in like POST /session, with an HTTP session. Refusals use nothing of the code up. A
+        new password ends all other sign-ins of the person: HTTP sessions, tokens and WebSockets.
+      tags: [Game People]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameInvitationAccept'
+            examples:
+              account:
+                value: {code: MZXW6YTBOI2GEZDGN5XWKZLNOB2HK3DM, name: Mattia, password: example-password}
+              password:
+                value: {code: MZXW6YTBOI2GEZDGN5XWKZLNOB2HK3DM, password: example-password}
+      responses:
+        '200':
+          description: The signed-in user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          description: nameInvalid or passwordInvalid, or an unreadable body (plain text)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePeopleRefusal'
+        '404':
+          $ref: '#/components/responses/InvalidCode'
+        '409':
+          description: expired, used or nameTaken
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePeopleRefusal'
+              example:
+                code: nameTaken
+                message: This name is already taken.
+                messageDe: Diesen Namen gibt es schon.
   /game-controller:
     get:
       operationId: getGameController
@@ -6600,6 +6907,31 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/GameMemberRefusal'
+    Person:
+      description: The person after the change
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GamePerson'
+    UnknownPerson:
+      description: No person has this ID (administrators and other Traccar users are not people)
+    InvitationCode:
+      description: The new code, which no other call answers again
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GameInvitationCode'
+          example:
+            id: 12
+            code: MZXW6YTBOI2GEZDGN5XWKZLNOB2HK3DM
+            expiresAt: '2027-01-06T18:00:00.000Z'
+            maxUses: 30
+    InvalidCode:
+      description: invalid; the code is unknown or was revoked, or the person may not sign in
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GamePeopleRefusal'
     Refused:
       description: The change would let a hunter see a real participant tracker
     TransportRefused:
@@ -8931,6 +9263,162 @@ components:
         detail:
           type: [string, 'null']
           description: For operators only
+    GamePerson:
+      type: object
+      required: [id, name, blocked, createdAt, sessions]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: The ID of the Traccar account
+        name:
+          type: string
+          description: The name for signing in and for display; a session can show another one
+        blocked:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        sessions:
+          type: array
+          description: The sessions in which the person is an active member, by name
+          items:
+            $ref: '#/components/schemas/GamePersonSession'
+    GamePersonSession:
+      type: object
+      required: [id, name, phase, role, number]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        phase:
+          type: string
+          enum: [prepared, open, closed]
+        role:
+          type: string
+          enum: [player, supporter, hunter, spectator]
+        number:
+          type: integer
+    GamePersonName:
+      type: object
+      required: [name]
+      properties:
+        name:
+          $ref: '#/components/schemas/GamePersonNameText'
+    GamePersonNameText:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: >-
+        Any letters, digits, signs and single spaces. Spaces around it are cut off. Control and invisible characters
+        are refused, and so is a name that another account of the server has, ignoring case.
+    GameInvitation:
+      type: object
+      required: [id, kind, personId, personName, state, uses, maxUses, createdAt, expiresAt]
+      properties:
+        id:
+          type: integer
+          format: int64
+        kind:
+          type: string
+          enum: [account, password]
+        personId:
+          type: [integer, 'null']
+          format: int64
+          description: Whose password code it is
+        personName:
+          type: [string, 'null']
+        state:
+          type: string
+          enum: [open, used, expired, revoked]
+          description: used means that nothing is left
+        uses:
+          type: integer
+        maxUses:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+    GameInvitationInput:
+      type: object
+      required: [maxUses]
+      properties:
+        maxUses:
+          type: integer
+          minimum: 1
+          maximum: 1000
+    GameInvitationCode:
+      type: object
+      required: [id, code, expiresAt, maxUses]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: For revoking it
+        code:
+          type: string
+          pattern: '^[A-Z2-7]{32}$'
+        expiresAt:
+          type: string
+          format: date-time
+        maxUses:
+          type: integer
+    GameInvitationCheckInput:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+    GameInvitationCheck:
+      type: object
+      required: [kind, name, expiresAt]
+      properties:
+        kind:
+          type: string
+          enum: [account, password]
+        name:
+          type: [string, 'null']
+          description: The person who gets a new password; null for a new account
+        expiresAt:
+          type: string
+          format: date-time
+    GameInvitationAccept:
+      type: object
+      required: [code, password]
+      properties:
+        code:
+          type: string
+        name:
+          description: Required for a new account, ignored for a new password
+          allOf:
+            - $ref: '#/components/schemas/GamePersonNameText'
+        password:
+          type: string
+          format: password
+          minLength: 8
+    GamePeopleRefusal:
+      type: object
+      required: [code, message, messageDe]
+      properties:
+        code:
+          type: string
+          enum: [invalid, expired, used, nameTaken, nameInvalid, passwordInvalid, inSessions, blocked, registrationOpen]
+        message:
+          type: string
+          description: The reason in English
+        messageDe:
+          type: string
+          description: The reason in German
+        sessions:
+          type: array
+          description: Only with inSessions, the names of the sessions
+          items:
+            type: string
     GameMemberRefusal:
       type: object
       required: [message]
@@ -11599,6 +12087,14 @@ components:
           $ref: '#/components/schemas/Time'
 
   parameters:
+    GamePersonId:
+      name: id
+      in: path
+      required: true
+      description: The ID of the person's Traccar account
+      schema:
+        type: integer
+        format: int64
     GameControllerEpoch:
       name: X-Game-Controller-Epoch
       in: header

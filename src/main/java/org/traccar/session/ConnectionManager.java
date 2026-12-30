@@ -632,6 +632,8 @@ public class ConnectionManager implements BroadcastInterface {
         /** Sends {@code {"gameEvents": [...]}}; administrators only. */
         default void onGameEvents(java.util.List<org.traccar.game.GameEvent> events) { }
         default void onUpdateDeviceAccess() { }
+        /** Sign-ins of the account ended; closes the connection if its own is among them. */
+        default void onSignInsEnded() { }
         void onKeepalive();
         void onUpdateDevice(Device device);
         void onUpdatePosition(Position position);
@@ -660,6 +662,11 @@ public class ConnectionManager implements BroadcastInterface {
     /** Whether the user has an open app or browser page: a WebSocket connection. */
     public synchronized boolean connected(long userId) {
         return listeners.containsKey(userId);
+    }
+
+    /** Closes the account's connections whose sign-in no longer counts. */
+    public synchronized void closeEndedSignIns(long userId) {
+        List.copyOf(listeners.getOrDefault(userId, Set.of())).forEach(UpdateListener::onSignInsEnded);
     }
 
     public synchronized void removeListener(long userId, UpdateListener listener) {

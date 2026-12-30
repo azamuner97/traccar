@@ -18,6 +18,7 @@ package org.traccar.api.signature;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.binary.Base64;
+import org.traccar.game.GameSignIns;
 import org.traccar.model.RevokedToken;
 import org.traccar.storage.Storage;
 import org.traccar.storage.StorageException;
@@ -41,6 +42,7 @@ public class TokenManager {
     private final ObjectMapper objectMapper;
     private final CryptoManager cryptoManager;
     private final Storage storage;
+    private final GameSignIns signIns;
 
     private final SecureRandom random = new SecureRandom();
 
@@ -51,6 +53,8 @@ public class TokenManager {
         private long userId;
         @JsonProperty("e")
         private Date expiration;
+        @JsonProperty("s")
+        private long signInsFrom;
 
         public long getId() {
             return id;
@@ -63,23 +67,38 @@ public class TokenManager {
         public Date getExpiration() {
             return expiration;
         }
+
+        public long getSignInsFrom() {
+            return signInsFrom;
+        }
     }
 
     @Inject
-    public TokenManager(ObjectMapper objectMapper, CryptoManager cryptoManager, Storage storage) {
+    public TokenManager(
+            ObjectMapper objectMapper, CryptoManager cryptoManager, Storage storage, GameSignIns signIns) {
         this.objectMapper = objectMapper;
         this.cryptoManager = cryptoManager;
         this.storage = storage;
+        this.signIns = signIns;
     }
 
     public String generateToken(long userId) throws IOException, GeneralSecurityException, StorageException {
         return generateToken(userId, null);
     }
 
+    /** A token that is a sign-in of its own, made by the server. */
     public String generateToken(
             long userId, Date expiration) throws IOException, GeneralSecurityException, StorageException {
+        return generateToken(userId, expiration, signIns.current(userId));
+    }
+
+    /** A token made from a sign-in: it ends with that one ({@link GameSignIns}). */
+    public String generateToken(
+            long userId, Date expiration, long signInsFrom)
+            throws IOException, GeneralSecurityException, StorageException {
         TokenData data = new TokenData();
         data.userId = userId;
+        data.signInsFrom = signInsFrom;
         data.id = random.nextLong() & Long.MAX_VALUE;
         if (expiration != null) {
             data.expiration = expiration;
@@ -94,6 +113,9 @@ public class TokenManager {
         TokenData data = decodeToken(token);
         if (data.expiration.before(new Date())) {
             throw new SecurityException("Token has expired");
+        }
+        if (!signIns.valid(data.userId, data.signInsFrom)) {
+            throw new SecurityException("Sign-in has ended");
         }
         var revoked = storage.getObject(RevokedToken.class, new Request(
                 new Columns.All(), new Condition.Equals("id", data.getId())));

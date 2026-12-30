@@ -18,11 +18,15 @@ package org.traccar.api.resource;
 import com.warrenstrange.googleauth.GoogleAuthenticator;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.core.Context;
 import org.traccar.api.BaseObjectResource;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
+import org.traccar.game.GameErrors;
+import org.traccar.game.GamePeopleService;
+import org.traccar.game.GameSignIns;
 import org.traccar.helper.LogAction;
 import org.traccar.helper.SessionHelper;
 import org.traccar.helper.model.UserUtil;
@@ -61,6 +65,9 @@ public class UserResource extends BaseObjectResource<User> {
 
     @Inject
     private LogAction actionLogger;
+
+    @Inject
+    private GameSignIns signIns;
 
     @Context
     private HttpServletRequest request;
@@ -141,9 +148,36 @@ public class UserResource extends BaseObjectResource<User> {
         return Response.ok(entity).build();
     }
 
+    /** Leaves out what only the game's people change, so an edit that meets such a change cannot undo it. */
+    @Override
+    protected Columns updatedColumns(User entity) {
+        return signIns.person(entity.getId())
+                ? new Columns.Exclude(GamePeopleService.OWNED) : super.updatedColumns(entity);
+    }
+
+    /** The name, password, rights and blocking of a person are changed in the game's people only. */
+    @Override
+    @Path("{id}")
+    @PUT
+    public Response update(@PathParam("id") long id, User entity) throws Exception {
+        if (signIns.person(id)) {
+            permissionsService.checkWritePermission(User.class, getUserId(), id);
+            User before = storage.getObject(User.class, new Request(
+                    new Columns.All(), new Condition.Equals("id", id)));
+            if (before != null && GamePeopleService.ownsChange(before, entity)) {
+                throw GameErrors.conflict("Change this person with /api/game-people");
+            }
+        }
+        return super.update(id, entity);
+    }
+
     @Path("{id}")
     @DELETE
     public Response remove(@PathParam("id") long id) throws Exception {
+        if (signIns.person(id)) {
+            permissionsService.checkWritePermission(User.class, getUserId(), id);
+            throw GameErrors.conflict("Delete this person with /api/game-people");
+        }
         Response response = super.remove(id);
         if (getUserId() == id) {
             request.getSession().removeAttribute(SessionHelper.USER_ID_KEY);

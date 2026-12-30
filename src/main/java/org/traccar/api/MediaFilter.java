@@ -19,6 +19,7 @@ package org.traccar.api;
 import com.google.inject.Provider;
 import org.traccar.api.security.PermissionsService;
 import org.traccar.database.StatisticsManager;
+import org.traccar.game.GameSignIns;
 import org.traccar.helper.SessionHelper;
 import org.traccar.model.Device;
 import org.traccar.storage.Storage;
@@ -45,14 +46,16 @@ public class MediaFilter implements Filter {
     private final Storage storage;
     private final StatisticsManager statisticsManager;
     private final Provider<PermissionsService> permissionsServiceProvider;
+    private final GameSignIns signIns;
 
     @Inject
     public MediaFilter(
             Storage storage, StatisticsManager statisticsManager,
-            Provider<PermissionsService> permissionsServiceProvider) {
+            Provider<PermissionsService> permissionsServiceProvider, GameSignIns signIns) {
         this.storage = storage;
         this.statisticsManager = statisticsManager;
         this.permissionsServiceProvider = permissionsServiceProvider;
+        this.signIns = signIns;
     }
 
     @Override
@@ -65,6 +68,9 @@ public class MediaFilter implements Filter {
             if (SessionHelper.isSessionOriginValid((HttpServletRequest) request)) {
                 HttpSession session = ((HttpServletRequest) request).getSession(false);
                 userId = (Long) session.getAttribute(SessionHelper.USER_ID_KEY);
+                if (userId != null && !signIns.valid(userId, SessionHelper.signInsFrom(session))) {
+                    userId = null;
+                }
                 if (userId != null) {
                     statisticsManager.registerRequest(userId);
                 }

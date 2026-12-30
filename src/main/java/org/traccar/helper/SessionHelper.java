@@ -16,6 +16,7 @@
 package org.traccar.helper;
 
 import io.netty.handler.codec.http.HttpHeaderNames;
+import org.traccar.game.GameSignIns;
 import org.traccar.model.User;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -29,12 +30,16 @@ public final class SessionHelper {
     public static final String USER_ID_KEY = "userId";
     public static final String EXPIRATION_KEY = "expiration";
     public static final String ORIGIN_KEY = "origin";
+    private static final String SIGN_INS_FROM_KEY = "signInsFrom";
 
     private SessionHelper() {}
 
-    public static void userLogin(LogAction actionLogger, HttpServletRequest request, User user, Date expiration) {
+    /** Signs a user in; {@code signInsFrom} is what the sign-in carries so that it can be ended. */
+    public static void userLogin(
+            LogAction actionLogger, HttpServletRequest request, User user, Date expiration, long signInsFrom) {
         request.getSession().invalidate();
         request.getSession().setAttribute(USER_ID_KEY, user.getId());
+        request.getSession().setAttribute(SIGN_INS_FROM_KEY, signInsFrom);
 
         if (expiration != null) {
             request.getSession().setAttribute(EXPIRATION_KEY, expiration);
@@ -46,6 +51,12 @@ public final class SessionHelper {
         }
 
         actionLogger.login(request, user.getId());
+    }
+
+    /** What the sign-in of a session carries ({@link GameSignIns}). */
+    public static long signInsFrom(HttpSession session) {
+        Long value = (Long) session.getAttribute(SIGN_INS_FROM_KEY);
+        return value != null ? value : GameSignIns.NONE;
     }
 
     public static boolean isSessionOriginValid(HttpServletRequest request) {

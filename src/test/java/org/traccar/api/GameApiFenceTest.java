@@ -229,7 +229,10 @@ public class GameApiFenceTest {
         for (String write : List.of("POST game-requests", "POST game-requests/9/cancel",
                 "POST game-jokers/reservations/4/cancel", "POST game-sessions/6/events/test",
                 "POST game-controller/release", "GET game-sessions/5/snapshot", "GET game-status",
-                "POST game-notifications/shown", "POST game-notifications/language")) {
+                "POST game-notifications/shown", "POST game-notifications/language",
+                "PUT game-people/9", "DELETE game-people/9", "POST game-people/9/block",
+                "POST game-people/9/unblock", "POST game-people/9/password-code", "POST game-invitations",
+                "DELETE game-invitations/4", "POST game-invitations/check", "POST game-invitations/accept")) {
             assertFalse(fenced(write), write);
         }
     }

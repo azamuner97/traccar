@@ -10,9 +10,11 @@ import jakarta.ws.rs.Path;
 import org.junit.jupiter.api.Test;
 import org.traccar.game.GameErrors;
 import org.traccar.game.GameEvent;
+import org.traccar.game.GameInvitationService;
 import org.traccar.game.GameJokerService;
 import org.traccar.game.GameLogService;
 import org.traccar.game.GameOperation;
+import org.traccar.game.GamePeopleService;
 import org.traccar.game.GamePlayingField;
 import org.traccar.game.GamePlayingFieldService;
 import org.traccar.game.GameProximityService;
@@ -49,7 +51,7 @@ public class GameApiContractTest {
     private static final List<Class<?>> RESOURCES = List.of(GameSessionResource.class, GameStatusResource.class,
             GameRequestResource.class, GameJokerResource.class, GameTimetableResource.class,
             GameNotificationResource.class, GameProximityResource.class, GameControllerResource.class,
-            GameTransportResource.class);
+            GameTransportResource.class, GamePeopleResource.class, GameInvitationResource.class);
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> spec() throws Exception {
@@ -271,6 +273,21 @@ public class GameApiContractTest {
         Set<String> types = new TreeSet<>(GameTransport.TYPES);
         types.add(GameSettings.OPEN_REMINDER);
         assertEquals(types, documented(spec, "GameTransportSettings"));
+    }
+
+    @Test
+    void peopleAndInvitationsHaveTheDocumentedProperties() throws Exception {
+        Map<String, Object> spec = spec();
+        Map<String, Class<?>> schemas = Map.of(
+                "GamePerson", GamePeopleService.Person.class,
+                "GamePersonName", GamePeopleResource.NameRequest.class,
+                "GameInvitation", GameInvitationService.Invitation.class,
+                "GameInvitationInput", GameInvitationResource.InviteRequest.class,
+                "GameInvitationCode", GameInvitationService.Created.class,
+                "GameInvitationCheck", GameInvitationService.Check.class,
+                "GameInvitationAccept", GameInvitationResource.AcceptRequest.class);
+        schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));
+        assertEquals(properties(GamePeopleService.Session.class), documented(spec, "GamePersonSession"));
     }
 
     @Test

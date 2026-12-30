@@ -18,6 +18,7 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.traccar.api.BaseResource;
+import org.traccar.api.security.ServiceAccountUser;
 import org.traccar.game.GameControllerService;
 import org.traccar.game.GameMember;
 import org.traccar.game.GameMemberService;
@@ -112,6 +113,11 @@ public abstract class GameApiResource extends BaseResource {
     /** The caller's member; 403 when the account takes part in no game. */
     protected GameMember caller() throws Exception {
         return members.caller(getUserId());
+    }
+
+    /** The operator's account for a reference, or null for the service account, which has no row. */
+    protected Long account() {
+        return getUserId() == ServiceAccountUser.ID ? null : getUserId();
     }
 
     /** The operator's name for ledgers and logs: the account's name, or its email. */

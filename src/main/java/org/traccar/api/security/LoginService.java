@@ -20,6 +20,7 @@ import org.traccar.api.signature.TokenManager;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
 import org.traccar.database.LdapProvider;
+import org.traccar.game.GameSignIns;
 import org.traccar.helper.DataConverter;
 import org.traccar.helper.model.UserUtil;
 import org.traccar.model.Server;
@@ -45,6 +46,7 @@ public class LoginService {
     private final Config config;
     private final Storage storage;
     private final TokenManager tokenManager;
+    private final GameSignIns signIns;
     private final LdapProvider ldapProvider;
 
     private final String serviceAccountToken;
@@ -54,10 +56,12 @@ public class LoginService {
 
     @Inject
     public LoginService(
-            Config config, Storage storage, TokenManager tokenManager, @Nullable LdapProvider ldapProvider) {
+            Config config, Storage storage, TokenManager tokenManager, GameSignIns signIns,
+            @Nullable LdapProvider ldapProvider) {
         this.storage = storage;
         this.config = config;
         this.tokenManager = tokenManager;
+        this.signIns = signIns;
         this.ldapProvider = ldapProvider;
         serviceAccountToken = config.getString(Keys.WEB_SERVICE_ACCOUNT_TOKEN);
         forceLdap = config.getBoolean(Keys.LDAP_FORCE);
@@ -81,7 +85,7 @@ public class LoginService {
 
     public LoginResult login(String token) throws StorageException, GeneralSecurityException, IOException {
         if (serviceAccountToken != null && serviceAccountToken.equals(token)) {
-            return new LoginResult(new ServiceAccountUser());
+            return new LoginResult(new ServiceAccountUser(), null, GameSignIns.NONE);
         }
         TokenManager.TokenData tokenData = tokenManager.verifyToken(token);
         User user = storage.getObject(User.class, new Request(
@@ -89,7 +93,7 @@ public class LoginService {
         if (user != null) {
             checkUserEnabled(user);
         }
-        return new LoginResult(user, tokenData.getExpiration());
+        return new LoginResult(user, tokenData.getExpiration(), tokenData.getSignInsFrom());
     }
 
     public LoginResult login(String email, String password, Integer code) throws StorageException {
@@ -97,6 +101,7 @@ public class LoginService {
             return null;
         }
 
+        var signInsFrom = signIns.current();
         email = email.trim().toLowerCase(Locale.ROOT);
         User user = storage.getObject(User.class, new Request(
                 new Columns.All(),
@@ -108,14 +113,14 @@ public class LoginService {
                     || !forceLdap && user.isPasswordValid(password)) {
                 checkUserCode(user, code);
                 checkUserEnabled(user);
-                return new LoginResult(user);
+                return new LoginResult(user, null, signInsFrom.getOrDefault(user.getId(), GameSignIns.NONE));
             }
         } else {
             if (ldapProvider != null && ldapProvider.login(email, password)) {
                 user = ldapProvider.getUser(email);
                 user.setId(storage.addObject(user, new Request(new Columns.Exclude("id"))));
                 checkUserEnabled(user);
-                return new LoginResult(user);
+                return new LoginResult(user, null, GameSignIns.NONE);
             }
         }
         return null;
@@ -123,6 +128,7 @@ public class LoginService {
 
     public LoginResult login(String email, String name, Boolean administrator) throws StorageException {
 
+        var signInsFrom = signIns.current();
         User user = storage.getObject(User.class, new Request(
                 new Columns.All(),
                 new Condition.Equals("LOWER(email)", email.toLowerCase(Locale.ROOT))));
@@ -159,8 +165,9 @@ public class LoginService {
         }
 
         checkUserEnabled(user);
-        return new LoginResult(user);
+        return new LoginResult(user, null, signInsFrom.getOrDefault(user.getId(), GameSignIns.NONE));
     }
+
     private void checkUserEnabled(User user) throws SecurityException {
         if (user == null) {
             throw new SecurityException("Unknown account");

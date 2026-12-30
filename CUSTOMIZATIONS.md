@@ -116,6 +116,16 @@ web app pinned by the `traccar-web` submodule.
   whose location has not arrived for a while can get a push about it. The server
   itself tells people with a push about jokers an operator grants them, and all
   hunters about new speedhunt jokers in their pool.
+- **People and invitations.** Those who play have a permanent account. It is created
+  only by an invitation of an operator: one code for a set number of people, valid
+  for 7 days, while Traccar's public registration must be off. A person is a Traccar
+  user without rights and never an administrator, with one name for signing in and
+  for display. Name, password, blocking and deletion go through `/api/game-people`;
+  Traccar's own user and password endpoints refuse them. For a new password the
+  operator gives out a code (24 hours). A new password and blocking end all sign-ins
+  of the person at once: HTTP sessions, tokens and WebSockets (`GameSignIns`).
+  Sign-ins of administrators work as in Traccar, except that a disabled account
+  gets no session or WebSocket at all.
 - **Push service.** Game pushes go through the notificator in `game.notificator`:
   `traccar` (default, the push relay of Traccar's own apps) or `firebase` (the
   Firebase project of an own phone app). To switch to Firebase, add `firebase` to
@@ -133,6 +143,14 @@ web app pinned by the `traccar-web` submodule.
 
 ## Web app
 
+- **No game.** Accounts other than administrators see the map and the game only
+  while a session they belong to is open. Otherwise a page says so and names the
+  session that ended last; it changes by itself when a session opens or closes.
+- **Invitations.** `/invite#<code>` creates an account or sets a new password, and
+  signs in. The code stays in the part of the address that browsers do not send.
+- **Sign-in.** People sign in with their name. An unreachable server is not shown
+  as a wrong password, a sign-in that ended leads to the login page, and signing
+  out removes the phone's push token first. Drawings are always on for members.
 - The **Game** page shows role-specific status, requests, jokers, and
   Silenthunt-Pings (what the timetable sends; the name is the same in every
   language). Game alerts appear in a banner and a history drawer.

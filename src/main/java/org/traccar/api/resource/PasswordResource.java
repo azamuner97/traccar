@@ -17,6 +17,8 @@ package org.traccar.api.resource;
 
 import org.traccar.api.BaseResource;
 import org.traccar.api.signature.TokenManager;
+import org.traccar.game.GameErrors;
+import org.traccar.game.GameSignIns;
 import org.traccar.mail.MailManager;
 import org.traccar.model.User;
 import org.traccar.notification.TextTemplateFormatter;
@@ -53,6 +55,9 @@ public class PasswordResource extends BaseResource {
     @Inject
     private TextTemplateFormatter textTemplateFormatter;
 
+    @Inject
+    private GameSignIns signIns;
+
     @Path("reset")
     @PermitAll
     @POST
@@ -77,6 +82,9 @@ public class PasswordResource extends BaseResource {
             throws StorageException, GeneralSecurityException, IOException {
 
         long userId = tokenManager.verifyToken(token).getUserId();
+        if (signIns.person(userId)) {
+            throw GameErrors.conflict("The operator gives a person a code for a new password");
+        }
         User user = storage.getObject(User.class, new Request(
                 new Columns.All(), new Condition.Equals("id", userId)));
         if (user != null) {

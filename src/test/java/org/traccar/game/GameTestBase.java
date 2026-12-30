@@ -88,7 +88,7 @@ public abstract class GameTestBase {
         public final List<Set<Long>> proximityAccess = new CopyOnWriteArrayList<>();
         final List<String> accountTopics = new CopyOnWriteArrayList<>();
         final List<Set<Long>> accounts = new CopyOnWriteArrayList<>();
-        final List<String> operatorTopics = new CopyOnWriteArrayList<>();
+        public final List<String> operatorTopics = new CopyOnWriteArrayList<>();
         final List<GameEvent> events = new CopyOnWriteArrayList<>();
         /** The events of each transaction, as published together after its commit. */
         final List<List<GameEvent>> eventBatches = new CopyOnWriteArrayList<>();

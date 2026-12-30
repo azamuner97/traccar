@@ -19,6 +19,7 @@ import com.google.inject.Injector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.traccar.database.StatisticsManager;
+import org.traccar.game.GameSignIns;
 import org.traccar.helper.SessionHelper;
 import org.traccar.model.User;
 import org.traccar.storage.StorageException;
@@ -56,6 +57,9 @@ public class SecurityRequestFilter implements ContainerRequestFilter {
     private StatisticsManager statisticsManager;
 
     @Inject
+    private GameSignIns signIns;
+
+    @Inject
     private Injector injector;
 
     @Override
@@ -79,7 +83,8 @@ public class SecurityRequestFilter implements ContainerRequestFilter {
                         User user = loginResult.getUser();
                         statisticsManager.registerRequest(user.getId());
                         securityContext = new UserSecurityContext(
-                                new UserPrincipal(user.getId(), loginResult.getExpiration()));
+                                new UserPrincipal(
+                                user.getId(), loginResult.getExpiration(), loginResult.getSignInsFrom()));
                     }
                 } catch (StorageException | GeneralSecurityException | IOException e) {
                     throw new WebApplicationException(e);
@@ -95,10 +100,12 @@ public class SecurityRequestFilter implements ContainerRequestFilter {
                         session.invalidate();
                     } else if (userId != null) {
                         User user = injector.getInstance(PermissionsService.class).getUser(userId);
-                        if (user != null) {
+                        long signInsFrom = SessionHelper.signInsFrom(session);
+                        if (user != null && signIns.valid(userId, signInsFrom)) {
                             user.checkDisabled();
                             statisticsManager.registerRequest(userId);
-                            securityContext = new UserSecurityContext(new UserPrincipal(userId, expiration));
+                            securityContext = new UserSecurityContext(
+                                    new UserPrincipal(userId, expiration, signInsFrom));
                         }
                     }
                 }

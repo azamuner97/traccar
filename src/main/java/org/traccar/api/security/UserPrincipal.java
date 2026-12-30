@@ -15,6 +15,7 @@
  */
 package org.traccar.api.security;
 
+import org.traccar.game.GameSignIns;
 import java.security.Principal;
 import java.util.Date;
 
@@ -22,10 +23,17 @@ public class UserPrincipal implements Principal {
 
     private final long userId;
     private final Date expiration;
+    private final long signInsFrom;
 
+    /** A principal of an account that is not a person. */
     public UserPrincipal(long userId, Date expiration) {
+        this(userId, expiration, GameSignIns.NONE);
+    }
+
+    public UserPrincipal(long userId, Date expiration, long signInsFrom) {
         this.userId = userId;
         this.expiration = expiration;
+        this.signInsFrom = signInsFrom;
     }
 
     public Long getUserId() {
@@ -34,6 +42,11 @@ public class UserPrincipal implements Principal {
 
     public Date getExpiration() {
         return expiration;
+    }
+
+    /** What the sign-in of this request carries; tokens made from it carry the same ({@link GameSignIns}). */
+    public long getSignInsFrom() {
+        return signInsFrom;
     }
 
     @Override

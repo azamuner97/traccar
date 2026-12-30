@@ -60,6 +60,7 @@ public class OidcSessionManager {
 
     public record AuthorizationCode(
             long userId,
+            long signInsFrom,
             String clientId,
             URI redirectUri,
             String scope,
@@ -85,6 +86,7 @@ public class OidcSessionManager {
 
     public String issueCode(
             long userId,
+            long signInsFrom,
             String clientId,
             URI redirectUri,
             String scope,
@@ -95,7 +97,7 @@ public class OidcSessionManager {
         ThreadLocalRandom.current().nextBytes(random);
         String code = Base64.encodeBase64URLSafeString(random);
         codes.put(code, new AuthorizationCode(
-                userId, Objects.requireNonNull(clientId), redirectUri,
+                userId, signInsFrom, Objects.requireNonNull(clientId), redirectUri,
                 scope == null || scope.isBlank() ? "openid" : scope,
                 Instant.now().plus(DEFAULT_LIFETIME), nonce, codeChallenge, codeChallengeMethod));
         return code;

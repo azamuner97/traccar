@@ -20,8 +20,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.eclipse.jetty.websocket.api.Callback;
 import org.eclipse.jetty.websocket.api.Session;
+import org.eclipse.jetty.websocket.api.StatusCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.traccar.game.GameSignIns;
 import org.traccar.helper.model.PositionUtil;
 import org.traccar.model.Device;
 import org.traccar.model.Event;
@@ -55,16 +57,21 @@ public class AsyncSocket implements Session.Listener.AutoDemanding, ConnectionMa
     private final ObjectMapper objectMapper;
     private final ConnectionManager connectionManager;
     private final Storage storage;
+    private final GameSignIns signIns;
     private final long userId;
+    private final long signInsFrom;
 
     private boolean includeLogs;
     private Session session;
 
-    public AsyncSocket(ObjectMapper objectMapper, ConnectionManager connectionManager, Storage storage, long userId) {
+    public AsyncSocket(ObjectMapper objectMapper, ConnectionManager connectionManager, Storage storage,
+            GameSignIns signIns, long userId, long signInsFrom) {
         this.objectMapper = objectMapper;
         this.connectionManager = connectionManager;
         this.storage = storage;
+        this.signIns = signIns;
         this.userId = userId;
+        this.signInsFrom = signInsFrom;
     }
 
     @Override
@@ -75,6 +82,8 @@ public class AsyncSocket implements Session.Listener.AutoDemanding, ConnectionMa
             data.put(KEY_POSITIONS, PositionUtil.getLatestPositions(storage, userId));
             sendData(data);
             connectionManager.addListener(userId, this);
+            // The sign-in may have ended before the connection manager knew this socket.
+            onSignInsEnded();
         } catch (StorageException e) {
             throw new RuntimeException(e);
         }
@@ -156,6 +165,15 @@ public class AsyncSocket implements Session.Listener.AutoDemanding, ConnectionMa
     @Override
     public void onUpdateDeviceAccess() {
         sendData(Map.of(KEY_INVALIDATE, List.of("devices", "positions")));
+    }
+
+    /** Closes the socket if its sign-in is among those that ended. */
+    @Override
+    public void onSignInsEnded() {
+        Session current = session;
+        if (current != null && !signIns.valid(userId, signInsFrom)) {
+            current.close(StatusCode.POLICY_VIOLATION, "Sign-in has ended", Callback.NOOP);
+        }
     }
 
     @Override

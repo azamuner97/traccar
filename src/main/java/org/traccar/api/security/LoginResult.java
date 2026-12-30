@@ -8,14 +8,12 @@ public class LoginResult {
 
     private final User user;
     private final Date expiration;
+    private final long signInsFrom;
 
-    public LoginResult(User user) {
-        this(user, null);
-    }
-
-    public LoginResult(User user, Date expiration) {
+    public LoginResult(User user, Date expiration, long signInsFrom) {
         this.user = user;
         this.expiration = expiration;
+        this.signInsFrom = signInsFrom;
     }
 
     public User getUser() {
@@ -24,6 +22,11 @@ public class LoginResult {
 
     public Date getExpiration() {
         return expiration;
+    }
+
+    /** What the sign-in carries so that it can be ended, see {@link org.traccar.game.GameSignIns}. */
+    public long getSignInsFrom() {
+        return signInsFrom;
     }
 
 }

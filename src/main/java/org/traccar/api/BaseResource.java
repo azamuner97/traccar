@@ -34,8 +34,12 @@ public class BaseResource {
     @Inject
     protected PermissionsService permissionsService;
 
+    protected UserPrincipal getPrincipal() {
+        return (UserPrincipal) securityContext.getUserPrincipal();
+    }
+
     protected long getUserId() {
-        UserPrincipal principal = (UserPrincipal) securityContext.getUserPrincipal();
+        UserPrincipal principal = getPrincipal();
         if (principal != null) {
             return principal.getUserId();
         }

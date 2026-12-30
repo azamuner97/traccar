@@ -46,6 +46,8 @@ public interface GamePublisher {
     String PLAYING_FIELDS = "game-playing-fields";
     /** Entries of the Tool were added to the session log ({@link #operators}). */
     String LOG = "game-log";
+    /** A person or an invitation changed ({@link #operators}). */
+    String PEOPLE = "game-people";
 
     /**
      * A resource of a session changed. {@code members} are the member IDs to tell, or null for every member of the

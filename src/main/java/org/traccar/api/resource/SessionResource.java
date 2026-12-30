@@ -21,6 +21,7 @@ import org.traccar.api.security.LoginResult;
 import org.traccar.api.security.LoginService;
 import org.traccar.api.signature.TokenManager;
 import org.traccar.database.OpenIdProvider;
+import org.traccar.game.GameSignIns;
 import org.traccar.helper.LogAction;
 import org.traccar.helper.SessionHelper;
 import org.traccar.model.RevokedToken;
@@ -69,6 +70,9 @@ public class SessionResource extends BaseResource {
     private TokenManager tokenManager;
 
     @Inject
+    private GameSignIns signIns;
+
+    @Inject
     private LogAction actionLogger;
 
     @Context
@@ -87,7 +91,8 @@ public class SessionResource extends BaseResource {
             }
             if (loginResult != null) {
                 User user = loginResult.getUser();
-                SessionHelper.userLogin(actionLogger, request, user, loginResult.getExpiration());
+                SessionHelper.userLogin(
+                        actionLogger, request, user, loginResult.getExpiration(), loginResult.getSignInsFrom());
                 return user;
             }
         }
@@ -97,6 +102,14 @@ public class SessionResource extends BaseResource {
         if (userId != null && SessionHelper.isSessionOriginValid(request)) {
             User user = permissionsService.getUser(userId);
             if (user != null) {
+                try {
+                    user.checkDisabled();
+                } catch (SecurityException e) {
+                    throw new WebApplicationException(Response.status(Response.Status.UNAUTHORIZED).build());
+                }
+                if (!signIns.valid(userId, SessionHelper.signInsFrom(session))) {
+                    throw new WebApplicationException(Response.status(Response.Status.UNAUTHORIZED).build());
+                }
                 return user;
             }
         }
@@ -108,9 +121,10 @@ public class SessionResource extends BaseResource {
     @GET
     public User get(@PathParam("id") long userId) throws StorageException {
         permissionsService.checkUser(getUserId(), userId);
+        long signInsFrom = signIns.current(userId);
         User user = storage.getObject(User.class, new Request(
                 new Columns.All(), new Condition.Equals("id", userId)));
-        SessionHelper.userLogin(actionLogger, request, user, null);
+        SessionHelper.userLogin(actionLogger, request, user, null, signInsFrom);
         return user;
     }
 
@@ -132,7 +146,7 @@ public class SessionResource extends BaseResource {
         }
         if (loginResult != null) {
             User user = loginResult.getUser();
-            SessionHelper.userLogin(actionLogger, request, user, null);
+            SessionHelper.userLogin(actionLogger, request, user, null, loginResult.getSignInsFrom());
             return user;
         } else {
             actionLogger.failedLogin(request);
@@ -155,7 +169,8 @@ public class SessionResource extends BaseResource {
         if (currentExpiration != null && currentExpiration.before(expiration)) {
             expiration = currentExpiration;
         }
-        String token = tokenManager.generateToken(getUserId(), expiration);
+        String token = tokenManager.generateToken(
+                getUserId(), expiration, getPrincipal().getSignInsFrom());
         TokenManager.TokenData data = tokenManager.decodeToken(token);
         actionLogger.token(request, getUserId(), data.getId());
         return token;
