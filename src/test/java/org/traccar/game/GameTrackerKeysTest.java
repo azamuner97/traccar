@@ -500,7 +500,7 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
                     + " altitude, speed, course) VALUES (?, ?, ?, ?, TRUE, 1, 1, 0, 0, 0)", cast.devices.get("Anna"),
                     T0, T0, T0);
         }
-        var limits = new GameSessionDeletion.Limits(1, Duration.ZERO);
+        var limits = new GameDeviceHistory.Limits(1, Duration.ZERO);
         assertTrue(new GameSessionDeletion(transactions, publisher, cast.session, limits).run() > 0);
         assertFalse(counts("Anna", key, T0));
     }

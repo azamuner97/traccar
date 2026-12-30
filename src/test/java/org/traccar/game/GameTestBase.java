@@ -81,7 +81,12 @@ public abstract class GameTestBase {
 
     /** Records what the services publish after commit. */
     protected static final class RecordingPublisher implements GamePublisher {
+        /** Devices whose positions up to an ID are gone, and the accounts that are told. */
+        record DeletedPositions(Set<Long> devices, long newest, Set<Long> accounts) {
+        }
+
         public final List<Invalidation> invalidations = new CopyOnWriteArrayList<>();
+        final List<DeletedPositions> deletedPositions = new CopyOnWriteArrayList<>();
         final List<Position> positions = new CopyOnWriteArrayList<>();
         final List<Long> devices = new CopyOnWriteArrayList<>();
         final List<Long> pushes = new CopyOnWriteArrayList<>();
@@ -101,6 +106,11 @@ public abstract class GameTestBase {
         public void positions(Collection<Long> received, List<Position> latest) {
             devices.addAll(received);
             positions.addAll(latest);
+        }
+
+        @Override
+        public void positionsDeleted(Collection<Long> devices, long newest, Set<Long> userIds) {
+            deletedPositions.add(new DeletedPositions(Set.copyOf(devices), newest, Set.copyOf(userIds)));
         }
 
         @Override
@@ -152,6 +162,7 @@ public abstract class GameTestBase {
 
         public void clear() {
             invalidations.clear();
+            deletedPositions.clear();
             positions.clear();
             devices.clear();
             pushes.clear();

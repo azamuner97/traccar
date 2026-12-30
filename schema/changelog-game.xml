@@ -2839,4 +2839,25 @@
       constraintName="fk_gm_app_status_member" />
   </changeSet>
 
+  <!--
+    The resets of a session's game. The positions and events of its trackers and copies up to these IDs belong to the
+    game before; they are deleted in slices after the reset, until finishedat. The rows stay, so that a late repeat of
+    a reset is not taken for a new one.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_resets">
+    <createTable tableName="tc_game_resets">
+      <column name="gamesessionid" type="BIGINT">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_resets" nullable="false"
+          foreignKeyName="fk_gm_resets_session" references="tc_game_sessions(id)" />
+      </column>
+      <column name="resetid" type="VARCHAR(36)">
+        <constraints primaryKey="true" primaryKeyName="pk_gm_resets" nullable="false" />
+      </column>
+      <column name="positionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="eventid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="createdat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="finishedat" type="DATETIME(3)" />
+    </createTable>
+  </changeSet>
+
 </databaseChangeLog>

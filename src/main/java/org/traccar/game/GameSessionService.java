@@ -206,10 +206,10 @@ public class GameSessionService {
      * another session can use them. The members of an open session lose their access at once.
      */
     public int delete(long id) throws Exception {
-        return delete(id, GameSessionDeletion.Limits.DEFAULT);
+        return delete(id, GameDeviceHistory.Limits.DEFAULT);
     }
 
-    int delete(long id, GameSessionDeletion.Limits limits) throws Exception {
+    int delete(long id, GameDeviceHistory.Limits limits) throws Exception {
         return new GameSessionDeletion(transactions, publisher, id, limits).run();
     }
 

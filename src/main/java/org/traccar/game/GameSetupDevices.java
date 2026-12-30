@@ -281,9 +281,7 @@ final class GameSetupDevices {
         if (changed.isEmpty()) {
             return;
         }
-        Set<Long> accounts = GameMemberAccounts.playing(transaction, transaction.session());
-        accounts.addAll(transaction.list("SELECT id FROM tc_users WHERE administrator = TRUE",
-                rows -> rows.getLong(1)));
+        Set<Long> accounts = GameMemberAccounts.viewers(transaction, transaction.session());
         transaction.afterCommit(() -> publisher.resources(changed, accounts));
     }
 

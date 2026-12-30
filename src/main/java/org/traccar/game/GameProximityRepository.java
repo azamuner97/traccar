@@ -69,8 +69,11 @@ public final class GameProximityRepository {
 
     public static void putState(GameTransaction transaction, long sessionId, long revision, String contentHash)
             throws SQLException {
-        if (transaction.update("UPDATE tc_game_proximity_state SET revision = ?, contenthash = ?, updatedat = ?"
-                + " WHERE gamesessionid = ?", revision, contentHash, transaction.now(), sessionId) == 0) {
+        // An update without a row locks the gap in MySQL, and two sessions that insert their first row then deadlock.
+        if (state(transaction, sessionId).isPresent()) {
+            transaction.update("UPDATE tc_game_proximity_state SET revision = ?, contenthash = ?, updatedat = ?"
+                    + " WHERE gamesessionid = ?", revision, contentHash, transaction.now(), sessionId);
+        } else {
             transaction.update("INSERT INTO tc_game_proximity_state (gamesessionid, revision, contenthash, updatedat)"
                     + " VALUES (?, ?, ?, ?)", sessionId, revision, contentHash, transaction.now());
         }

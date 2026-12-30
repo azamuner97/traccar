@@ -126,7 +126,12 @@ web app pinned by the `traccar-web` submodule.
   session again: catches, speedhunts, breaks, requests, rides and building
   visits with their penalties, used jokers, the ping log, and the notification
   history are deleted, while granted jokers, the timetable, the playing fields with their
-  times, and the log stay.
+  times, and the log stay. No tracker or mirror has a last location afterwards
+  until it sends again, and their positions and events from before the reset are
+  deleted: a request works for a few seconds and answers 202 with the devices
+  that are left; repeat it with the same `resetId` until 200. What arrived after
+  the reset stays, and devices that another session uses too are left alone
+  (`GameResetService`).
 - **Session log.** One log per session holds the controlling Tool's entries and
   the server's own events: game state, Silenthunt-Pings, timetable edits, live
   tracking, relays, breaks, requests, jokers, speedhunts, catches, rides and

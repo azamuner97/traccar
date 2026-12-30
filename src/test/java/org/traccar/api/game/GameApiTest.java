@@ -542,6 +542,30 @@ public abstract class GameApiTest extends GameTestBase {
     }
 
     @Test
+    void anUnfinishedResetAsksForTheSameCallAgain() throws Exception {
+        String resetId = UUID.randomUUID().toString();
+        GameResetService resets = mock(GameResetService.class);
+        when(resets.reset(5, resetId, operator)).thenReturn(new GameResetService.Result(2, null))
+                .thenReturn(new GameResetService.Result(0, new GameNotificationService.State(5, resetId, T0, 1)));
+        services.addFirst(resets);
+        GameSessionResource api = wire(new GameSessionResource() {
+            @Override
+            protected long getUserId() {
+                return caller;
+            }
+        });
+        services.removeFirst();
+
+        Response unfinished = api.reset(5, new GameSessionResource.GameReset(resetId));
+        assertEquals(202, unfinished.getStatus());
+        assertEquals(new GameSessionResource.Remaining(2), unfinished.getEntity());
+        Response finished = api.reset(5, new GameSessionResource.GameReset(resetId));
+        assertEquals(200, finished.getStatus());
+        assertEquals(resetId, ((JsonNode) finished.getEntity()).get("generation").asText());
+        assertCode(400, () -> api.reset(5, new GameSessionResource.GameReset(null)));
+    }
+
+    @Test
     void onlyOperatorsUseTheOperatorEndpoints() throws Exception {
         Game game = game();
         as(game.anna());

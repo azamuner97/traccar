@@ -35,7 +35,7 @@ import java.util.Set;
  *
  * <ul>
  * <li>Positions go to the cache and WebSocket subscribers like tracker uploads, and their devices show online with
- * a new last-update time.</li>
+ * a new last-update time. Deleted positions leave the cache, and connected accounts load the rest again.</li>
  * <li>Invalidations name the resource to reload ({@code {"invalidate": ["game-status"]}}). They reach the
  * accounts of the named members, or of every active member of the session, and always the operators
  * (administrators). Only an account that plays in an open session is told: a prepared or closed session is
@@ -78,6 +78,22 @@ public class GameServerPublisher implements GamePublisher {
             }
         } catch (RuntimeException error) {
             LOGGER.warn("Game positions could not be published", error);
+        }
+    }
+
+    @Override
+    public void positionsDeleted(Collection<Long> devices, long newest, Set<Long> userIds) {
+        for (long deviceId : devices) {
+            publish(() -> {
+                cacheManager.removePositions(deviceId, newest);
+                // The cache has only devices that sent lately, so most copies are not in it.
+                if (cacheManager.getObject(Device.class, deviceId) != null) {
+                    cacheManager.invalidateObject(true, Device.class, deviceId, ObjectOperation.UPDATE);
+                }
+            });
+        }
+        if (!userIds.isEmpty()) {
+            publish(() -> connectionManager.updateGameAccess(true, userIds));
         }
     }
 
@@ -192,12 +208,12 @@ public class GameServerPublisher implements GamePublisher {
         void run() throws Exception;
     }
 
-    /** Publishes one change of a geofence or a link; a failed one does not keep the others from being published. */
+    /** Publishes one change; a failed one does not keep the others from being published. */
     private static void publish(Change change) {
         try {
             change.run();
         } catch (Exception error) {
-            LOGGER.warn("Game geofences or links could not be published", error);
+            LOGGER.warn("A game change could not be published", error);
         }
     }
 

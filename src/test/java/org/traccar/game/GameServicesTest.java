@@ -324,6 +324,8 @@ public abstract class GameServicesTest {
                 + " VALUES (?, ?, 'phone', '{}', ?)", player, session, T0);
         execute("INSERT INTO tc_game_session_access (gamesessionid, viewerrole, targetrole)"
                 + " VALUES (?, 'player', 'hunter')", session);
+        execute("INSERT INTO tc_game_resets (gamesessionid, resetid, positionid, eventid, createdat, finishedat)"
+                + " VALUES (?, 'before', 0, 0, ?, ?)", session, T0, T0);
         execute("INSERT INTO tc_game_session_checkpoints (gamesessionid, component, schemaversion, revision, document,"
                 + " updatedat) VALUES (?, 'monitoring', 1, 1, '{}', ?)", session, T0);
         execute("INSERT INTO tc_game_session_credentials (gamesessionid, revision, ciphertext) VALUES (?, 1, 'x')",
@@ -458,7 +460,7 @@ public abstract class GameServicesTest {
             "tc_game_timetables", "tc_game_notification_state", "tc_game_proximity_state", "tc_game_mirrors",
             "tc_game_session_groups", "tc_game_playing_fields", "tc_game_device_lists",
             "tc_game_session_members", "tc_game_member_accounts", "tc_game_tracker_keys",
-            "tc_game_app_status",
+            "tc_game_app_status", "tc_game_resets",
             "tc_game_session_access", "tc_game_session_credentials", "tc_game_session_logs", "tc_game_session_state",
             "tc_game_session_settings");
 
@@ -478,12 +480,12 @@ public abstract class GameServicesTest {
                 new GameProximityService(transactions, GamePublisher.NONE), GamePublisher.NONE);
         String generation = UUID.randomUUID().toString();
 
-        assertEquals(generation, resets.reset(reset, generation, user()).generation());
+        assertEquals(generation, resets.reset(reset, generation, user()).notifications().generation());
 
         for (String table : GameSessionRepository.DELETE_ORDER) {
             if (table.equals("tc_game_joker_ledger")) {
                 assertEquals(1, rows(table, reset));
-            } else if (table.equals("tc_game_session_logs")) {
+            } else if (Set.of("tc_game_session_logs", "tc_game_resets").contains(table)) {
                 assertEquals(before.get(table) + 1, rows(table, reset));
             } else {
                 assertEquals(before.getOrDefault(table, 0L), rows(table, reset), table);

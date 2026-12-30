@@ -107,7 +107,7 @@ public class GameSessionResource extends GameApiResource {
     public record DeviceListRejection(String message, List<GameDeviceListService.RowError> errors) {
     }
 
-    /** What an unfinished deletion has left. */
+    /** What an unfinished deletion or reset has left. */
     public record Remaining(int remainingDevices) {
     }
 
@@ -264,8 +264,11 @@ public class GameSessionResource extends GameApiResource {
     public Response delete(@PathParam("id") long id) throws Exception {
         checkOperator();
         int remaining = sessions.delete(id);
-        return remaining == 0 ? Response.noContent().build()
-                : Response.accepted(new Remaining(remaining)).type(MediaType.APPLICATION_JSON).build();
+        return remaining == 0 ? Response.noContent().build() : unfinished(remaining);
+    }
+
+    private static Response unfinished(int remainingDevices) {
+        return Response.accepted(new Remaining(remainingDevices)).type(MediaType.APPLICATION_JSON).build();
     }
 
     /** Replaces the settings document based on the settings revision. */
@@ -333,13 +336,19 @@ public class GameSessionResource extends GameApiResource {
         return noStore(app.simulate(id, required(request, "memberIds is required").memberIds()));
     }
 
-    /** Deletes what the stopped game of the session produced, keeping granted jokers and the timetable. */
+    /**
+     * Deletes what the stopped game of the session produced, keeping granted jokers and the timetable, and then the
+     * tracks of its trackers and copies: 202 while devices are left, so that the caller repeats the request with the
+     * same {@code resetId}.
+     */
     @POST
     @Path("{id}/reset")
-    public JsonNode reset(@PathParam("id") long id, GameReset request) throws Exception {
+    public Response reset(@PathParam("id") long id, GameReset request) throws Exception {
         checkOperator();
         required(request, "Reset required");
-        return json(resets.reset(id, required(request.resetId(), "resetId is required"), getUserId()));
+        var result = resets.reset(id, required(request.resetId(), "resetId is required"), getUserId());
+        return result.remainingDevices() == 0 ? Response.ok(json(result.notifications())).build()
+                : unfinished(result.remainingDevices());
     }
 
     /** Writes a {@code game} test event and pushes it to administrators (for outage drills). */

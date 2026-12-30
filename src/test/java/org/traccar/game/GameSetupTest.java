@@ -832,7 +832,7 @@ abstract class GameSetupTest extends GameCastTestBase {
         game.open();
 
         // Without time, a call does one slice of two rows. The members lose their access with the first one.
-        var limits = new GameSessionDeletion.Limits(2, java.time.Duration.ZERO);
+        var limits = new GameDeviceHistory.Limits(2, java.time.Duration.ZERO);
         assertEquals(19, sessions.delete(game.session, limits));
         assertEquals("closed", sessions.get(game.session).phase());
         assertEquals(List.of(), game.sees("Anna"));
@@ -898,7 +898,7 @@ abstract class GameSetupTest extends GameCastTestBase {
                     return null;
                 });
         try {
-            return new GameSessionDeletion(transactions, interrupting, session, GameSessionDeletion.Limits.DEFAULT)
+            return new GameSessionDeletion(transactions, interrupting, session, GameDeviceHistory.Limits.DEFAULT)
                     .run();
         } finally {
             assertTrue(once.get());
@@ -909,7 +909,7 @@ abstract class GameSetupTest extends GameCastTestBase {
     @Test
     void aDeletionThatHasBegunLeavesTheSessionClosedForSetups() throws Exception {
         Game game = new Game();
-        var limits = new GameSessionDeletion.Limits(5000, java.time.Duration.ZERO);
+        var limits = new GameDeviceHistory.Limits(5000, java.time.Duration.ZERO);
         assertEquals(19, sessions.delete(game.session, limits));
         assertEquals("closed", sessions.get(game.session).phase());
         refused(409, game.session, update(setups.get(game.session).revision(), game.places()));
@@ -956,7 +956,7 @@ abstract class GameSetupTest extends GameCastTestBase {
                 + " userid, deviceid, expiresat, phase) VALUES (?, ?, ?, 'e', ?, ?, ?, 'close')", game.session,
                 member(game.view, "Anna").id(), member(game.view, "Ben").id(), game.people.get("Anna"), tracker,
                 clock.instant().plusSeconds(600));
-        assertTrue(sessions.delete(game.session, new GameSessionDeletion.Limits(5000, java.time.Duration.ZERO)) > 0);
+        assertTrue(sessions.delete(game.session, new GameDeviceHistory.Limits(5000, java.time.Duration.ZERO)) > 0);
         assertEquals(1, number("SELECT COUNT(*) FROM tc_devices WHERE id = ?", tracker));
         assertEquals(0, number("SELECT COUNT(*) FROM tc_game_proximity_grants WHERE gamesessionid = ?",
                 game.session));

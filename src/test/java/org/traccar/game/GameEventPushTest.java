@@ -36,6 +36,10 @@ public class GameEventPushTest {
         }
 
         @Override
+        public void positionsDeleted(java.util.Collection<Long> devices, long newest, Set<Long> userIds) {
+        }
+
+        @Override
         public void invalidate(Invalidation invalidation) {
         }
 

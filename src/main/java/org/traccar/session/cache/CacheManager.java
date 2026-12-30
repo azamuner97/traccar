@@ -221,6 +221,17 @@ public class CacheManager implements BroadcastInterface {
         });
     }
 
+    /** Forgets the positions of a device up to an ID, because they were deleted; newer ones stay. */
+    public synchronized void removePositions(long deviceId, long newest) {
+        deviceReferences.computeIfPresent(deviceId, (key, references) -> {
+            // A new list, because a position that is being processed may still read the old one.
+            devicePositions.computeIfPresent(key, (id, positions) -> positions.stream()
+                    .filter(position -> position.getId() > newest)
+                    .collect(Collectors.toCollection(ConcurrentLinkedDeque::new)));
+            return references;
+        });
+    }
+
     @Override
     public <T extends BaseModel> void invalidateObject(
             boolean local, Class<T> clazz, long id, ObjectOperation operation) throws Exception {

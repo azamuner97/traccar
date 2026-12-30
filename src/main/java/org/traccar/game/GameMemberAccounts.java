@@ -41,6 +41,14 @@ final class GameMemberAccounts {
                 + " WHERE gamesessionid = ? AND openuserid IS NOT NULL", rows -> rows.getLong(1), sessionId));
     }
 
+    /** The accounts that see the trackers of a session or their copies: who plays in it now, and administrators. */
+    static Set<Long> viewers(GameTransaction transaction, long sessionId) throws SQLException {
+        Set<Long> result = playing(transaction, sessionId);
+        result.addAll(transaction.list("SELECT id FROM tc_users WHERE administrator = TRUE",
+                rows -> rows.getLong(1)));
+        return result;
+    }
+
     /** Refuses accounts that play in another open session (409), naming them. */
     static void checkFree(GameTransaction transaction, long sessionId, Collection<Long> accounts)
             throws SQLException {

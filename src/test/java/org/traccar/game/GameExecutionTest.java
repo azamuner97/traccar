@@ -335,8 +335,9 @@ public abstract class GameExecutionTest extends GameTestBase {
         long revision = revision(session);
         publisher.clear();
 
-        var notifications = resets.reset(session, generation, alice);
-        assertEquals(generation, notifications.generation());
+        var reset = resets.reset(session, generation, alice);
+        assertEquals(0, reset.remainingDevices());
+        assertEquals(generation, reset.notifications().generation());
         assertEquals(revision + 1, revision(session));
         assertEquals(annaRevision + 1, memberRevision(anna.id()));
         assertTrue(state.catches(session).isEmpty());
@@ -363,7 +364,7 @@ public abstract class GameExecutionTest extends GameTestBase {
 
         // A retry of the same reset changes nothing, also once the next game runs.
         publisher.clear();
-        assertEquals(notifications, resets.reset(session, generation, alice));
+        assertEquals(reset, resets.reset(session, generation, alice));
         assertEquals(revision + 1, revision(session));
         assertTrue(publisher.events.isEmpty());
 

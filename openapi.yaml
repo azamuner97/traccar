@@ -4171,16 +4171,7 @@ paths:
       tags: [Game Sessions]
       responses:
         '202':
-          description: Not finished; repeat the request
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [remainingDevices]
-                properties:
-                  remainingDevices:
-                    type: integer
-                    minimum: 1
+          $ref: '#/components/responses/RemainingDevices'
         '204':
           description: Deleted
         '403':
@@ -5991,16 +5982,23 @@ paths:
       - $ref: '#/components/parameters/GameSessionId'
     post:
       operationId: resetGameSession
-      summary: Deletes what the stopped game of a session produced, so it can be played again (fenced, API 17)
+      summary: Deletes what the stopped game of a session produced, tracks included, to play it again (fenced, API 17)
       description: >-
         In one transaction, deletes the session's catches, speedhunts and their pings, breaks, hunter proximity
         jokers in use, rides and building visits with their violations, the times the game ran, the log of sent
         pings, live uploads, relays, requests, joker reservations with their fake ping plans, checkpoints and notification history (resetId becomes the new generation), and publishes empty proximity content. Granted
         jokers stay and count as unused; the joker ledger keeps its grants and revocations. The settings, members,
         resources, the timetable (executed rows stay executed), effects deliveries and the log stay; the log gets a
-        gameReset event. Positions are not deleted. Answers 409 while the game runs and in a closed
-        session. Repeating a reset with the
-        current generation as resetId changes nothing.
+        gameReset event. Answers 409 while the game runs and in a closed session.
+
+        The positions and events of the session's trackers and copies go too, those of retired members included, but
+        not those of a device that another session uses. With the reset itself no device has a last location any more,
+        until it sends again; everyone who plays gets the same WebSocket message to load devices and positions
+        again. The rows are then deleted for a few seconds per request. 202 says how many devices are left: repeat
+        the request with the same resetId until it answers 200. That works whatever the session does meanwhile, and
+        never deletes what was stored after the reset. Repeating a reset that was made before never makes another
+        one, also after a newer reset, whose generation it then answers. A newer reset takes over what an unfinished
+        one has left.
       tags: [Game Sessions]
       requestBody:
         required: true
@@ -6011,6 +6009,8 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/NotificationState'
+        '202':
+          $ref: '#/components/responses/RemainingDevices'
         '400':
           $ref: '#/components/responses/BadRequest'
         '403':
@@ -7251,6 +7251,17 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/GameRequest'
+    RemainingDevices:
+      description: Not finished; repeat the request
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [remainingDevices]
+            properties:
+              remainingDevices:
+                type: integer
+                minimum: 1
     NotificationState:
       description: OK
       content:

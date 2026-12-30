@@ -89,6 +89,10 @@ public interface GamePublisher {
         }
 
         @Override
+        public void positionsDeleted(Collection<Long> devices, long newest, Set<Long> userIds) {
+        }
+
+        @Override
         public void invalidate(Invalidation invalidation) {
         }
 
@@ -130,6 +134,12 @@ public interface GamePublisher {
      * their latest position and goes to caches and WebSocket subscribers, the way {@code PostProcessHandler} does.
      */
     void positions(Collection<Long> devices, List<Position> latest);
+
+    /**
+     * The positions of these devices up to the ID {@code newest} go: caches forget them, and these accounts load the
+     * devices and positions they see again. The notice names no device.
+     */
+    void positionsDeleted(Collection<Long> devices, long newest, Set<Long> userIds);
 
     void invalidate(Invalidation invalidation);
 

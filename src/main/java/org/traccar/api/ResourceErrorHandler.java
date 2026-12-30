@@ -16,15 +16,20 @@
 package org.traccar.api;
 
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.ExceptionMapper;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 
 public class ResourceErrorHandler implements ExceptionMapper<Exception> {
+
+    /** Without a type of its own, the text would be sent as the JSON that the resource produces. */
+    private static final MediaType TEXT = MediaType.TEXT_PLAIN_TYPE.withCharset(StandardCharsets.UTF_8.name());
 
     private static boolean isConcurrencyWrapper(Throwable throwable) {
         return throwable instanceof CompletionException || throwable instanceof ExecutionException;
@@ -42,9 +47,9 @@ public class ResourceErrorHandler implements ExceptionMapper<Exception> {
         throwable.printStackTrace(printWriter);
 
         if (throwable instanceof WebApplicationException webException) {
-            return Response.fromResponse(webException.getResponse()).entity(stringWriter.toString()).build();
+            return Response.fromResponse(webException.getResponse()).entity(stringWriter.toString()).type(TEXT).build();
         } else {
-            return Response.status(Response.Status.BAD_REQUEST).entity(stringWriter.toString()).build();
+            return Response.status(Response.Status.BAD_REQUEST).entity(stringWriter.toString()).type(TEXT).build();
         }
     }
 

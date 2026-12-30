@@ -7,39 +7,27 @@
 package org.traccar.game;
 
 import java.sql.SQLException;
-import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 /**
- * The deletion of a session with its trackers, copies and groups in Traccar and their positions and events. These can
- * be hundreds of thousands of rows, so one call works for a few seconds in short transactions and says how many
- * devices are left; the caller repeats it until none is. The session itself goes last, so an interrupted deletion can
- * be continued. The first call closes the session, whatever its phase, so that no setup can change it meanwhile.
+ * The deletion of a session with its trackers, copies and groups in Traccar and their history, for a few seconds per
+ * call ({@link GameDeviceHistory}). The session itself goes last, so an interrupted deletion can be continued. The
+ * first call closes the session, whatever its phase, so that no setup can change it meanwhile.
  *
  * <p>Devices and groups that another session uses too stay, and so do accounts and the geofences of the playing fields.
  */
 final class GameSessionDeletion {
 
-    /** Rows of one transaction, and how long a call goes on. */
-    record Limits(int rows, Duration time) {
-        static final Limits DEFAULT = new Limits(5000, Duration.ofSeconds(4));
-    }
-
-    private static final String OWNED = "SELECT id FROM tc_devices WHERE (id IN (SELECT trackerid"
-            + " FROM tc_game_session_members WHERE gamesessionid = ?) OR id IN (SELECT deviceid FROM tc_game_mirrors"
-            + " WHERE gamesessionid = ?)) AND NOT EXISTS (SELECT 1 FROM tc_game_session_members m"
-            + " WHERE m.trackerid = tc_devices.id AND m.gamesessionid <> ?) AND NOT EXISTS (SELECT 1"
-            + " FROM tc_game_mirrors c WHERE c.deviceid = tc_devices.id AND c.gamesessionid <> ?) ORDER BY id";
-
     private final GameTransactions transactions;
     private final GamePublisher publisher;
     private final long sessionId;
-    private final Limits limits;
+    private final GameDeviceHistory.Limits limits;
     private final Set<Long> deletedDevices = new HashSet<>();
 
-    GameSessionDeletion(GameTransactions transactions, GamePublisher publisher, long sessionId, Limits limits) {
+    GameSessionDeletion(GameTransactions transactions, GamePublisher publisher, long sessionId,
+                        GameDeviceHistory.Limits limits) {
         this.transactions = transactions;
         this.publisher = publisher;
         this.sessionId = sessionId;
@@ -61,32 +49,20 @@ final class GameSessionDeletion {
         }
     }
 
-    private List<Long> devices(GameTransaction transaction) throws SQLException {
-        return transaction.list(OWNED, rows -> rows.getLong(1), sessionId, sessionId, sessionId, sessionId);
-    }
-
     /** Works for the time of the limits; returns the devices that are left, or 0 when the session is deleted. */
     int run() throws Exception {
         long end = System.nanoTime() + limits.time().toNanos();
         List<Long> devices = transactions.write(this::begin);
+        int left;
         try {
-            int done = 0;
-            while (done < devices.size()) {
-                long device = devices.get(done);
-                if (transactions.write(transaction -> slice(transaction, device))) {
-                    done++;
-                }
-                if (done < devices.size() && System.nanoTime() >= end) {
-                    return devices.size() - done;
-                }
-            }
+            left = GameDeviceHistory.work(transactions, devices, end, this::slice);
         } finally {
             if (!deletedDevices.isEmpty()) {
                 publisher.resources(new GamePublisher.Resources(Set.of(), Set.of(), Set.copyOf(deletedDevices),
                         Set.of()), administrators());
             }
         }
-        return transactions.write(this::finish);
+        return left > 0 ? left : transactions.write(this::finish);
     }
 
     private Set<Long> administrators() throws Exception {
@@ -108,7 +84,7 @@ final class GameSessionDeletion {
         }
         // Discards the uploads that arrive from now on; one that was accepted just before can still be stored.
         transaction.update("DELETE FROM tc_game_tracker_keys WHERE gamesessionid = ?", sessionId);
-        return devices(transaction);
+        return GameDeviceHistory.devices(transaction, sessionId);
     }
 
     private void withdraw(GameTransaction transaction) throws Exception {
@@ -119,21 +95,14 @@ final class GameSessionDeletion {
         GamePhaseService.withdraw(transaction, publisher);
     }
 
-    /** Whether no row of the device is left in the table after this slice. */
-    private boolean slice(GameTransaction transaction, String table, long device) throws SQLException {
-        // The inner select has a table of its own, because MySQL allows no limit directly below IN.
-        return transaction.update("DELETE FROM " + table + " WHERE id IN (SELECT id FROM (SELECT id FROM " + table
-                + " WHERE deviceid = ? LIMIT " + limits.rows() + ") slice)", device) < limits.rows();
-    }
-
     /** Deletes a slice of a device's positions or events, and the device with the last one. */
     private boolean slice(GameTransaction transaction, long device) throws SQLException {
         lockClosed(transaction);
-        if (!devices(transaction).contains(device)) {
+        if (!GameDeviceHistory.contains(transaction, sessionId, device)) {
             // Deleted by another call, or taken over by another session meanwhile.
             return true;
         }
-        if (!slice(transaction, "tc_positions", device) || !slice(transaction, "tc_events", device)) {
+        if (!GameDeviceHistory.delete(transaction, device, GameDeviceHistory.Until.ALL, limits.rows())) {
             return false;
         }
         transaction.update("DELETE FROM tc_device_device WHERE linkeddeviceid = ?", device);
@@ -145,7 +114,7 @@ final class GameSessionDeletion {
     /** Deletes the session, unless it has got devices again; returns how many. */
     private int finish(GameTransaction transaction) throws Exception {
         lockClosed(transaction);
-        int left = devices(transaction).size();
+        int left = GameDeviceHistory.devices(transaction, sessionId).size();
         if (left > 0) {
             return left;
         }
