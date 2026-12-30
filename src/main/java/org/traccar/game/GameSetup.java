@@ -6,6 +6,8 @@
  */
 package org.traccar.game;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.util.List;
 import java.util.Map;
 
@@ -46,8 +48,12 @@ public final class GameSetup {
                        List<Member> members, List<Change> changes, List<Warning> warnings) {
     }
 
-    /** A broken rule: {@code index} names the place in {@code members}, or is null for a rule of the whole setup. */
-    public record RuleError(Integer index, String field, String code, String message) {
+    /**
+     * A broken rule: {@code index} names the place in {@code members}, or is null for a rule of the whole setup.
+     * {@code people} are the names of those who played the place before, only with {@code personPlayed}.
+     */
+    public record RuleError(Integer index, String field, String code, String message,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) List<String> people) {
     }
 
     /** A setup that breaks rules: answered with 422 and every error. */

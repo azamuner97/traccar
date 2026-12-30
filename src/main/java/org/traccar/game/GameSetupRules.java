@@ -59,6 +59,7 @@ final class GameSetupRules {
             throws SQLException {
         GameSetupRules rules = new GameSetupRules(transaction, update, members);
         Plan plan = new Plan(rules.groups(), rules.switches(), rules.targets());
+        rules.formerPeople(plan.targets());
         rules.people(plan.targets());
         if (!rules.errors.isEmpty()) {
             rules.errors.sort(Comparator.comparing(GameSetup.RuleError::index,
@@ -69,7 +70,7 @@ final class GameSetupRules {
     }
 
     private void error(Integer index, String field, String code, String message) {
-        errors.add(new GameSetup.RuleError(index, field, code, message));
+        errors.add(new GameSetup.RuleError(index, field, code, message, null));
     }
 
     private static String key(String name) {
@@ -218,6 +219,36 @@ final class GameSetupRules {
     }
 
     // People ------------------------------------------------------------------------------------------------
+
+    /**
+     * Whoever has played a place cannot get another one while it goes on: they would see its copies with the pings of
+     * their own time, and so learn that these exist. A new number retires the place, which takes its devices away.
+     */
+    private void formerPeople(List<Target> targets) throws SQLException {
+        Map<Long, Target> places = new HashMap<>();
+        targets.stream().filter(target -> target.personId() != null)
+                .forEach(target -> places.putIfAbsent(target.personId(), target));
+        Map<Long, List<Long>> played = GameMemberAccounts.everPlayed(transaction, transaction.session());
+        for (Target target : targets) {
+            if (target.current() == null) {
+                continue;
+            }
+            List<String> names = new ArrayList<>();
+            List<String> rows = new ArrayList<>();
+            for (Long person : played.getOrDefault(target.current().id(), List.of())) {
+                if (places.containsKey(person) && !person.equals(target.personId())) {
+                    String name = GameMemberRepository.userLabel(transaction, person).orElse("");
+                    names.add(name);
+                    rows.add(name + " (row " + (places.get(person).index() + 1) + ")");
+                }
+            }
+            if (!names.isEmpty()) {
+                errors.add(new GameSetup.RuleError(target.index(), "number", "personPlayed", "The "
+                        + target.current().label() + " was played before by " + String.join(", ", rows)
+                        + "; give this place a new number.", names));
+            }
+        }
+    }
 
     private void people(List<Target> targets) throws SQLException {
         Set<Long> known = new HashSet<>();

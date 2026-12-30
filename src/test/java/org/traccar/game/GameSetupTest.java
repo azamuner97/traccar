@@ -357,20 +357,112 @@ abstract class GameSetupTest extends GameCastTestBase {
         assertEquals(List.of(GameSessionService.SESSIONS_INVALIDATION), publisher.operatorTopics);
     }
 
+    /** The place of a member with another person and, unless it keeps its number, another number. */
+    private static GameSetup.Place played(GameSetup.Member member, int number, Long person) {
+        return new GameSetup.Place(member.id(), member.role(), number, member.displayName(), person);
+    }
+
     @Test
-    void twoMembersCanSwapTheirPeople() throws Exception {
-        Game game = new Game().open();
-        List<GameSetup.Place> places = game.places();
+    void beforeTheFirstOpeningTwoMembersCanSwapTheirPeople() throws Exception {
+        Game game = new Game();
         GameSetup.Member anna = member(game.view, "Anna");
         GameSetup.Member hugo = member(game.view, "Hugo");
-        places.set(index(places, "Anna"), new GameSetup.Place(anna.id(), "player", 1, "Anna", hugo.personId()));
-        places.set(index(places, "Hugo"), new GameSetup.Place(hugo.id(), "hunter", 1, "Hugo", anna.personId()));
+        List<GameSetup.Place> places = game.with("Anna", played(anna, 1, hugo.personId()));
+        places.set(index(places, "Hugo"), played(hugo, 1, anna.personId()));
         GameSetup.View view = put(game.session, places);
         assertEquals(List.of("person", "person"), view.changes().stream().map(GameSetup.Change::action).toList());
         assertEquals(hugo.personId(), member(view, "Anna").personId());
         assertEquals(anna.trackerId(), member(view, "Anna").trackerId());
+        // Also back again, and once more: nobody has played yet.
+        put(game.session, places(game.view));
+        put(game.session, places);
+        game.open();
         assertTrue(game.sees("Anna").contains("Tschugger 1 (Hugo)"));
         assertFalse(game.sees("Hugo").contains("Tschugger 1 (Hugo)"));
+        assertMarkers();
+    }
+
+    @Test
+    void whoHasPlayedSwapsOnlyWithNewNumbers() throws Exception {
+        Game game = new Game().open();
+        GameSetup.Member anna = member(game.view, "Anna");
+        GameSetup.Member hugo = member(game.view, "Hugo");
+        execute("UPDATE tc_users SET name = 'Anna A' WHERE id = ?", anna.personId());
+        track(anna.trackerId(), 2);
+        List<GameSetup.Place> places = game.with("Anna", played(anna, 1, hugo.personId()));
+        places.set(index(places, "Hugo"), played(hugo, 1, anna.personId()));
+        GameSetup.Update swap = update(1, places);
+        assertEquals(List.of("0 number personPlayed", "3 number personPlayed"), errors(game.session, swap));
+        var error = assertThrows(GameSetup.Rejected.class, () -> setups.update(game.session, swap, true)).errors()
+                .getFirst();
+        assertEquals("The player 1 was played before by Anna A (row 4); give this place a new number.",
+                error.message());
+        assertEquals(List.of("Anna A"), error.people());
+
+        // One new number is not enough: the other person would still see the copies of themselves.
+        places.set(index(places, "Anna"), played(anna, 3, hugo.personId()));
+        assertEquals(List.of("3 number personPlayed"), errors(game.session, update(1, places)));
+        places.set(index(places, "Hugo"), played(hugo, 3, anna.personId()));
+        GameSetup.View view = put(game.session, places);
+        assertEquals(List.of("retire 0", "retire 3", "create 0", "create 3"), view.changes().stream()
+                .map(change -> change.action() + " " + change.index()).toList());
+        // Neither sees a device of the places before, whose tracks stay.
+        assertEquals(List.of("Anarchist:innen 2", "Anarchist:innen 3", "Antifas 1", "Tschugger 2 (Hera)",
+                "Tschugger 3 (Hugo)"), game.sees("Anna"));
+        assertEquals(List.of("Anarchist:innen 2 (Ben)", "Anarchist:innen 3 (Anna)", "Antifas 1 (Carl)",
+                "Tschugger 2", "Tschugger 3"), game.sees("Hugo"));
+        assertEquals(2, number("SELECT COUNT(*) FROM tc_positions WHERE deviceid = ?", anna.trackerId()));
+        assertMarkers();
+    }
+
+    @Test
+    void whoHasPlayedAPlaceGetsNoOtherOneWhileItGoesOn() throws Exception {
+        Game game = new Game().open();
+        GameSetup.Member anna = member(game.view, "Anna");
+        GameSetup.Member ben = member(game.view, "Ben");
+        long nora = person();
+        execute("UPDATE tc_users SET name = 'Nora' WHERE id = ?", nora);
+        // At once: her place goes to somebody new or to nobody, and she gets a new place or a placeholder.
+        for (Long next : Arrays.asList(nora, null)) {
+            List<GameSetup.Place> places = game.with("Anna", played(anna, 1, next));
+            places.add(place("hunter", 3, "Anna H", anna.personId()));
+            assertEquals(List.of("0 number personPlayed"), errors(game.session, update(1, places)));
+            places = game.with("Anna", played(anna, 1, next));
+            places.set(index(places, "Ben"), played(ben, 2, anna.personId()));
+            assertEquals(List.of("0 number personPlayed"), errors(game.session, update(1, places)));
+        }
+
+        // Later: somebody new takes over, which is allowed, and then she comes back.
+        put(game.session, game.with("Anna", played(anna, 1, nora)));
+        List<GameSetup.Place> back = game.places();
+        back.add(place("hunter", 3, "Anna H", anna.personId()));
+        assertEquals(List.of("0 number personPlayed"), errors(game.session, update(2, back)));
+        phases.close(game.session, operator);
+        phases.open(game.session, operator);
+        assertEquals(List.of("0 number personPlayed"), errors(game.session, update(2, back)));
+
+        // Everybody who has played it counts, and all are named in one error.
+        back.set(0, played(anna, 1, null));
+        back.set(index(back, "Ben"), played(ben, 2, nora));
+        assertEquals(List.of("0 number personPlayed"), errors(game.session, update(2, back)));
+        assertEquals(Set.of("Nora", text("SELECT name FROM tc_users WHERE id = ?", anna.personId())), Set.copyOf(
+                assertThrows(GameSetup.Rejected.class, () -> setups.update(game.session, update(2, back), true))
+                        .errors().getFirst().people()));
+
+        // Her own place she gets back, while who played it meanwhile leaves.
+        put(game.session, game.with("Anna", played(anna, 1, anna.personId())));
+        assertEquals(anna.trackerId(), member(setups.get(game.session), "Anna").trackerId());
+        List<GameSetup.Place> places = game.places();
+        places.set(index(places, "Ben"), played(ben, 2, nora));
+        assertEquals(List.of("0 number personPlayed"), errors(game.session, update(3, places)));
+
+        // A new number, or no place at all any more, retires the old one.
+        places.set(0, played(anna, 5, anna.personId()));
+        put(game.session, places);
+        places = game.places();
+        places.removeIf(place -> place.number() == 5);
+        places.add(place("hunter", 3, "Anna H", anna.personId()));
+        put(game.session, places);
         assertMarkers();
     }
 
@@ -404,20 +496,16 @@ abstract class GameSetupTest extends GameCastTestBase {
     void peopleWhoSwapHaveThePlayingFieldsOfTheirMembers() throws Exception {
         Game game = new Game();
         long field = activeField(game);
-        List<GameSetup.Place> places = game.places();
         GameSetup.Member anna = member(game.view, "Anna");
         GameSetup.Member carl = member(game.view, "Carl");
-        places.set(index(places, "Anna"), new GameSetup.Place(anna.id(), "player", 1, "Anna", carl.personId()));
-        places.set(index(places, "Carl"), new GameSetup.Place(carl.id(), "supporter", 1, "Carl", anna.personId()));
-        put(game.session, places);
+        List<GameSetup.Place> places = game.with("Anna", played(anna, 3, carl.personId()));
+        places.set(index(places, "Carl"), played(carl, 2, anna.personId()));
+        GameSetup.View view = put(game.session, places);
         assertField(game, field, List.of("Anna", "Carl", "Sam"), List.of("Anna", "Ben", "Carl"));
 
         // Whoever becomes a hunter loses the field.
-        places = game.places();
-        long hugo = member(game.view, "Hugo").id();
-        places.set(index(places, "Anna"), new GameSetup.Place(anna.id(), "player", 1, "Anna",
-                game.people.get("Hugo")));
-        places.set(index(places, "Hugo"), new GameSetup.Place(hugo, "hunter", 1, "Hugo", carl.personId()));
+        places = game.with("Anna", played(member(view, "Anna"), 4, game.people.get("Hugo")));
+        places.set(index(places, "Hugo"), played(member(view, "Hugo"), 3, carl.personId()));
         put(game.session, places);
         assertField(game, field, List.of("Anna", "Hugo", "Sam"), List.of("Anna", "Ben", "Carl"));
         assertMarkers();
@@ -427,14 +515,13 @@ abstract class GameSetupTest extends GameCastTestBase {
     void aPersonWhoMovesToAnOlderPlaceholderKeepsThePlayingField() throws Exception {
         Game game = new Game();
         long field = activeField(game);
-        List<GameSetup.Place> places = game.places();
         GameSetup.Member ben = member(game.view, "Ben");
         GameSetup.Member carl = member(game.view, "Carl");
         assertTrue(ben.id() < carl.id());
-        places.set(index(places, "Ben"), new GameSetup.Place(ben.id(), "player", 2, "Ben", carl.personId()));
-        places.set(index(places, "Carl"), new GameSetup.Place(carl.id(), "supporter", 1, "Carl", null));
+        List<GameSetup.Place> places = game.with("Ben", played(ben, 2, carl.personId()));
+        places.remove(index(places, "Carl"));
         put(game.session, places);
-        assertField(game, field, List.of("Anna", "Carl", "Sam"), List.of("Anna", "Ben", "Carl"));
+        assertField(game, field, List.of("Anna", "Carl", "Sam"), List.of("Anna", "Ben"));
         assertMarkers();
     }
 

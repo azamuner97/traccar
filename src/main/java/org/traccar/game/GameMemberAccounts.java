@@ -12,8 +12,10 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -46,6 +48,16 @@ final class GameMemberAccounts {
         Set<Long> result = playing(transaction, sessionId);
         result.addAll(transaction.list("SELECT id FROM tc_users WHERE administrator = TRUE",
                 rows -> rows.getLong(1)));
+        return result;
+    }
+
+    /** The accounts that have ever played each member of the session, those who play now included. */
+    static Map<Long, List<Long>> everPlayed(GameTransaction transaction, long sessionId) throws SQLException {
+        Map<Long, List<Long>> result = new HashMap<>();
+        transaction.list("SELECT DISTINCT memberid, userid FROM tc_game_member_accounts WHERE gamesessionid = ?"
+                + " AND userid IS NOT NULL ORDER BY memberid, userid",
+                rows -> result.computeIfAbsent(rows.getLong(1), member -> new ArrayList<>()).add(rows.getLong(2)),
+                sessionId);
         return result;
     }
 

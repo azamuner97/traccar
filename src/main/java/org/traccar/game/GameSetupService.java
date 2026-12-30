@@ -28,8 +28,8 @@ import java.util.TreeMap;
  * trackers and copies, the groups and the links. Either all of it is done or nothing.
  *
  * <p>A place keeps its member while its role and number stay. Another role or number retires the member and creates a
- * new one, because numbers are never used again and the review needs the old track. The list can change while the game
- * runs, but not in a closed session.
+ * new one, because numbers are never used again and the review needs the old track. Whoever has played a place gets
+ * another one only when that place is retired. The list can change while the game runs, but not in a closed session.
  *
  * <p>A dry run does the same work and takes it back, so it answers exactly what the update would, refusals included.
  */
@@ -213,7 +213,7 @@ public class GameSetupService {
                 }
                 if (!created.contains(member.id())) {
                     change("person", target.index(), stored(member.id()));
-                    // Every account is released first, because two members may swap theirs.
+                    // Every account is released first, because two members may swap theirs before the first opening.
                     GameMemberAccounts.end(transaction, sessionId, member.id());
                     GameMemberRepository.setUser(transaction, sessionId, member.id(), null);
                     if (started) {

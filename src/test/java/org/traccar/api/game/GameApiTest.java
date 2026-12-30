@@ -781,6 +781,26 @@ public abstract class GameApiTest extends GameTestBase {
     }
 
     @Test
+    void aRefusedSetupNamesWhoHasPlayedThePlace() throws Exception {
+        Game game = game();
+        asOperator();
+        execute("UPDATE tc_users SET name = 'Anna A' WHERE id = ?", game.anna().userId());
+        Response refused = sessionsApi.updateSetup(game.session(), true, new GameSetup.Update(
+                sessionsApi.setup(game.session()).get("revision").asLong(),
+                Map.of("player", "Reds", "supporter", "Greens", "hunter", "Blues"), List.of(), List.of(
+                        new GameSetup.Place(game.anna().id(), "player", game.anna().number(), "Anna", null),
+                        new GameSetup.Place(null, "hunter", 90, " ", null),
+                        new GameSetup.Place(null, "hunter", 91, "Anna", game.anna().userId()))));
+        assertEquals(422, refused.getStatus());
+        JsonNode errors = ((JsonNode) refused.getEntity()).get("errors");
+        assertEquals(json("{\"index\": 0, \"field\": \"number\", \"code\": \"personPlayed\", \"message\": \"The player "
+                + game.anna().number() + " was played before by Anna A (row 3); give this place a new number.\","
+                + " \"people\": [\"Anna A\"]}"), errors.get(0));
+        assertEquals("missingName", errors.get(1).get("code").asText());
+        assertFalse(errors.get(1).has("people"));
+    }
+
+    @Test
     void openingAndClosingHaveTheApi26Shapes() throws Exception {
         long session = prepared(SETTINGS);
         GameMember anna = bound(session, "player");
