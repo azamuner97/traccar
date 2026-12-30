@@ -330,6 +330,8 @@ def replace_tracker(session_id, member_id):
     before = member(session_id, member_id)["trackerId"]
     holder = add_member(other, "player", "Holder")
     sql(f"UPDATE tc_game_session_members SET trackerid = {int(before)} WHERE id = {int(holder['id'])};")
+    # Nobody has the holder's own tracker any more, so deleting the session would leave it.
+    request("DELETE", f"/devices/{holder['trackerId']}", expected=204)
     setup(session_id, lambda places: None)
     after = member(session_id, member_id)["trackerId"]
     assert after not in (None, before), (before, after)
