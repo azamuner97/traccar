@@ -31,6 +31,7 @@ public class NetworkForwarderHandler extends ChannelInboundHandlerAdapter {
     private final int port;
 
     private NetworkForwarder networkForwarder;
+    private TrackerKeyMask mask = new TrackerKeyMask();
 
     public NetworkForwarderHandler(int port) {
         this.port = port;
@@ -47,6 +48,7 @@ public class NetworkForwarderHandler extends ChannelInboundHandlerAdapter {
         SocketAddress remoteAddress;
         ByteBuf buffer;
         if (datagram) {
+            mask = new TrackerKeyMask();
             DatagramPacket message = (DatagramPacket) msg;
             remoteAddress = message.recipient();
             buffer = message.content();
@@ -55,9 +57,7 @@ public class NetworkForwarderHandler extends ChannelInboundHandlerAdapter {
             buffer = (ByteBuf) msg;
         }
 
-        byte[] data = new byte[buffer.readableBytes()];
-        buffer.getBytes(buffer.readerIndex(), data);
-        networkForwarder.forward((InetSocketAddress) remoteAddress, port, datagram, data);
+        networkForwarder.forward((InetSocketAddress) remoteAddress, port, datagram, mask.read(buffer));
         super.channelRead(ctx, msg);
     }
 

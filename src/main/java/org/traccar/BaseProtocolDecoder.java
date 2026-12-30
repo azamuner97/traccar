@@ -35,15 +35,24 @@ import org.traccar.session.cache.CacheManager;
 import jakarta.inject.Inject;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.TimeZone;
 
 public abstract class BaseProtocolDecoder extends ExtendedObjectDecoder {
 
     private static final String PROTOCOL_UNKNOWN = "unknown";
+
+    /**
+     * The result of a message that was answered and must leave no trace. Unlike null, it does not mark a device of the
+     * connection online.
+     */
+    protected static final List<Position> DISCARDED = Collections.unmodifiableList(new ArrayList<>());
 
     private final Protocol protocol;
 
@@ -199,6 +208,9 @@ public abstract class BaseProtocolDecoder extends ExtendedObjectDecoder {
             Channel channel, SocketAddress remoteAddress, Object originalMessage, Object decodedMessage) {
         if (statisticsManager != null) {
             statisticsManager.registerMessageReceived();
+        }
+        if (decodedMessage == DISCARDED) {
+            return;
         }
         Set<Long> deviceIds = new HashSet<>();
         switch (decodedMessage) {

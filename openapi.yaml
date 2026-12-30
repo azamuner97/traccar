@@ -111,11 +111,18 @@ tags:
       user without rights in Traccar and never an administrator. Everything but checking and accepting a code is for
       operators; nothing here needs the controller lease. Operators are told of changes over /api/socket with the
       topic game-people.
+  - name: Game App
+    description: >-
+      The own phone app of the signed-in member (API 26). Its account is told with the topic game-status over
+      /api/socket whenever the configuration may have changed. The phone sends positions to positionUrl with its key
+      as the device ID (OsmAnd protocol, form or JSON). A position counts if it was recorded while the key was the
+      member's current one and between the first opening and the closing of the session, whenever it arrives. Every
+      other upload with an ID that starts with mhk_ is answered with 200 and discarded.
   - name: Game Controller
     description: >-
       Server-wide controller lease for Traccar Tool (administrators only). Fenced requests carry the current
       controllerEpoch in the X-Game-Controller-Epoch header and are refused with 423 otherwise. Fenced are, for any
-      session, effects, the game reset, open and close, members/*, resources/*, checkpoints/*, requests/* and jokers/*; every write
+      session, effects, the game reset, open and close, simulation-keys, members/*, resources/*, checkpoints/*, requests/* and jokers/*; every write
       of the running session (its game state is running), including its timetable changes and execution toggle; the
       game state itself (PUT /game-sessions/{id}/state), except a stop without the header while no lease is active;
       writes to /game-notifications and /game-proximity; and - while a lease is held - standard mutations (devices,
@@ -651,7 +658,7 @@ paths:
           in: query
           description: >-
             Search keyword filter (searches name, uniqueId, phone, model, contact). For accounts that are not
-            administrators, a mirror of a game session is not found by its uniqueId.
+            administrators, a mirror or a tracker of a game session is not found by its uniqueId.
           schema:
             type: string
       responses:
@@ -5911,6 +5918,71 @@ paths:
           $ref: '#/components/responses/Conflict'
         '423':
           $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/ready:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+    get:
+      operationId: getGameSessionReady
+      summary: Whether the phones of the session's active members are ready (API 26)
+      description: >-
+        Operators get one invalidation of the topic game-ready over /api/socket when a phone was made ready, reported
+        something else, or when simulation keys were made. Nothing announces a phone that becomes lost, the time of
+        the last contact, or changes of the members themselves (game-sessions, game-status).
+      tags: [Game Sessions]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GameMemberReady'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /game-sessions/{id}/simulation-keys:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+    post:
+      operationId: createGameSimulationKeys
+      summary: Keys to upload simulated positions of members with (fenced, API 26)
+      description: >-
+        For all named members or for none, in an open session. Each key replaces the member's current one and ends when
+        the member's phone is made ready again or the member is retired. It is shown only here. 409 with a body names
+        the members whose phone sent something in the last 10 minutes; a plain 409 refuses members who are retired or have no
+        tracker, and a session that is not open.
+      tags: [Game Sessions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSimulationRequest'
+      responses:
+        '200':
+          description: The keys, by member ID
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GameSimulationKey'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Phones are sending (with this body), or a conflict with a game rule (a plain text)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePhonesSending'
+        '423':
+          $ref: '#/components/responses/Locked'
   /game-sessions/{id}/reset:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -5974,6 +6046,75 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /game-app/config:
+    get:
+      operationId: getGameAppConfig
+      summary: What the app of the signed-in member has to know (API 26)
+      description: >-
+        An account that takes part in no open session gets the phase closed if the last session it played in is closed,
+        and none otherwise, also while it is planned in a prepared session.
+      tags: [Game App]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameAppConfig'
+  /game-app/ready:
+    post:
+      operationId: postGameAppReady
+      summary: Makes this phone the one that sends for the member, and returns its key once (API 26)
+      description: >-
+        The member's current key, of any phone or of the simulation, ends; what was recorded before still counts.
+        The same phone gets a new key too.
+      tags: [Game App]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameAppPhone'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameAppKey'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          description: The account takes part in no open session, with the reason
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStatusRefusal'
+  /game-app/status:
+    post:
+      operationId: postGameAppStatus
+      summary: Reports a changed state of the phone (API 26)
+      description: >-
+        A report within 30 seconds after the last one, or after the phone was made ready, is answered the same but has
+        no effect, so the app has to send it again. So has one of another phone than the one that was made ready.
+      tags: [Game App]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameAppPhone'
+      responses:
+        '204':
+          description: No Content
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          description: The account takes part in no open session, with the reason
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStatusRefusal'
   /game-status:
     get:
       operationId: getGameStatus
@@ -7371,8 +7512,8 @@ components:
         uniqueId:
           type: string
           description: >-
-            Hardware or protocol specific unique identifier. Of a mirror of a game session only administrators
-            receive it: every other account gets an empty string, over REST and the WebSocket, cannot find the
+            Hardware or protocol specific unique identifier. Of a mirror or a member's tracker of a game session only
+            administrators receive it: every other account gets an empty string, over REST and the WebSocket, cannot find the
             device by it, and keeps the stored value when it saves the device. Uploads to a mirror over a tracker
             protocol are answered like those of an unknown device. A device is a mirror when a game session has a
             mirror row for it, or when its attribute `traccarToolMirror` is `true`; only administrators can remove
@@ -8421,6 +8562,233 @@ components:
                 type: string
                 description: The name of the account
               sessionName:
+                type: string
+    GameAppConfig:
+      type: object
+      properties:
+        revision:
+          type: string
+          description: A hash of everything else in this answer
+        phase:
+          type: string
+          enum: [none, open, closed]
+        session:
+          type: [object, 'null']
+          description: Null with the phase none
+          properties:
+            id:
+              $ref: '#/components/schemas/Id'
+            name:
+              type: string
+        member:
+          type: [object, 'null']
+          description: Only with the phase open
+          properties:
+            id:
+              $ref: '#/components/schemas/Id'
+            role:
+              type: string
+              enum: [player, supporter, hunter, spectator]
+            number:
+              type: integer
+            displayName:
+              type: string
+        groups:
+          type: object
+          description: The group name by role, as in the game status; empty unless the phase is open
+          additionalProperties:
+            type: string
+        sends:
+          type: boolean
+          description: Whether the member has a tracker, so that a phone has to send its positions
+        positionUrl:
+          type: [string, 'null']
+          description: Where to send positions; null while the server has no game.positionUrl
+        phoneReady:
+          type: boolean
+          description: >-
+            Whether a phone holds the member's current key. It can be another phone than the one that asks.
+    GameAppPhone:
+      type: object
+      required: [phoneId, checks]
+      properties:
+        phoneId:
+          type: string
+          maxLength: 64
+          description: A random ID that the app keeps while it is installed
+        phoneName:
+          type: [string, 'null']
+          maxLength: 128
+        platform:
+          type: [string, 'null']
+          maxLength: 32
+        appVersion:
+          type: [string, 'null']
+          maxLength: 64
+        checks:
+          description: True is good; null or absent for what this phone does not have or does not know; other names are refused (400)
+          type: object
+          properties:
+            locationAlways:
+              type: [boolean, 'null']
+            locationPrecise:
+              type: [boolean, 'null']
+            notifications:
+              type: [boolean, 'null']
+            push:
+              type: [boolean, 'null']
+            battery:
+              type: [boolean, 'null']
+            backgroundRefresh:
+              type: [boolean, 'null']
+              description: Background App Refresh is on (iOS); null on Android
+            powerSavingOff:
+              type: [boolean, 'null']
+              description: Low Power Mode or the battery saver is off
+            activity:
+              type: [boolean, 'null']
+              description: A hint
+            wifiOff:
+              type: [boolean, 'null']
+              description: Not connected to Wi-Fi; a hint
+            dataSaverOff:
+              type: [boolean, 'null']
+              description: Low Data Mode or the data saver is off; a hint
+        batteryLevel:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 100
+          description: In percent
+    GameAppKey:
+      type: object
+      properties:
+        key:
+          type: [string, 'null']
+          description: The device ID to send positions with, a secret; null for a member without a tracker
+        positionUrl:
+          type: [string, 'null']
+          description: Null without a key or while the server has no game.positionUrl
+    GameMemberReady:
+      type: object
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        role:
+          type: string
+          enum: [player, supporter, hunter, spectator]
+        number:
+          type: integer
+        displayName:
+          type: string
+        state:
+          type: string
+          enum: [ready, incomplete, lost, never, placeholder]
+          description: >-
+            placeholder has no account; never has no phone that was made ready; lost was ready, but in an open session
+            has sent no location for longer than the setting location_stale_minutes, or the simulation took its key;
+            incomplete has failed checks.
+        missing:
+          type: array
+          description: >-
+            The required checks that are false. For members without a tracker only notifications and push count.
+          items:
+            type: string
+            enum: [locationAlways, locationPrecise, notifications, push, battery, backgroundRefresh, powerSavingOff]
+        hints:
+          type: array
+          description: >-
+            What makes the location worse but nobody incomplete: the hints that are false, and batteryLow for a
+            batteryLevel below 50, or below 25 while the game runs. Empty for members without a tracker.
+          items:
+            type: string
+            enum: [activity, wifiOff, dataSaverOff, batteryLow]
+        simulated:
+          type: boolean
+          description: Whether the simulation holds the member's current key
+        phoneName:
+          type: [string, 'null']
+        platform:
+          type: [string, 'null']
+        appVersion:
+          type: [string, 'null']
+        checks:
+          description: What the phone reported last; null without a report
+          type: [object, 'null']
+          properties:
+            locationAlways:
+              type: [boolean, 'null']
+            locationPrecise:
+              type: [boolean, 'null']
+            notifications:
+              type: [boolean, 'null']
+            push:
+              type: [boolean, 'null']
+            battery:
+              type: [boolean, 'null']
+            backgroundRefresh:
+              type: [boolean, 'null']
+              description: Background App Refresh is on (iOS); null on Android
+            powerSavingOff:
+              type: [boolean, 'null']
+              description: Low Power Mode or the battery saver is off
+            activity:
+              type: [boolean, 'null']
+              description: A hint
+            wifiOff:
+              type: [boolean, 'null']
+              description: Not connected to Wi-Fi; a hint
+            dataSaverOff:
+              type: [boolean, 'null']
+              description: Low Data Mode or the data saver is off; a hint
+        batteryLevel:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 100
+          description: In percent
+        readyAt:
+          type: [string, 'null']
+        lastContactAt:
+          type: [string, 'null']
+          description: The last report of the app, not of a position
+        lastFixAt:
+          type: [string, 'null']
+          description: When the latest location of the member's tracker was recorded
+    GameSimulationRequest:
+      type: object
+      required: [memberIds]
+      properties:
+        memberIds:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/Id'
+    GameSimulationKey:
+      type: object
+      properties:
+        memberId:
+          $ref: '#/components/schemas/Id'
+        key:
+          type: string
+          description: The device ID to upload with, a secret
+    GamePhonesSending:
+      type: object
+      required: [message, messageDe, code, members]
+      properties:
+        message:
+          type: string
+        messageDe:
+          type: string
+        code:
+          type: string
+          enum: [phoneSending]
+        members:
+          type: array
+          items:
+            type: object
+            properties:
+              memberId:
+                $ref: '#/components/schemas/Id'
+              displayName:
                 type: string
     GameStatusRefusal:
       type: object

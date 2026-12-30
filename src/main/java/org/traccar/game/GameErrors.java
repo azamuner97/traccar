@@ -42,6 +42,14 @@ public final class GameErrors {
     public record PeopleElsewhere(String message, String messageDe, String code, List<PersonElsewhere> people) {
     }
 
+    /** A member whose phone sends just now. */
+    public record SendingMember(long memberId, String displayName) {
+    }
+
+    /** Why members cannot be simulated. */
+    public record PhonesSending(String message, String messageDe, String code, List<SendingMember> members) {
+    }
+
     /** Why an account has no game status; {@code sessionName} and {@code closedAt} only with {@code closed}. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record NoGame(String message, String messageDe, String code, String sessionName, String closedAt) {
@@ -86,6 +94,15 @@ public final class GameErrors {
                 + (names.isEmpty() ? "jemand aus diesem Spiel" : names);
         return new WebApplicationException(message, response(CONFLICT,
                 new PeopleElsewhere(message, german, "peopleInOtherSession", people)));
+    }
+
+    /** Phones of these members sent something a moment ago, so the members cannot be simulated (409). */
+    static WebApplicationException phonesSending(List<SendingMember> members) {
+        String names = members.stream().map(SendingMember::displayName).collect(Collectors.joining(", "));
+        String message = "The phones of these members sent something in the last 10 minutes: " + names;
+        return new WebApplicationException(message, response(CONFLICT, new PhonesSending(message,
+                "Die Handys dieser Personen haben in den letzten 10 Minuten etwas gesendet: " + names, "phoneSending",
+                members)));
     }
 
     /** The account takes part in no open session (403, {@code noGame}). */

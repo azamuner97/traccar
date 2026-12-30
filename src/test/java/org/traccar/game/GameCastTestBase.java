@@ -29,7 +29,7 @@ abstract class GameCastTestBase extends GameTestBase {
     @Override
     protected Set<GameBindingHook> hooks() {
         return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions),
-                new GamePlayingFieldLinks(publisher));
+                new GamePlayingFieldLinks(publisher), new GameTrackerKeys(source));
     }
 
     @Override

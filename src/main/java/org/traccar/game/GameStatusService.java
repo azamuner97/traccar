@@ -165,10 +165,7 @@ public class GameStatusService {
         return transactions.read(transaction -> {
             Optional<GameMember> member = GameMemberRepository.byUser(transaction, userId);
             if (member.isEmpty()) {
-                throw GameMemberAccounts.lastSession(transaction, userId)
-                        .filter(session -> GamePhaseService.CLOSED.equals(session.phase()))
-                        .map(session -> GameErrors.closed(session.name(), session.closedAt()))
-                        .orElseGet(() -> GameErrors.noGame(GameMemberRepository.NO_MEMBER));
+                throw GameMemberAccounts.noGame(transaction, userId);
             }
             return status(transaction, member.get());
         });

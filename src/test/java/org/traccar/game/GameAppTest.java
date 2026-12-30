@@ -1,0 +1,321 @@
+package org.traccar.game;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.ws.rs.WebApplicationException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.traccar.config.Config;
+import org.traccar.config.Keys;
+
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** The own phone app: its configuration, the phone that sends for a member, the ready check and simulation keys. */
+abstract class GameAppTest extends GameCastTestBase {
+
+    private static final String URL = "https://positions.example.com";
+
+    private GameAppService app;
+    private GameTrackerKeys keys;
+
+    @Override
+    protected void createServices() throws Exception {
+        super.createServices();
+        Config config = new Config();
+        config.setString(Keys.GAME_POSITION_URL, URL);
+        app = new GameAppService(transactions, publisher, config);
+        keys = new GameTrackerKeys(source);
+    }
+
+    @BeforeEach
+    void quiet() {
+        publisher.clear();
+    }
+
+    private static GameApp.Phone phone(String id, String... failed) {
+        Map<String, Boolean> checks = new HashMap<>();
+        GameApp.REQUIRED.forEach(check -> checks.put(check, true));
+        GameApp.HINTS.forEach(check -> checks.put(check, true));
+        for (String check : failed) {
+            checks.put(check, false);
+        }
+        return new GameApp.Phone(id, "Phone of " + id, "android", "1.0", checks, null);
+    }
+
+    private JsonNode refused(int status, org.junit.jupiter.api.function.Executable call) {
+        var response = assertThrows(WebApplicationException.class, call).getResponse();
+        assertEquals(status, response.getStatus());
+        return response.getEntity() == null ? null : mapper.valueToTree(response.getEntity());
+    }
+
+    private GameApp.Ready ready(Cast cast, String name) throws Exception {
+        return app.list(cast.session).stream().filter(item -> item.memberId() == cast.members.get(name)).findFirst()
+                .orElseThrow();
+    }
+
+    /** The latest position of somebody's tracker, uploaded now. */
+    private void position(Cast cast, String name, Instant fixTime) throws Exception {
+        long device = cast.devices.get(name);
+        Timestamp time = Timestamp.from(fixTime);
+        long id = insert("INSERT INTO tc_positions (deviceid, servertime, devicetime, fixtime, valid, latitude,"
+                + " longitude, altitude, speed, course) VALUES (?, ?, ?, ?, TRUE, 1, 1, 0, 0, 0)", device, time, time,
+                time);
+        execute("UPDATE tc_devices SET positionid = ?, lastupdate = ? WHERE id = ?", id,
+                Timestamp.from(clock.instant()), device);
+    }
+
+    @Test
+    void theConfigurationFollowsThePhaseAndSaysNothingOfAPreparedSession() throws Exception {
+        Cast cast = cast();
+        GameApp.Config stranger = app.config(user());
+        assertEquals(new GameApp.Config(stranger.revision(), "none", null, null, Map.of(), false, URL, false),
+                stranger);
+        assertEquals(stranger, app.config(cast.account("Anna")));
+
+        phases.open(cast.session, operator);
+        GameApp.Config anna = app.config(cast.account("Anna"));
+        assertEquals("open", anna.phase());
+        assertEquals(cast.session, anna.session().id());
+        assertEquals(new GameApp.Member(cast.members.get("Anna"), "player", 1, "Anna"), anna.member());
+        assertEquals(Set.of("player", "supporter", "hunter"), anna.groups().keySet());
+        assertTrue(anna.sends());
+        assertFalse(anna.phoneReady());
+        assertEquals(anna, app.config(cast.account("Anna")));
+        assertFalse(app.config(cast.account("Sam")).sends());
+
+        app.ready(cast.account("Anna"), phone("a"));
+        assertTrue(app.config(cast.account("Anna")).phoneReady());
+        assertNotEquals(anna.revision(), app.config(cast.account("Anna")).revision());
+
+        phases.close(cast.session, operator);
+        GameApp.Config closed = app.config(cast.account("Anna"));
+        assertEquals("closed", closed.phase());
+        assertEquals(cast.session, closed.session().id());
+        assertNull(closed.member());
+        assertFalse(closed.sends() || closed.phoneReady());
+    }
+
+    @Test
+    void anAppWithoutAnOpenSessionIsRefusedLikeTheGameStatus() throws Exception {
+        Cast cast = cast();
+        GameStatusService status = new GameStatusService(transactions);
+        long anna = cast.account("Anna");
+        for (String code : List.of("noGame", "closed")) {
+            JsonNode expected = refused(403, () -> status.status(anna));
+            assertEquals(code, expected.get("code").asText());
+            assertEquals(expected, refused(403, () -> app.ready(anna, phone("a"))));
+            assertEquals(expected, refused(403, () -> app.status(anna, phone("a"))));
+            phases.open(cast.session, operator);
+            phases.close(cast.session, operator);
+        }
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_app_status WHERE gamesessionid = ?", cast.session));
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_tracker_keys WHERE gamesessionid = ?", cast.session));
+    }
+
+    @Test
+    void theNewestPhoneSendsAndEveryStartGivesANewKey() throws Exception {
+        Cast cast = openCast();
+        long anna = cast.account("Anna");
+        GameApp.Key first = app.ready(anna, phone("a"));
+        assertEquals(URL, first.positionUrl());
+        assertEquals(List.of("game-ready"), publisher.operatorTopics);
+        assertEquals(List.of(Set.of(anna)), publisher.accounts);
+        assertEquals(List.of("game-status"), publisher.accountTopics);
+        clock.advance(Duration.ofSeconds(10));
+        GameApp.Key again = app.ready(anna, phone("a"));
+        clock.advance(Duration.ofSeconds(10));
+        GameApp.Key other = app.ready(anna, phone("b"));
+        assertEquals(T0.plusSeconds(10), keys.find(first.key()).orElseThrow().validUntil());
+        assertEquals(T0.plusSeconds(20), keys.find(again.key()).orElseThrow().validUntil());
+        assertNull(keys.find(other.key()).orElseThrow().validUntil());
+        assertEquals("Phone of b", ready(cast, "Anna").phoneName());
+
+        // The replaced phone cannot report for the member any more.
+        clock.advance(Duration.ofSeconds(40));
+        publisher.clear();
+        app.status(anna, phone("a", "push"));
+        assertEquals("Phone of b", ready(cast, "Anna").phoneName());
+        assertTrue(publisher.operatorTopics.isEmpty());
+    }
+
+    @Test
+    void aReportCountsEvery30SecondsAndIsAnnouncedWhenSomethingChanged() throws Exception {
+        Cast cast = openCast();
+        long anna = cast.account("Anna");
+        app.status(anna, phone("a", "push"));
+        assertEquals("never", ready(cast, "Anna").state());
+        assertEquals(List.of("push"), ready(cast, "Anna").missing());
+        app.ready(anna, phone("a"));
+        publisher.clear();
+        clock.advance(Duration.ofMillis(29_999));
+        app.status(anna, phone("a", "push"));
+        assertEquals("ready", ready(cast, "Anna").state());
+        assertTrue(publisher.operatorTopics.isEmpty());
+        clock.advance(Duration.ofMillis(1));
+        app.status(anna, phone("a", "push"));
+        assertEquals("incomplete", ready(cast, "Anna").state());
+        assertEquals(List.of("game-ready"), publisher.operatorTopics);
+        assertTrue(publisher.accounts.isEmpty());
+        clock.advance(Duration.ofSeconds(30));
+        app.status(anna, phone("a", "push"));
+        assertEquals(T0.plusSeconds(60), ready(cast, "Anna").lastContactAt());
+        assertEquals(T0, ready(cast, "Anna").readyAt());
+        assertEquals(1, publisher.operatorTopics.size());
+        assertStatus(400, () -> app.status(anna, new GameApp.Phone("a", null, null, null, null, null)));
+        assertStatus(400, () -> app.ready(anna, new GameApp.Phone(" ", null, null, null, Map.of(), null)));
+    }
+
+    @Test
+    void theReadyListDerivesEveryState() throws Exception {
+        Cast cast = openCast();
+        members.unbindAccount(cast.session, cast.members.get("Ben"));
+        members.retire(cast.session, cast.members.get("Cleo"));
+        app.ready(cast.account("Anna"), phone("a", "activity"));
+        app.ready(cast.account("Hugo"), phone("h", "battery", "locationAlways"));
+        app.ready(cast.account("Hera"), phone("e"));
+        assertNull(app.ready(cast.account("Sam"), phone("s", "locationAlways", "push")).key());
+        assertEquals(EVERYBODY.size() - 1, app.list(cast.session).size());
+        assertEquals("placeholder", ready(cast, "Ben").state());
+        assertEquals("never", ready(cast, "Carl").state());
+        assertNull(ready(cast, "Carl").checks());
+
+        // A minute is the default of "Turns red after"; until then a phone that was just made ready is not lost.
+        clock.advance(Duration.ofSeconds(60));
+        assertEquals("ready", ready(cast, "Hera").state());
+        clock.advance(Duration.ofSeconds(1));
+        position(cast, "Anna", T0.plusSeconds(1));
+        position(cast, "Hugo", T0.plusSeconds(30));
+        assertEquals("ready", ready(cast, "Anna").state());
+        assertEquals(List.of(), ready(cast, "Anna").missing());
+        assertEquals(false, ready(cast, "Anna").checks().get("activity"));
+        assertEquals(T0.plusSeconds(1), ready(cast, "Anna").lastFixAt());
+        assertEquals("incomplete", ready(cast, "Hugo").state());
+        assertEquals(List.of("locationAlways", "battery"), ready(cast, "Hugo").missing());
+        assertEquals("lost", ready(cast, "Hera").state());
+        assertEquals("incomplete", ready(cast, "Sam").state());
+        assertEquals(List.of("push"), ready(cast, "Sam").missing());
+
+        clock.advance(Duration.ofSeconds(1));
+        assertEquals("lost", ready(cast, "Anna").state());
+        execute("UPDATE tc_game_session_settings SET settings ="
+                + " '{\"monitoring_settings\": {\"location_stale_minutes\": 5}}' WHERE gamesessionid = ?",
+                cast.session);
+        assertEquals("ready", ready(cast, "Anna").state());
+
+        // Nobody has to send in a closed session, and somebody else has another phone.
+        clock.advance(Duration.ofHours(1));
+        assertEquals("lost", ready(cast, "Hera").state());
+        phases.close(cast.session, operator);
+        assertEquals("ready", ready(cast, "Hera").state());
+        members.bindAccount(cast.session, cast.members.get("Hera"), user());
+        assertEquals("never", ready(cast, "Hera").state());
+        assertStatus(404, () -> app.list(-1));
+    }
+
+    @Test
+    void hintsAndTheBatteryKeepNobodyFromBeingReady() throws Exception {
+        Cast cast = openCast();
+        long anna = cast.account("Anna");
+        Map<String, Boolean> checks = new HashMap<>(Map.of("locationAlways", true, "wifiOff", false,
+                "dataSaverOff", false, "activity", false));
+        checks.put("backgroundRefresh", null);
+        app.ready(anna, new GameApp.Phone("a", null, "ios", null, checks, 49));
+        app.ready(cast.account("Sam"), new GameApp.Phone("s", null, null, null, Map.of("wifiOff", false,
+                "powerSavingOff", false), 1));
+        GameApp.Ready ready = ready(cast, "Anna");
+        assertEquals("ready", ready.state());
+        assertEquals(List.of("activity", "wifiOff", "dataSaverOff", "batteryLow"), ready.hints());
+        assertEquals(49, ready.batteryLevel());
+        assertNull(ready.checks().get("push"));
+        assertEquals("ready", ready(cast, "Sam").state());
+        assertEquals(List.of(), ready(cast, "Sam").hints());
+
+        execute("INSERT INTO tc_game_session_state (gamesessionid, state, runningkey, changedat)"
+                + " VALUES (?, 'running', 1, ?)", cast.session, T0);
+        assertFalse(ready(cast, "Anna").hints().contains("batteryLow"));
+        clock.advance(Duration.ofSeconds(30));
+        app.status(anna, new GameApp.Phone("a", null, "ios", null, Map.of("powerSavingOff", false,
+                "backgroundRefresh", false), 24));
+        assertEquals("incomplete", ready(cast, "Anna").state());
+        assertEquals(List.of("backgroundRefresh", "powerSavingOff"), ready(cast, "Anna").missing());
+        assertEquals(List.of("batteryLow"), ready(cast, "Anna").hints());
+        clock.advance(Duration.ofSeconds(30));
+        app.status(anna, new GameApp.Phone("a", null, "ios", null, Map.of(), 25));
+        assertEquals(List.of(), ready(cast, "Anna").hints());
+        execute("DELETE FROM tc_game_session_state WHERE gamesessionid = ?", cast.session);
+        assertEquals(List.of("batteryLow"), ready(cast, "Anna").hints());
+        app.ready(anna, new GameApp.Phone("a", null, "ios", null, Map.of(), 50));
+        assertEquals(List.of(), ready(cast, "Anna").hints());
+
+        for (int level : List.of(-1, 101)) {
+            assertStatus(400, () -> app.ready(anna, new GameApp.Phone("a", null, null, null, Map.of(), level)));
+        }
+        assertStatus(400, () -> app.ready(anna, new GameApp.Phone("a", null, null, null, Map.of("x", true), null)));
+    }
+
+    @Test
+    void theSimulationTakesOnlyMembersWhosePhoneIsQuiet() throws Exception {
+        Cast cast = openCast();
+        long anna = cast.members.get("Anna");
+        long hugo = cast.members.get("Hugo");
+        GameApp.Key phone = app.ready(cast.account("Anna"), phone("a"));
+        JsonNode refusal = refused(409, () -> app.simulate(cast.session, List.of(hugo, anna)));
+        assertEquals("phoneSending", refusal.get("code").asText());
+        assertEquals("[{\"memberId\":" + anna + ",\"displayName\":\"Anna\"}]", refusal.get("members").toString());
+        assertEquals(1, number("SELECT COUNT(*) FROM tc_game_tracker_keys WHERE gamesessionid = ?", cast.session));
+
+        // A phone in a dead zone that sends old positions is sending, too.
+        clock.advance(Duration.ofMinutes(9));
+        position(cast, "Anna", T0);
+        clock.advance(Duration.ofMillis(599_000));
+        refused(409, () -> app.simulate(cast.session, List.of(anna)));
+        clock.advance(Duration.ofSeconds(1));
+        publisher.clear();
+        List<GameApp.SimulationKey> simulated = app.simulate(cast.session, List.of(hugo, anna, anna));
+        assertEquals(Set.of(anna, hugo), Set.copyOf(simulated.stream().map(GameApp.SimulationKey::memberId).toList()));
+        assertEquals(2, simulated.size());
+        assertEquals(List.of(Set.of(cast.account("Anna"))), publisher.accounts);
+        assertEquals(List.of("game-ready"), publisher.operatorTopics);
+        assertEquals(clock.instant(), keys.find(phone.key()).orElseThrow().validUntil());
+        assertFalse(app.config(cast.account("Anna")).phoneReady());
+        assertTrue(ready(cast, "Anna").simulated());
+        assertEquals("lost", ready(cast, "Anna").state());
+
+        // The uploads of the simulation itself do not count as the phone's.
+        position(cast, "Anna", clock.instant());
+        String key = app.simulate(cast.session, List.of(anna)).getFirst().key();
+        clock.advance(Duration.ofSeconds(5));
+        app.ready(cast.account("Anna"), phone("a"));
+        assertEquals(clock.instant(), keys.find(key).orElseThrow().validUntil());
+        assertFalse(ready(cast, "Anna").simulated());
+        assertEquals("ready", ready(cast, "Anna").state());
+    }
+
+    @Test
+    void theSimulationNeedsActiveMembersWithATrackerInAnOpenSession() throws Exception {
+        Cast cast = openCast();
+        long ben = cast.members.get("Ben");
+        assertStatus(409, () -> app.simulate(cast.session, List.of(cast.members.get("Sam"))));
+        assertStatus(404, () -> app.simulate(cast.session, List.of(-1L)));
+        assertStatus(400, () -> app.simulate(cast.session, List.of()));
+        members.unbindAccount(cast.session, ben);
+        assertEquals(1, app.simulate(cast.session, List.of(ben)).size());
+        members.retire(cast.session, ben);
+        assertStatus(409, () -> app.simulate(cast.session, List.of(ben)));
+        phases.close(cast.session, operator);
+        assertStatus(409, () -> app.simulate(cast.session, List.of(cast.members.get("Anna"))));
+    }
+
+}

@@ -8,6 +8,7 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import org.junit.jupiter.api.Test;
+import org.traccar.game.GameApp;
 import org.traccar.game.GameErrors;
 import org.traccar.game.GameEvent;
 import org.traccar.game.GameInvitationService;
@@ -52,7 +53,8 @@ public class GameApiContractTest {
     private static final List<Class<?>> RESOURCES = List.of(GameSessionResource.class, GameStatusResource.class,
             GameRequestResource.class, GameJokerResource.class, GameTimetableResource.class,
             GameNotificationResource.class, GameProximityResource.class, GameControllerResource.class,
-            GameTransportResource.class, GamePeopleResource.class, GameInvitationResource.class);
+            GameTransportResource.class, GamePeopleResource.class, GameInvitationResource.class,
+            GameAppResource.class);
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> spec() throws Exception {
@@ -289,6 +291,20 @@ public class GameApiContractTest {
                 "GameInvitationAccept", GameInvitationResource.AcceptRequest.class);
         schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));
         assertEquals(properties(GamePeopleService.Session.class), documented(spec, "GamePersonSession"));
+    }
+
+    @Test
+    void theAppAndItsPhonesHaveTheDocumentedProperties() throws Exception {
+        Map<String, Object> spec = spec();
+        Map<String, Class<?>> schemas = Map.of(
+                "GameAppConfig", GameApp.Config.class,
+                "GameAppPhone", GameApp.Phone.class,
+                "GameAppKey", GameApp.Key.class,
+                "GameMemberReady", GameApp.Ready.class,
+                "GameSimulationRequest", GameSessionResource.SimulationRequest.class,
+                "GameSimulationKey", GameApp.SimulationKey.class,
+                "GamePhonesSending", GameErrors.PhonesSending.class);
+        schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));
     }
 
     @Test

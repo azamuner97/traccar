@@ -26,6 +26,7 @@ import org.traccar.config.Keys;
 import org.traccar.database.DeviceLookupService;
 import org.traccar.database.NotificationManager;
 import org.traccar.game.GameMirrorDevices;
+import org.traccar.game.GameTrackerKeys;
 import org.traccar.model.BaseModel;
 import org.traccar.model.Device;
 import org.traccar.model.Drawing;
@@ -139,6 +140,10 @@ public class ConnectionManager implements BroadcastInterface {
         Map<String, DeviceSession> endpointSessions = sessionsByEndpoint.get(connectionKey);
 
         uniqueIds = Arrays.stream(uniqueIds).filter(Objects::nonNull).toArray(String[]::new);
+        if (Arrays.stream(uniqueIds).anyMatch(GameTrackerKeys::isKey)) {
+            // A protocol that resolves no game keys: a secret must not become a device, a log entry or a throttled ID.
+            return null;
+        }
         if (uniqueIds.length > 0) {
             if (endpointSessions != null) {
                 for (String uniqueId : uniqueIds) {
@@ -578,9 +583,10 @@ public class ConnectionManager implements BroadcastInterface {
                     continue;
                 }
                 if (!administrators.contains(userId)) {
-                    // A log record carries the device's uniqueId, in its data as well.
+                    // A log record carries uniqueIds and positions, maybe of every device of the connection.
                     if (hidden == null) {
-                        hidden = mirrors.hidden(record.getDeviceId());
+                        hidden = sessions.values().stream()
+                                .anyMatch(session -> mirrors.hidden(session.getDeviceId()));
                     }
                     if (hidden) {
                         continue;

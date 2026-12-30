@@ -86,7 +86,7 @@ public class MediaFilter implements Filter {
                 PermissionsService permissionsService = permissionsServiceProvider.get();
                 Condition condition = new Condition.Equals("uniqueId", parts[1]);
                 if (permissionsService.notAdmin(userId)) {
-                    condition = new Condition.And(condition, new Condition.NotGameMirror());
+                    condition = new Condition.And(condition, new Condition.NotGameDevice());
                 }
                 Device device = storage.getObject(Device.class, new Request(new Columns.All(), condition));
                 if (device != null) {

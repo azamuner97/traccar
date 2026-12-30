@@ -2766,4 +2766,77 @@
     </addColumn>
   </changeSet>
 
+  <!--
+    The keys a member's positions are uploaded with, by a phone or by the simulation of the Tool; only their SHA-256 is
+    stored. An ended key still counts for what was recorded until validuntil. activememberid is the member while the key
+    is its current one, so a member has at most one.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_tracker_keys">
+    <createTable tableName="tc_game_tracker_keys">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="memberid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="keyhash" type="VARCHAR(64)"><constraints nullable="false" /></column>
+      <column name="kind" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="phoneid" type="VARCHAR(64)" />
+      <column name="validfrom" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="validuntil" type="DATETIME(3)" />
+      <column name="activememberid" type="BIGINT" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_tracker_keys_hash">
+    <addUniqueConstraint tableName="tc_game_tracker_keys" columnNames="keyhash"
+      constraintName="uq_gm_tracker_keys_hash" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_tracker_keys_active">
+    <addUniqueConstraint tableName="tc_game_tracker_keys" columnNames="activememberid"
+      constraintName="uq_gm_tracker_keys_active" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_tracker_keys_member">
+    <addForeignKeyConstraint baseTableName="tc_game_tracker_keys" baseColumnNames="gamesessionid,memberid"
+      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_tracker_keys_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_tracker_keys_kind">
+    <sql>
+      ALTER TABLE tc_game_tracker_keys ADD CONSTRAINT ck_gm_tracker_keys_kind
+        CHECK ((kind = 'phone' AND phoneid IS NOT NULL) OR (kind = 'simulation' AND phoneid IS NULL))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_tracker_keys_active">
+    <sql>
+      ALTER TABLE tc_game_tracker_keys ADD CONSTRAINT ck_gm_tracker_keys_active
+        CHECK ((validuntil IS NULL AND activememberid = memberid AND activememberid IS NOT NULL)
+          OR (validuntil IS NOT NULL AND activememberid IS NULL))
+    </sql>
+  </changeSet>
+
+  <!--
+    What the phone of a member reported last. readyat is the last time a phone was made ready; without it the app only
+    reported. checks is a JSON object of true, false and null.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_app_status">
+    <createTable tableName="tc_game_app_status">
+      <column name="memberid" type="BIGINT">
+        <constraints primaryKey="true" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="phoneid" type="VARCHAR(64)"><constraints nullable="false" /></column>
+      <column name="phonename" type="VARCHAR(128)" />
+      <column name="platform" type="VARCHAR(32)" />
+      <column name="appversion" type="VARCHAR(64)" />
+      <column name="checks" type="VARCHAR(512)"><constraints nullable="false" /></column>
+      <column name="batterylevel" type="INT" />
+      <column name="readyat" type="DATETIME(3)" />
+      <column name="lastcontactat" type="DATETIME(3)"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_app_status_member">
+    <addForeignKeyConstraint baseTableName="tc_game_app_status" baseColumnNames="gamesessionid,memberid"
+      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_app_status_member" />
+  </changeSet>
+
 </databaseChangeLog>

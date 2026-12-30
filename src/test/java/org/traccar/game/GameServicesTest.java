@@ -317,6 +317,11 @@ public abstract class GameServicesTest {
         resources.addGroup(session, group(), "player", null);
         insert(PLAYING_FIELD, session, geofence(), "Zone");
 
+        insert("INSERT INTO tc_game_tracker_keys (gamesessionid, memberid, keyhash, kind, validfrom, activememberid)"
+                + " VALUES (?, ?, ?, 'simulation', ?, ?)", session, player, UUID.randomUUID().toString(), T0,
+                player);
+        execute("INSERT INTO tc_game_app_status (memberid, gamesessionid, phoneid, checks, lastcontactat)"
+                + " VALUES (?, ?, 'phone', '{}', ?)", player, session, T0);
         execute("INSERT INTO tc_game_session_access (gamesessionid, viewerrole, targetrole)"
                 + " VALUES (?, 'player', 'hunter')", session);
         execute("INSERT INTO tc_game_session_checkpoints (gamesessionid, component, schemaversion, revision, document,"
@@ -452,8 +457,9 @@ public abstract class GameServicesTest {
             "tc_game_timetable_slots", "tc_game_timetable_participants", "tc_game_timetable_changes",
             "tc_game_timetables", "tc_game_notification_state", "tc_game_proximity_state", "tc_game_mirrors",
             "tc_game_session_groups", "tc_game_playing_fields", "tc_game_device_lists",
-            "tc_game_session_members", "tc_game_member_accounts", "tc_game_session_access",
-            "tc_game_session_credentials", "tc_game_session_logs", "tc_game_session_state",
+            "tc_game_session_members", "tc_game_member_accounts", "tc_game_tracker_keys",
+            "tc_game_app_status",
+            "tc_game_session_access", "tc_game_session_credentials", "tc_game_session_logs", "tc_game_session_state",
             "tc_game_session_settings");
 
     @Test

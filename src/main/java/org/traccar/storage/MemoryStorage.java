@@ -124,7 +124,7 @@ public class MemoryStorage extends Storage {
                     return value != null && value.toString().toLowerCase(Locale.ROOT).contains(needle);
                 });
             }
-            case Condition.NotGameMirror ignored ->
+            case Condition.NotGameDevice ignored ->
                     !(object instanceof Device device && GameMirrorDevices.marked(device));
             case Condition.LatestPositions condition -> {
                 long positionId = (Long) retrieveValue(object, "id");

@@ -38,6 +38,7 @@ import org.traccar.game.GamePublisher;
 import org.traccar.game.GamePushLanguages;
 import org.traccar.game.GamePushOutbox;
 import org.traccar.game.GameServerPublisher;
+import org.traccar.game.GameTrackerKeys;
 import org.traccar.notification.NotificatorManager;
 import org.traccar.broadcast.BroadcastService;
 import org.traccar.broadcast.MulticastBroadcastService;
@@ -148,6 +149,7 @@ public class MainModule extends AbstractModule {
         gameBindingHooks.addBinding().to(GamePlanInvalidation.class);
         gameBindingHooks.addBinding().to(GameAccessRule.class);
         gameBindingHooks.addBinding().to(GamePlayingFieldLinks.class);
+        gameBindingHooks.addBinding().to(GameTrackerKeys.class);
     }
 
     @Singleton

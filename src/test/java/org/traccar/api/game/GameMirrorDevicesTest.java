@@ -302,7 +302,7 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
         assertEquals(shown, mirrors.memberView(bare).getUniqueId());
         assertEquals(shown, mirrors.memberView().apply(bare).getUniqueId());
         assertEquals(expected ? 0 : 1, storage.getObjects(Device.class, new Request(new Columns.All(),
-                new Condition.And(new Condition.Equals("id", id), new Condition.NotGameMirror()))).size());
+                new Condition.And(new Condition.Equals("id", id), new Condition.NotGameDevice()))).size());
     }
 
     @Test
@@ -424,7 +424,7 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
             memory.addObject(device, new Request(new Columns.All()));
         }
         assertEquals(2, memory.getObjects(Device.class, new Request(
-                new Columns.All(), new Condition.NotGameMirror())).size());
+                new Columns.All(), new Condition.NotGameDevice())).size());
     }
 
     // Uploads -----------------------------------------------------------------------------------------------

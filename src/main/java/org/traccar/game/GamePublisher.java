@@ -46,6 +46,8 @@ public interface GamePublisher {
     String PLAYING_FIELDS = "game-playing-fields";
     /** Entries of the Tool were added to the session log ({@link #operators}). */
     String LOG = "game-log";
+    /** The phones that are ready changed, or who is simulated ({@link #operators}). */
+    String READY = "game-ready";
     /** A person or an invitation changed ({@link #operators}). */
     String PEOPLE = "game-people";
 

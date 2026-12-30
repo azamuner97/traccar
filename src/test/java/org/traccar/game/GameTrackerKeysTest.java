@@ -1,0 +1,419 @@
+package org.traccar.game;
+
+import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelInitializer;
+import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.handler.codec.http.HttpObjectAggregator;
+import io.netty.handler.codec.http.HttpRequestDecoder;
+import io.netty.handler.codec.http.HttpResponseEncoder;
+import io.netty.util.HashedWheelTimer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.traccar.MainModule;
+import org.traccar.Protocol;
+import org.traccar.WrapperInboundHandler;
+import org.traccar.WrapperOutboundHandler;
+import org.traccar.broadcast.BroadcastService;
+import org.traccar.config.Config;
+import org.traccar.config.Keys;
+import org.traccar.database.CommandsManager;
+import org.traccar.database.DeviceLookupService;
+import org.traccar.database.MediaManager;
+import org.traccar.database.NotificationManager;
+import org.traccar.database.StatisticsManager;
+import org.traccar.forward.NetworkForwarder;
+import org.traccar.handler.network.NetworkForwarderHandler;
+import org.traccar.handler.network.NetworkMessageHandler;
+import org.traccar.handler.network.StandardLoggingHandler;
+import org.traccar.model.Position;
+import org.traccar.protocol.OsmAndProtocolDecoder;
+import org.traccar.session.ConnectionManager;
+import org.traccar.session.cache.CacheManager;
+import org.traccar.storage.DatabaseStorage;
+import org.traccar.storage.Storage;
+
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/** Uploads with tracker keys: over real HTTP, through the handlers of the OsmAnd port, on real storage. */
+abstract class GameTrackerKeysTest extends GameCastTestBase {
+
+    private final HashedWheelTimer timer = new HashedWheelTimer();
+    private final List<Position> received = new CopyOnWriteArrayList<>();
+    private final List<String> output = new CopyOnWriteArrayList<>();
+    private final CommandsManager commands = mock(CommandsManager.class);
+    private final Handler logs = new Handler() {
+        @Override
+        public void publish(java.util.logging.LogRecord record) {
+            output.add(record.getMessage() + " " + record.getThrown());
+        }
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
+        }
+    };
+
+    private GameTrackerKeys keys;
+    private Storage storage;
+    private Config config;
+    private ConnectionManager connections;
+    private NioEventLoopGroup loop;
+    private Channel server;
+    private HttpClient client;
+    private Cast cast;
+
+    @BeforeEach
+    void listen() throws Exception {
+        config = new Config();
+        config.setString(Keys.DATABASE_REGISTER_UNKNOWN, "true");
+        config.setString(Keys.DATABASE_REGISTER_UNKNOWN_REGEX, ".*");
+        config.setString(Keys.WEB_SHOW_UNKNOWN_DEVICES, "true");
+        config.setString(Keys.LOGGER_TEXT_PROTOCOL, "true");
+        storage = new DatabaseStorage(config, source, MainModule.provideObjectMapper());
+        var cache = new CacheManager(config, storage, mock(BroadcastService.class));
+        connections = new ConnectionManager(config, cache, storage, mock(NotificationManager.class),
+                mock(BroadcastService.class), new DeviceLookupService(config, storage, timer),
+                new GameMirrorDevices(source, MainModule.provideObjectMapper()));
+        keys = new GameTrackerKeys(source);
+        var forwarder = mock(NetworkForwarder.class);
+        doAnswer(call -> output.add(new String((byte[]) call.getArgument(3), StandardCharsets.UTF_8)))
+                .when(forwarder).forward(any(), anyInt(), anyBoolean(), any());
+
+        loop = new NioEventLoopGroup(1);
+        server = new ServerBootstrap().group(loop).channel(NioServerSocketChannel.class)
+                .childHandler(new ChannelInitializer<Channel>() {
+                    @Override
+                    protected void initChannel(Channel channel) {
+                        var forwarding = new NetworkForwarderHandler(5055);
+                        forwarding.setNetworkForwarder(forwarder);
+                        var logging = new StandardLoggingHandler("osmand");
+                        logging.setConfig(config);
+                        logging.setConnectionManager(connections);
+                        var decoder = new OsmAndProtocolDecoder(mock(Protocol.class));
+                        decoder.setConfig(config);
+                        decoder.setCacheManager(cache);
+                        decoder.setConnectionManager(connections);
+                        decoder.setStatisticsManager(mock(StatisticsManager.class));
+                        decoder.setMediaManager(mock(MediaManager.class));
+                        decoder.setCommandsManager(commands);
+                        decoder.setTrackerKeys(keys);
+                        channel.pipeline().addLast(forwarding, new NetworkMessageHandler(), logging,
+                                new WrapperOutboundHandler(new HttpResponseEncoder()),
+                                new WrapperInboundHandler(new HttpRequestDecoder()),
+                                new WrapperInboundHandler(new HttpObjectAggregator(65535)), decoder,
+                                new ChannelInboundHandlerAdapter() {
+                                    @Override
+                                    public void channelRead(ChannelHandlerContext context, Object message) {
+                                        if (message instanceof Position position) {
+                                            received.add(position);
+                                        }
+                                    }
+                                });
+                    }
+                }).bind(new InetSocketAddress("127.0.0.1", 0)).sync().channel();
+        client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+        clearInvocations(commands);
+        output.clear();
+        Logger.getLogger("").addHandler(logs);
+        Logger.getLogger("org.traccar").setLevel(Level.ALL);
+        cast = openCast();
+    }
+
+    @AfterEach
+    void stop() throws Exception {
+        Logger.getLogger("").removeHandler(logs);
+        Logger.getLogger("org.traccar").setLevel(null);
+        client.close();
+        server.close().sync();
+        loop.shutdownGracefully(0, 1, java.util.concurrent.TimeUnit.SECONDS).sync();
+    }
+
+    @AfterAll
+    void stopTimer() {
+        timer.stop();
+    }
+
+    // Helpers -----------------------------------------------------------------------------------------------
+
+    private String key(String name, String phone) throws Exception {
+        return transactions.write(transaction -> {
+            transaction.lockSession(cast.session);
+            return GameTrackerKeys.create(transaction, cast.members.get(name), phone);
+        });
+    }
+
+    private int post(String type, String body) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                        + ((InetSocketAddress) server.localAddress()).getPort() + "/"))
+                .header("Content-Type", type).timeout(Duration.ofSeconds(10))
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        int status = client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+        // What the handlers do after the answer is done when the loop has run another task.
+        loop.submit(() -> { }).sync();
+        return status;
+    }
+
+    private int form(String id, Instant time) throws Exception {
+        return post("application/x-www-form-urlencoded",
+                "id=" + id + "&lat=47.1&lon=8.5&timestamp=" + time.getEpochSecond());
+    }
+
+    private int json(String id, Instant time) throws Exception {
+        return post("application/json", "{\"device_id\":\"" + id + "\",\"location\":{\"timestamp\":\"" + time
+                + "\",\"coords\":{\"latitude\":47.1,\"longitude\":8.5,\"speed\":1,\"heading\":2,\"accuracy\":3,"
+                + "\"altitude\":4}}}");
+    }
+
+    /** Uploads both ways; whether the positions arrived at this person's tracker, or at nobody's. */
+    private boolean counts(String name, String key, Instant time) throws Exception {
+        received.clear();
+        assertEquals(200, form(key, time));
+        assertEquals(200, json(key, time));
+        if (received.isEmpty()) {
+            return false;
+        }
+        assertEquals(List.of(cast.devices.get(name), cast.devices.get(name)),
+                received.stream().map(Position::getDeviceId).toList());
+        return true;
+    }
+
+    private String online(String name) throws Exception {
+        return text("SELECT TRIM(status) FROM tc_devices WHERE id = ?", cast.devices.get(name));
+    }
+
+    private void assertSecret(String... secrets) {
+        assertTrue(output.stream().anyMatch(line -> line.contains("****")));
+        for (String secret : secrets) {
+            String hex = io.netty.buffer.ByteBufUtil.hexDump(secret.getBytes(StandardCharsets.US_ASCII));
+            for (String line : output) {
+                assertFalse(line.contains(secret.substring(4)) || line.contains(hex.substring(8)), line);
+            }
+        }
+    }
+
+    // Uploads -----------------------------------------------------------------------------------------------
+
+    @Test
+    void aKeyIsASecretThatTheDatabaseDoesNotKnow() throws Exception {
+        String key = key("Anna", "phone-1");
+        assertTrue(key.matches("mhk_[A-Za-z0-9_-]{43}"), key.length() + " characters");
+        assertNotEquals(key, key("Ben", "phone-2"));
+        assertEquals(GameTrackerKeys.hash(key), text("SELECT keyhash FROM tc_game_tracker_keys WHERE memberid = ?",
+                cast.members.get("Anna")));
+    }
+
+    @Test
+    void theLimitsOfTheKeyAndOfTheSessionCount() throws Exception {
+        clock.set(T0.plusMillis(60_700));
+        String first = key("Anna", "phone-1");
+        Instant made = T0.plusSeconds(60);
+        assertFalse(counts("Anna", first, made.minusSeconds(1)));
+        assertTrue(counts("Anna", first, made));
+        // No rule of its own for clocks that are ahead.
+        assertTrue(counts("Anna", first, T0.plus(Duration.ofDays(1))));
+
+        clock.set(T0.plusSeconds(120));
+        String second = key("Anna", "phone-2");
+        assertTrue(counts("Anna", first, T0.plusSeconds(120)));
+        assertFalse(counts("Anna", first, T0.plusSeconds(121)));
+        assertFalse(counts("Anna", second, T0.plusSeconds(119)));
+        assertTrue(counts("Anna", second, T0.plusSeconds(120)));
+
+        clock.set(T0.plusSeconds(180));
+        phases.close(cast.session, operator);
+        assertTrue(counts("Anna", first, T0.plusSeconds(100)));
+        assertTrue(counts("Anna", second, T0.plusSeconds(180)));
+        assertFalse(counts("Anna", second, T0.plusSeconds(181)));
+        clock.set(T0.plusSeconds(240));
+        phases.open(cast.session, operator);
+        assertTrue(counts("Anna", second, T0.plusSeconds(240)));
+        assertSecret(first, second);
+    }
+
+    @Test
+    void aSessionThatWasNeverOpenTakesNothing() throws Exception {
+        cast = cast();
+        String key = key("Anna", null);
+        assertFalse(counts("Anna", key, T0));
+        assertNull(online("Anna"));
+    }
+
+    @Test
+    void oneConnectionCarriesTheKeysOfTwoPeople() throws Exception {
+        String anna = key("Anna", "phone-1");
+        String hugo = key("Hugo", "phone-2");
+        for (int round = 0; round < 2; round++) {
+            assertTrue(counts("Anna", anna, T0));
+            assertTrue(counts("Hugo", hugo, T0));
+        }
+        assertEquals("online", online("Anna"));
+        execute("UPDATE tc_devices SET status = NULL WHERE id IN (?, ?)", cast.devices.get("Anna"),
+                cast.devices.get("Hugo"));
+
+        // A key that ends is refused on the open connection, and the other device of it is not marked online.
+        clock.advance(Duration.ofSeconds(10));
+        key("Anna", "phone-3");
+        assertFalse(counts("Anna", anna, T0.plusSeconds(11)));
+        assertNull(online("Anna"));
+        assertNull(online("Hugo"));
+        assertSecret(anna, hugo);
+    }
+
+    @Test
+    void unknownKeysLeaveNoTrace() throws Exception {
+        long devices = number("SELECT COUNT(*) FROM tc_devices");
+        var administrator = user();
+        execute("UPDATE tc_users SET administrator = TRUE WHERE id = ?", administrator);
+        var listener = mock(ConnectionManager.UpdateListener.class);
+        connections.addListener(administrator, listener);
+        String unknown = GameTrackerKeys.PREFIX + "Unknown0123456789Unknown0123456789Unknown01";
+        for (String key : List.of(unknown, "mhk_", "mhk_short", "mhk_x%00y")) {
+            assertEquals(200, form(key, T0));
+        }
+        assertEquals(200, json(unknown, T0));
+        assertEquals(200, post("text/plain", "id=" + unknown + "&lat=broken&notificationToken=token"));
+        assertEquals(200, post("text/plain", "id=mhk%5F" + unknown.substring(4) + "&lat=47&lon=8"));
+        assertTrue(received.isEmpty());
+        assertEquals(devices, number("SELECT COUNT(*) FROM tc_devices"));
+        verifyNoInteractions(listener, commands);
+        assertSecret(unknown);
+
+        // A protocol that resolves no keys refuses them without a trace, too.
+        assertNull(connections.getDeviceSession(mock(Protocol.class), server, new InetSocketAddress(1), unknown));
+        assertEquals(devices, number("SELECT COUNT(*) FROM tc_devices"));
+        assertSecret(unknown);
+
+        // Any other unknown ID is registered as before.
+        assertEquals(200, form("other-" + UUID.randomUUID(), T0));
+        assertEquals(devices + 1, number("SELECT COUNT(*) FROM tc_devices"));
+    }
+
+    @Test
+    void aKeyInTwoPacketsIsMaskedToo() throws Exception {
+        String key = key("Anna", "phone-1");
+        for (int split : List.of(2, 4, 20)) {
+            var handler = new NetworkForwarderHandler(5055);
+            List<String> parts = new ArrayList<>();
+            var forwarder = mock(NetworkForwarder.class);
+            doAnswer(call -> parts.add(new String((byte[]) call.getArgument(3), StandardCharsets.US_ASCII)))
+                    .when(forwarder).forward(any(), anyInt(), anyBoolean(), any());
+            handler.setNetworkForwarder(forwarder);
+            var context = mock(ChannelHandlerContext.class);
+            when(context.channel()).thenReturn(mock(Channel.class));
+            handler.channelRead(context, Unpooled.copiedBuffer("id=" + key.substring(0, split),
+                    StandardCharsets.US_ASCII));
+            handler.channelRead(context, Unpooled.copiedBuffer(key.substring(split) + "&lat=47",
+                    StandardCharsets.US_ASCII));
+            assertEquals("id=mhk_" + "*".repeat(43) + "&lat=47", String.join("", parts));
+        }
+    }
+
+    // What ends a key ---------------------------------------------------------------------------------------
+
+    @Test
+    void retiringAndANewPersonEndTheKeyForWhatIsRecordedLater() throws Exception {
+        String anna = key("Anna", "phone-1");
+        String ben = key("Ben", "phone-2");
+        String carl = key("Carl", null);
+        clock.advance(Duration.ofSeconds(60));
+        members.retire(cast.session, cast.members.get("Anna"));
+        members.bindAccount(cast.session, cast.members.get("Ben"), user());
+        members.bindAccount(cast.session, cast.members.get("Carl"), user());
+        for (String name : List.of("Anna", "Ben")) {
+            String key = name.equals("Anna") ? anna : ben;
+            assertTrue(counts(name, key, T0.plusSeconds(60)));
+            assertFalse(counts(name, key, T0.plusSeconds(61)));
+        }
+        // The simulation of a place goes on when somebody gets it.
+        assertTrue(counts("Carl", carl, T0.plusSeconds(61)));
+        members.retire(cast.session, cast.members.get("Carl"));
+        assertFalse(counts("Carl", carl, T0.plusSeconds(61)));
+    }
+
+    @Test
+    void theKeysOfADeletedSessionAreUnknown() throws Exception {
+        String key = key("Anna", "phone-1");
+        assertTrue(counts("Anna", key, T0));
+        assertEquals(0, sessions.delete(cast.session));
+        assertFalse(counts("Anna", key, T0));
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_tracker_keys WHERE gamesessionid = ?", cast.session));
+    }
+
+    @Test
+    void aDeletionTakesNoMorePositionsFromItsFirstStepOn() throws Exception {
+        String key = key("Anna", "phone-1");
+        for (int i = 0; i < 3; i++) {
+            execute("INSERT INTO tc_positions (deviceid, servertime, devicetime, fixtime, valid, latitude, longitude,"
+                    + " altitude, speed, course) VALUES (?, ?, ?, ?, TRUE, 1, 1, 0, 0, 0)", cast.devices.get("Anna"),
+                    T0, T0, T0);
+        }
+        var limits = new GameSessionDeletion.Limits(1, Duration.ZERO);
+        assertTrue(new GameSessionDeletion(transactions, publisher, cast.session, limits).run() > 0);
+        assertFalse(counts("Anna", key, T0));
+    }
+
+    @Test
+    void onlyAdministratorsReadTheUniqueIdOfATracker() throws Exception {
+        var mirrors = new GameMirrorDevices(source, MainModule.provideObjectMapper());
+        members.retire(cast.session, cast.members.get("Ben"));
+        for (String name : List.of("Anna", "Ben", "Hugo", "Anna>hunter")) {
+            assertTrue(mirrors.hidden(cast.devices.get(name)), name);
+        }
+        assertFalse(mirrors.contains(cast.devices.get("Anna")));
+        assertFalse(mirrors.hidden(device()));
+
+        // The raw log of a connection carries the ID and the positions of its trackers.
+        var player = mock(ConnectionManager.UpdateListener.class);
+        connections.addListener(cast.account("Anna"), player);
+        assertEquals(200, form(text("SELECT uniqueid FROM tc_devices WHERE id = ?", cast.devices.get("Anna")), T0));
+        verify(player, never()).onUpdateLog(any());
+        var shown = org.mockito.ArgumentCaptor.forClass(org.traccar.model.Device.class);
+        connections.updateDevice(true, storage.getObject(org.traccar.model.Device.class,
+                new org.traccar.storage.query.Request(new org.traccar.storage.query.Columns.All(),
+                        new org.traccar.storage.query.Condition.Equals("id", cast.devices.get("Anna")))));
+        verify(player, atLeastOnce()).onUpdateDevice(shown.capture());
+        assertTrue(shown.getAllValues().stream().allMatch(device -> device.getUniqueId().isEmpty()));
+    }
+
+}

@@ -46,6 +46,7 @@ services:
       NOTIFICATOR_TRACCAR_KEY: ${TRACCAR_NOTIFICATOR_TRACCAR_KEY:-}
       NOTIFICATOR_FIREBASE_SERVICE_ACCOUNT: ${TRACCAR_NOTIFICATOR_FIREBASE_SERVICE_ACCOUNT:-}
       GAME_NOTIFICATOR: ${TRACCAR_GAME_NOTIFICATOR:-traccar}
+      GAME_POSITION_URL: ${TRACCAR_GAME_POSITION_URL:-}
       # Base64 256-bit key encrypting generated game-account passwords of
       # central game sessions. Keep it stable for the database's lifetime.
       GAME_SESSIONS_CREDENTIAL_KEY: ${TRACCAR_GAME_SESSIONS_CREDENTIAL_KEY:-}

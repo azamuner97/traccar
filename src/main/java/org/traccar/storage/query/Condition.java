@@ -207,8 +207,8 @@ public interface Condition {
         }
     }
 
-    /** Devices that are not a mirror, as {@link org.traccar.game.GameMirrorDevices} tells. */
-    class NotGameMirror implements Condition {
+    /** Neither a mirror nor a member's tracker, as {@link org.traccar.game.GameMirrorDevices} tells. */
+    class NotGameDevice implements Condition {
     }
 
     class LatestPositions implements Condition {

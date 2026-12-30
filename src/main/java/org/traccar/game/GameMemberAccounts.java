@@ -6,6 +6,8 @@
  */
 package org.traccar.game;
 
+import jakarta.ws.rs.ForbiddenException;
+
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,7 +29,7 @@ import java.util.TreeSet;
 final class GameMemberAccounts {
 
     /** The session an account played in last. */
-    record LastSession(String name, String phase, Instant closedAt) {
+    record LastSession(long id, String name, String phase, Instant closedAt) {
     }
 
     private GameMemberAccounts() {
@@ -94,11 +96,23 @@ final class GameMemberAccounts {
     }
 
     /** The session of the account's newest history row. */
-    static Optional<LastSession> lastSession(GameTransaction transaction, long account) throws SQLException {
-        return transaction.first("SELECT s.name, s.phase, s.closedat FROM tc_game_member_accounts a"
+    private static Optional<LastSession> lastSession(GameTransaction transaction, long account) throws SQLException {
+        return transaction.first("SELECT s.id, s.name, s.phase, s.closedat FROM tc_game_member_accounts a"
                 + " JOIN tc_game_sessions s ON s.id = a.gamesessionid WHERE a.userid = ?"
-                + " ORDER BY a.boundat DESC, a.id DESC", rows -> new LastSession(rows.getString("name"),
+                + " ORDER BY a.boundat DESC, a.id DESC", rows -> new LastSession(rows.getLong("id"),
+                        rows.getString("name"),
                         rows.getString("phase"), GameTime.get(rows, "closedat")), account);
+    }
+    /** The session the account played in last, if it is closed. */
+    static Optional<LastSession> closedSession(GameTransaction transaction, long account) throws SQLException {
+        return lastSession(transaction, account).filter(session -> GamePhaseService.CLOSED.equals(session.phase()));
+    }
+
+    /** Why an account that plays in no open session is refused; one of a prepared session is not told of it. */
+    static ForbiddenException noGame(GameTransaction transaction, long account) throws SQLException {
+        return closedSession(transaction, account)
+                .map(session -> GameErrors.closed(session.name(), session.closedAt()))
+                .orElseGet(() -> GameErrors.noGame(GameMemberRepository.NO_MEMBER));
     }
 
 }

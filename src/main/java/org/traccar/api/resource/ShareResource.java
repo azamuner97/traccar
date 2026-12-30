@@ -109,7 +109,7 @@ public class ShareResource extends BaseResource {
         }
 
         String shareEmail;
-        if (clazz == Device.class && !mirrors.contains(id)) {
+        if (clazz == Device.class && !mirrors.secret(id)) {
             shareEmail = user.getEmail() + ":" + ((Device) object).getUniqueId();
         } else {
             shareEmail = user.getEmail() + ":" + clazz.getSimpleName().toLowerCase(Locale.ROOT) + ":" + object.getId();

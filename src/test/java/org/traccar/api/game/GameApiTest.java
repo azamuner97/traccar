@@ -10,7 +10,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.traccar.api.security.PermissionsService;
+import org.traccar.config.Config;
 import org.traccar.game.GameAccessRule;
+import org.traccar.game.GameApp;
+import org.traccar.game.GameAppService;
 import org.traccar.game.GameBindingHook;
 import org.traccar.game.GameControllerService;
 import org.traccar.game.GameDeviceListService;
@@ -105,6 +108,7 @@ public abstract class GameApiTest extends GameTestBase {
     private GameNotificationResource notificationsApi;
     private GameProximityResource proximityApi;
     private GameTransportResource transportApi;
+    private GameAppResource appApi;
     private GameTimetableService timetables;
     private final GamePushOutbox outbox = mock(GamePushOutbox.class);
     private final GamePushLanguages languages = mock(GamePushLanguages.class);
@@ -125,6 +129,7 @@ public abstract class GameApiTest extends GameTestBase {
                 new GameDocumentService(transactions, mapper, cipher()), new GameLogService(transactions, publisher),
                 new GameDeviceListService(transactions, mapper),
                 new GameSetupService(transactions, members, publisher),
+                new GameAppService(transactions, publisher, new Config()),
                 new GamePlayingFieldService(transactions, publisher),
                 new GamePhaseService(transactions, mapper, new GameProximityService(transactions, publisher),
                         publisher),
@@ -141,6 +146,12 @@ public abstract class GameApiTest extends GameTestBase {
             }
         });
         statusApi = wire(new GameStatusResource() {
+            @Override
+            protected long getUserId() {
+                return caller;
+            }
+        });
+        appApi = wire(new GameAppResource() {
             @Override
             protected long getUserId() {
                 return caller;
@@ -758,6 +769,45 @@ public abstract class GameApiTest extends GameTestBase {
                 () -> notificationsApi.shown(new GameNotificationResource.ShownRequest("alert", "phone")))) {
             assertCode(403, call);
         }
+    }
+
+    @Test
+    void theAppAndItsPhonesHaveTheDocumentedShapes() throws Exception {
+        long session = session(SETTINGS);
+        GameMember anna = bound(session, "player");
+        GameApp.Phone phone = new GameApp.Phone("phone-1", "Pixel", "android", "1.0", Map.of("push", false),
+                80);
+        as(anna);
+        JsonNode config = (JsonNode) appApi.config().getEntity();
+        assertEquals("open", config.get("phase").asText());
+        assertEquals(session, config.at("/session/id").asLong());
+        assertEquals(anna.id(), config.at("/member/id").asLong());
+        assertTrue(config.get("sends").asBoolean());
+        assertTrue(config.get("positionUrl").isNull());
+        assertFalse(config.get("phoneReady").asBoolean());
+        Response answer = appApi.ready(phone);
+        assertEquals("no-store", answer.getHeaderString("Cache-Control"));
+        assertTrue(((JsonNode) answer.getEntity()).get("key").asText().startsWith("mhk_"));
+        assertEquals(204, appApi.status(phone).getStatus());
+        assertCode(400, () -> appApi.ready(null));
+        assertCode(403, () -> sessionsApi.ready(session));
+        assertCode(403, () -> sessionsApi.simulationKeys(session,
+                new GameSessionResource.SimulationRequest(List.of(anna.id()))));
+        asOperator();
+        JsonNode ready = ((JsonNode) sessionsApi.ready(session).getEntity()).get(0);
+        assertEquals("incomplete", ready.get("state").asText());
+        assertEquals("[\"push\"]", ready.get("missing").toString());
+        assertEquals(T0.toString(), ready.get("readyAt").asText());
+        assertCode(409, () -> sessionsApi.simulationKeys(session,
+                new GameSessionResource.SimulationRequest(List.of(anna.id()))));
+        clock.advance(Duration.ofMinutes(10));
+        JsonNode key = ((JsonNode) sessionsApi.simulationKeys(session,
+                new GameSessionResource.SimulationRequest(List.of(anna.id()))).getEntity()).get(0);
+        assertEquals(anna.id(), key.get("memberId").asLong());
+        caller = user();
+        assertEquals("none", ((JsonNode) appApi.config().getEntity()).get("phase").asText());
+        assertCode(403, () -> appApi.ready(phone));
+        assertCode(403, () -> appApi.status(phone));
     }
 
     @Test

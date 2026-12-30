@@ -17,9 +17,11 @@ package org.traccar.handler.network;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.socket.DatagramChannel;
 import jakarta.inject.Inject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,6 +47,7 @@ public class StandardLoggingHandler extends ChannelDuplexHandler {
     private ConnectionManager connectionManager;
     private boolean decodeTextData;
     private int logCount;
+    private TrackerKeyMask mask = new TrackerKeyMask();
 
     public StandardLoggingHandler(String protocol) {
         this.protocol = protocol;
@@ -65,7 +68,7 @@ public class StandardLoggingHandler extends ChannelDuplexHandler {
 
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-        LogRecord record = createLogRecord(ctx, msg);
+        LogRecord record = createLogRecord(ctx, msg, true);
         log(ctx, false, record);
         super.channelRead(ctx, msg);
         if (record != null) {
@@ -75,13 +78,20 @@ public class StandardLoggingHandler extends ChannelDuplexHandler {
 
     @Override
     public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-        log(ctx, true, createLogRecord(ctx, msg));
+        log(ctx, true, createLogRecord(ctx, msg, false));
         super.write(ctx, msg, promise);
     }
 
-    private LogRecord createLogRecord(ChannelHandlerContext ctx, Object msg) {
+    private LogRecord createLogRecord(ChannelHandlerContext ctx, Object msg, boolean received) {
         if (msg instanceof NetworkMessage networkMessage) {
-            if (networkMessage.getMessage() instanceof ByteBuf data) {
+            if (networkMessage.getMessage() instanceof ByteBuf message) {
+                ByteBuf data = message;
+                if (received) {
+                    if (ctx.channel() instanceof DatagramChannel) {
+                        mask = new TrackerKeyMask();
+                    }
+                    data = Unpooled.wrappedBuffer(mask.read(message));
+                }
                 LogRecord record = new LogRecord(ctx.channel().localAddress(), networkMessage.getRemoteAddress());
                 record.setProtocol(protocol);
                 if (decodeTextData && BufferUtil.isPrintable(data, data.readableBytes())) {

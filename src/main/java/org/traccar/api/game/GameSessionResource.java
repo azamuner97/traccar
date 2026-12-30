@@ -22,6 +22,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.traccar.game.GameAppService;
 import org.traccar.game.GameControllerService;
 import org.traccar.game.GameDeviceListService;
 import org.traccar.game.GameDocumentService;
@@ -53,7 +54,8 @@ import java.util.Map;
  * logs, requests, jokers, rides and building visits, effects deliveries and the operator snapshot.
  *
  * <p>{@code GameControllerFilter} fences writes by path: effects, the game reset, {@code open}, {@code close},
- * {@code members/*}, {@code resources/*}, {@code checkpoints/*}, {@code requests/*} and {@code jokers/*} always, and
+ * {@code simulation-keys}, {@code members/*}, {@code resources/*}, {@code checkpoints/*}, {@code requests/*} and
+ * {@code jokers/*} always, and
  * every write of the running session, such as {@code transport/*}. The setup needs the lease in every open session,
  * except a dry run. The game state ({@code state}) is fenced too,
  * except a stop without an epoch while no lease is active; a test event ({@code events/test}) is never fenced.
@@ -128,6 +130,9 @@ public class GameSessionResource extends GameApiResource {
     public record GameReset(String resetId) {
     }
 
+    public record SimulationRequest(List<Long> memberIds) {
+    }
+
     public record TestEvent(String message) {
     }
 
@@ -157,6 +162,9 @@ public class GameSessionResource extends GameApiResource {
 
     @Inject
     private GamePhaseService phases;
+
+    @Inject
+    private GameAppService app;
 
     @Inject
     private GameResourceService resources;
@@ -307,6 +315,22 @@ public class GameSessionResource extends GameApiResource {
     public JsonNode close(@PathParam("id") long id) throws Exception {
         checkOperator();
         return json(phases.close(id, getUserId()));
+    }
+
+    /** Whether the phones of the session's members are ready. */
+    @GET
+    @Path("{id}/ready")
+    public Response ready(@PathParam("id") long id) throws Exception {
+        checkOperator();
+        return noStore(app.list(id));
+    }
+
+    /** Keys to upload simulated positions of members with, whose phones are not sending. */
+    @POST
+    @Path("{id}/simulation-keys")
+    public Response simulationKeys(@PathParam("id") long id, SimulationRequest request) throws Exception {
+        checkOperator();
+        return noStore(app.simulate(id, required(request, "memberIds is required").memberIds()));
     }
 
     /** Deletes what the stopped game of the session produced, keeping granted jokers and the timetable. */

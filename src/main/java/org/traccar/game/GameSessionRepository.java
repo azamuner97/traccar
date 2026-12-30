@@ -59,6 +59,8 @@ public final class GameSessionRepository {
             "tc_game_playing_fields",
             "tc_game_device_lists",
             "tc_game_member_accounts",
+            "tc_game_tracker_keys",
+            "tc_game_app_status",
             "tc_game_session_access",
             "tc_game_session_members",
             "tc_game_session_checkpoints",

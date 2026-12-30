@@ -94,14 +94,14 @@ public class DeviceResource extends BaseObjectResource<Device> {
     }
 
     /**
-     * Members never see a mirror's {@code uniqueId}, so whatever they send for it, the stored one stays. They cannot
-     * remove the marker of a mirror either.
+     * Members never see a game device's {@code uniqueId}, so whatever they send for it, the stored one stays. They
+     * cannot remove the marker of a mirror either.
      */
     @Path("{id}")
     @PUT
     @Override
     public Response update(@PathParam("id") long id, Device entity) throws Exception {
-        if (permissionsService.notAdmin(getUserId()) && mirrors.contains(entity.getId())) {
+        if (permissionsService.notAdmin(getUserId()) && mirrors.secret(entity.getId())) {
             Device stored = storage.getObject(Device.class, new Request(
                     new Columns.Include("uniqueId", "attributes"), new Condition.Equals("id", entity.getId())));
             if (stored != null) {
@@ -155,7 +155,7 @@ public class DeviceResource extends BaseObjectResource<Device> {
                         new Condition.Equals("uniqueId", uniqueId),
                         new Condition.Permission(User.class, getUserId(), Device.class));
                 if (member) {
-                    condition = new Condition.And(condition, new Condition.NotGameMirror());
+                    condition = new Condition.And(condition, new Condition.NotGameDevice());
                 }
                 result.addAll(storage.getObjects(Device.class, new Request(columns, condition)));
             }
@@ -195,7 +195,7 @@ public class DeviceResource extends BaseObjectResource<Device> {
                 Condition byUniqueId = new Condition.Contains(List.of("uniqueId"), keyword);
                 conditions.add(new Condition.Or(
                         new Condition.Contains(List.of("name", "phone", "model", "contact"), keyword),
-                        member ? new Condition.And(byUniqueId, new Condition.NotGameMirror()) : byUniqueId));
+                        member ? new Condition.And(byUniqueId, new Condition.NotGameDevice()) : byUniqueId));
             }
 
             return storage.getObjectsStream(baseClass, new Request(

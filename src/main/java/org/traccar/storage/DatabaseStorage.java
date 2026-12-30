@@ -353,9 +353,9 @@ public class DatabaseStorage extends Storage {
                         .collect(Collectors.joining(" OR ")));
                 result.append(')');
 
-            } else if (genericCondition instanceof Condition.NotGameMirror) {
+            } else if (genericCondition instanceof Condition.NotGameDevice) {
 
-                result.append("id NOT IN (" + GameMirrorDevices.MIRROR_IDS + ")");
+                result.append("id NOT IN (" + GameMirrorDevices.SECRET_IDS + ")");
 
             } else if (genericCondition instanceof Condition.LatestPositions condition) {
 

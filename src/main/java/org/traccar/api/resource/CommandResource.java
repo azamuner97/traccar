@@ -123,7 +123,7 @@ public class CommandResource extends ExtendedObjectResource<Command> {
 
     /** A command can put the device's {@code uniqueId} into its answer, which members must not learn of a mirror. */
     private boolean refused(long deviceId) throws StorageException {
-        return permissionsService.notAdmin(getUserId()) && mirrors.contains(deviceId);
+        return permissionsService.notAdmin(getUserId()) && mirrors.secret(deviceId);
     }
 
     @POST

@@ -2355,4 +2355,12 @@ public final class Keys {
             List.of(KeyType.CONFIG),
             "traccar");
 
+    /**
+     * The address phones send the positions of a game to, as they reach the OsmAnd port from outside, for example
+     * {@code https://positions.example.com}. The own app gets it with its key; without it, the app cannot send.
+     */
+    public static final ConfigKey<String> GAME_POSITION_URL = new StringConfigKey(
+            "game.positionUrl",
+            List.of(KeyType.CONFIG));
+
 }

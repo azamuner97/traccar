@@ -22,6 +22,7 @@ import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.QueryStringDecoder;
+import jakarta.inject.Inject;
 import jakarta.json.Json;
 import jakarta.json.JsonNumber;
 import jakarta.json.JsonObject;
@@ -29,6 +30,7 @@ import jakarta.json.JsonString;
 import jakarta.json.JsonValue;
 import org.traccar.BaseHttpProtocolDecoder;
 import org.traccar.config.Keys;
+import org.traccar.game.GameTrackerKeys;
 import org.traccar.helper.UnitsConverter;
 import org.traccar.session.DeviceSession;
 import org.traccar.Protocol;
@@ -54,6 +56,7 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
             .ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
     private double minAccuracy;
+    private GameTrackerKeys trackerKeys;
 
     public OsmAndProtocolDecoder(Protocol protocol) {
         super(protocol);
@@ -62,6 +65,26 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
     @Override
     protected void init() {
         minAccuracy = getConfig().getDouble(Keys.OSMAND_MIN_ACCURACY);
+    }
+
+    @Inject
+    public void setTrackerKeys(GameTrackerKeys trackerKeys) {
+        this.trackerKeys = trackerKeys;
+    }
+
+    private Object discard(Channel channel) {
+        sendResponse(channel, HttpResponseStatus.OK);
+        return DISCARDED;
+    }
+
+    /**
+     * Whether a key counts for a position. Only then does its tracker get a session on this connection, so a discarded
+     * upload leaves nothing behind.
+     */
+    private boolean accepted(
+            Channel channel, SocketAddress remoteAddress, GameTrackerKeys.Tracker tracker, Position position) {
+        return tracker.covers(position.getFixTime().toInstant())
+                && getDeviceSession(channel, remoteAddress, tracker.uniqueId()) != null;
     }
 
     @Override
@@ -92,11 +115,20 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
         Network network = new Network();
         Double latitude = null;
         Double longitude = null;
+        GameTrackerKeys.Tracker tracker = null;
 
         for (Map.Entry<String, List<String>> entry : params.entrySet()) {
             for (String value : entry.getValue()) {
                 switch (entry.getKey()) {
                     case "id", "deviceid" -> {
+                        if (GameTrackerKeys.isKey(value)) {
+                            tracker = trackerKeys.find(value).orElse(null);
+                            if (tracker == null) {
+                                return discard(channel);
+                            }
+                            position.setDeviceId(tracker.deviceId());
+                            continue;
+                        }
                         DeviceSession deviceSession = getDeviceSession(channel, remoteAddress, value);
                         if (deviceSession == null) {
                             sendResponse(channel, HttpResponseStatus.BAD_REQUEST);
@@ -105,7 +137,7 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
                         position.setDeviceId(deviceSession.getDeviceId());
                     }
                     case "notificationToken" -> {
-                        if (position.getDeviceId() > 0) {
+                        if (position.getDeviceId() > 0 && tracker == null) {
                             getCommandsManager().updateNotificationToken(position.getDeviceId(), value);
                         }
                     }
@@ -176,6 +208,10 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
             position.setTime(new Date());
         }
 
+        if (tracker != null && !accepted(channel, remoteAddress, tracker, position)) {
+            return discard(channel);
+        }
+
         if (network.getCellTowers() != null || network.getWifiAccessPoints() != null) {
             position.setNetwork(network);
         }
@@ -210,18 +246,30 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
         String content = request.content().toString(StandardCharsets.UTF_8);
         JsonObject root = Json.createReader(new StringReader(content)).readObject();
 
-        DeviceSession deviceSession = getDeviceSession(channel, remoteAddress, root.getString("device_id"));
-        if (deviceSession == null) {
-            sendResponse(channel, HttpResponseStatus.NOT_FOUND);
-            return null;
-        }
-
+        String uniqueId = root.getString("device_id");
         Position position = new Position(getProtocolName());
-        position.setDeviceId(deviceSession.getDeviceId());
+        GameTrackerKeys.Tracker tracker = null;
+        if (GameTrackerKeys.isKey(uniqueId)) {
+            tracker = trackerKeys.find(uniqueId).orElse(null);
+            if (tracker == null) {
+                return discard(channel);
+            }
+            position.setDeviceId(tracker.deviceId());
+        } else {
+            DeviceSession deviceSession = getDeviceSession(channel, remoteAddress, uniqueId);
+            if (deviceSession == null) {
+                sendResponse(channel, HttpResponseStatus.NOT_FOUND);
+                return null;
+            }
+            position.setDeviceId(deviceSession.getDeviceId());
+        }
 
         JsonObject location = root.getJsonObject("location");
 
         position.setTime(DateUtil.parseDate(location.getString("timestamp")));
+        if (tracker != null && !accepted(channel, remoteAddress, tracker, position)) {
+            return discard(channel);
+        }
 
         if (location.containsKey("coords")) {
             JsonObject coordinates = location.getJsonObject("coords");

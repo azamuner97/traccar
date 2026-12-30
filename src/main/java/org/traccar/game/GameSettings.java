@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.ZoneId;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -70,6 +71,7 @@ public final class GameSettings {
 
     /** Speed limits, in {@code monitoring_settings}, per role in km/h; without one the players' or this counts. */
     private static final double DEFAULT_SPEED_LIMIT = 40;
+    private static final int DEFAULT_LOCATION_STALE_MINUTES = 1;
     /** As Traccar and the Tool convert, so that both write the same number. */
     private static final double KNOTS_PER_KMH = 0.5399568034557235;
 
@@ -319,6 +321,13 @@ public final class GameSettings {
     private double speedLimit(String role, double fallback) {
         double value = monitoring.path(role + "_speed_limit_kmh").asDouble();
         return Double.isFinite(value) && value > 0 ? value : fallback;
+    }
+
+    /** The Tool's "Turns red after": the age from which a location is a warning ({@code location_stale_minutes}). */
+    public Duration locationWarning() {
+        JsonNode minutes = monitoring.path("location_stale_minutes");
+        return Duration.ofMinutes(minutes.canConvertToInt() && minutes.asInt() > 0 ? minutes.asInt()
+                : DEFAULT_LOCATION_STALE_MINUTES);
     }
 
     /** The speed limit of a role's trackers in knots, Traccar's unit. */
