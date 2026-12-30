@@ -21,9 +21,10 @@ web app pinned by the `traccar-web` submodule.
   members, trackers, mirrors, groups and links, all of it or nothing. A dry run
   answers the same differences, warnings and refusals without a change
   (`GameSetupService`). It is not possible in a closed session. Operators are told
-  with `game-sessions`. Whoever has played a place in the open session gets another
-  one only when the old place gets a new number and is retired with it, because they
-  would see its mirrors otherwise (`GameSetupRules`). A tracker that
+  with `game-sessions`. Whoever has played a place in the open session gets one from
+  which they would see its mirrors only when the old place gets a new number and is
+  retired with it (`GameSetupRules`); spectators see no mirrors, and hunters none of
+  hunters. A tracker that
   another session uses too stays unchanged; the member gets a new one. Nothing
   else changes members, mirrors and groups of a session.
 - **Deleting a session deletes its data in Traccar.** Trackers, mirrors and

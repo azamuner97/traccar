@@ -121,9 +121,7 @@ final class GameSetupRules {
     private Set<GameSessionAccess.Switch> switches() {
         Set<GameSessionAccess.Switch> result = new LinkedHashSet<>();
         for (GameSetup.Access access : update.realDeviceAccess()) {
-            if (access == null || !GameMember.TRACKED.contains(access.viewer())
-                    || !GameMember.TRACKED.contains(access.target())
-                    || GameMember.HUNTER.equals(access.viewer()) && GameMember.HUNTER.equals(access.target())) {
+            if (access == null || !GameMemberAccess.seesCopies(access.viewer(), access.target())) {
                 error(null, "realDeviceAccess", "invalidAccess", "Access to real trackers needs a viewer and a target"
                         + " among player, supporter and hunter; hunters always see each other.");
             } else {
@@ -221,8 +219,9 @@ final class GameSetupRules {
     // People ------------------------------------------------------------------------------------------------
 
     /**
-     * Whoever has played a place cannot get another one while it goes on: they would see its copies with the pings of
-     * their own time, and so learn that these exist. A new number retires the place, which takes its devices away.
+     * Whoever has played a place cannot get one from which they would see its copies while it goes on: these hold the
+     * pings of their own time, and they would learn that the copies exist. A new number retires the place, which takes
+     * its devices away.
      */
     private void formerPeople(List<Target> targets) throws SQLException {
         Map<Long, Target> places = new HashMap<>();
@@ -236,10 +235,12 @@ final class GameSetupRules {
             List<String> names = new ArrayList<>();
             List<String> rows = new ArrayList<>();
             for (Long person : played.getOrDefault(target.current().id(), List.of())) {
-                if (places.containsKey(person) && !person.equals(target.personId())) {
+                Target other = places.get(person);
+                if (other != null && !person.equals(target.personId())
+                        && GameMemberAccess.seesCopies(other.role(), target.role())) {
                     String name = GameMemberRepository.userLabel(transaction, person).orElse("");
                     names.add(name);
-                    rows.add(name + " (row " + (places.get(person).index() + 1) + ")");
+                    rows.add(name + " (row " + (other.index() + 1) + ")");
                 }
             }
             if (!names.isEmpty()) {

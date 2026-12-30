@@ -29,7 +29,8 @@ import java.util.TreeMap;
  *
  * <p>A place keeps its member while its role and number stay. Another role or number retires the member and creates a
  * new one, because numbers are never used again and the review needs the old track. Whoever has played a place gets
- * another one only when that place is retired. The list can change while the game runs, but not in a closed session.
+ * one from which they would see its copies only when it is retired. The list can change while the game runs, but not in
+ * a closed session.
  *
  * <p>A dry run does the same work and takes it back, so it answers exactly what the update would, refusals included.
  */

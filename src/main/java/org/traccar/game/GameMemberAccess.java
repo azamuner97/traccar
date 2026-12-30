@@ -89,6 +89,15 @@ final class GameMemberAccess {
         return source + "To" + destination.substring(0, 1).toUpperCase() + destination.substring(1);
     }
 
+    /**
+     * Whether members of the role {@code viewer} see copies of those of the role {@code source}, unless a switch shows
+     * them the real trackers. Hunters always see each other's, and spectators everybody's; a spectator has none.
+     */
+    static boolean seesCopies(String viewer, String source) {
+        return GameMember.TRACKED.contains(viewer) && GameMember.TRACKED.contains(source)
+                && !(GameMember.HUNTER.equals(viewer) && GameMember.HUNTER.equals(source));
+    }
+
     /** Adds the copies of the other participants of a role that are made for the viewer's role. */
     private void copies(View view, GameMember viewer, String target) {
         Set<Long> sources = new HashSet<>();

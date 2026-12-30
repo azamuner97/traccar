@@ -38,11 +38,13 @@ abstract class GameSetupTest extends GameCastTestBase {
             "tc_game_session_logs");
 
     private GameSetupService setups;
+    private GameStatusService statuses;
 
     @Override
     protected void createServices() throws Exception {
         super.createServices();
         setups = new GameSetupService(transactions, members, publisher);
+        statuses = new GameStatusService(transactions);
     }
 
     @BeforeEach
@@ -463,6 +465,139 @@ abstract class GameSetupTest extends GameCastTestBase {
         places.removeIf(place -> place.number() == 5);
         places.add(place("hunter", 3, "Anna H", anna.personId()));
         put(game.session, places);
+        assertMarkers();
+    }
+
+    @Test
+    void aPlayerBecomesASpectatorWhileSomebodyElseGoesOn() throws Exception {
+        Game game = new Game().open();
+        GameSetup.Member anna = member(game.view, "Anna");
+        track(anna.trackerId(), 2);
+        List<GameSetup.Place> places = game.with("Anna", played(anna, 1, person()));
+        places.add(place("spectator", 2, "Anna S", anna.personId()));
+        GameSetup.View view = put(game.session, places);
+        assertEquals(List.of("person 0", "create 6"), view.changes().stream()
+                .map(change -> change.action() + " " + change.index()).toList());
+        assertEquals(anna.trackerId(), member(view, "Anna").trackerId());
+        assertEquals(2, number("SELECT COUNT(*) FROM tc_positions WHERE deviceid = ?", anna.trackerId()));
+        assertEquals(1, copies(anna.id(), game.people.get("Hugo")));
+        assertEquals(0, copies(anna.id(), anna.personId()));
+        assertEquals(List.of("Anarchist:innen 1 (Anna)", "Anarchist:innen 2 (Ben)", "Antifas 1 (Carl)",
+                "Tschugger 1 (Hugo)", "Tschugger 2 (Hera)"), game.sees("Anna"));
+
+        // Her time as a player still counts when she hunts, or plays, afterwards.
+        GameSetup.Member watching = member(view, "Anna S");
+        for (String role : GameMember.TRACKED) {
+            assertEquals(List.of("0 number personPlayed"), errors(game.session, update(2, game.with("Anna S",
+                    new GameSetup.Place(watching.id(), role, 5, "Anna S", anna.personId())))));
+        }
+        places = game.with("Anna S", new GameSetup.Place(watching.id(), "hunter", 5, "Anna S", anna.personId()));
+        places.set(0, played(anna, 3, places.getFirst().personId()));
+        put(game.session, places);
+        assertEquals(0, copies(anna.id(), anna.personId()));
+        assertMarkers();
+    }
+
+    @Test
+    void aSpectatorPlaysWhileSomebodyElseWatches() throws Exception {
+        for (String role : GameMember.TRACKED) {
+            Game game = new Game().open();
+            GameSetup.Member sam = member(game.view, "Sam");
+            List<GameSetup.Place> places = game.with("Sam", played(sam, 1, person()));
+            places.add(place(role, 5, "Sam P", sam.personId()));
+            GameSetup.View view = put(game.session, places);
+            assertEquals(sam.id(), member(view, "Sam").id());
+            assertEquals(0, copies(sam.id(), sam.personId()));
+            assertEquals(0, copies(member(view, "Sam P").id(), sam.personId()));
+            assertMarkers();
+        }
+    }
+
+    @Test
+    void huntersTakeEachOthersPlaces() throws Exception {
+        Game game = new Game().open();
+        GameSetup.Member hugo = member(game.view, "Hugo");
+        GameSetup.Member hera = member(game.view, "Hera");
+        long other = person();
+        put(game.session, game.with("Hera", played(hera, 2, other)));
+        List<GameSetup.Place> places = game.with("Hugo", played(hugo, 1, other));
+        places.set(index(places, "Hera"), played(hera, 2, hugo.personId()));
+        GameSetup.View view = put(game.session, places);
+        assertEquals(List.of("person", "person"), view.changes().stream().map(GameSetup.Change::action).toList());
+        for (long person : List.of(hugo.personId(), other)) {
+            assertEquals(0, copies(hugo.id(), person) + copies(hera.id(), person));
+        }
+        assertEquals(1, copies(hugo.id(), game.people.get("Anna")));
+
+        // Players and supporters see copies of hunters.
+        for (String role : List.of("player", "supporter")) {
+            places = game.with("Hera", played(hera, 2, null));
+            places.add(place(role, 5, "Hugo P", hugo.personId()));
+            assertEquals(List.of("3 number personPlayed", "4 number personPlayed"),
+                    errors(game.session, update(3, places)));
+        }
+        assertMarkers();
+    }
+
+    @Test
+    void playersAndSupportersNeedANewNumberForEveryOtherPlaceButASpectators() throws Exception {
+        Game game = new Game().open();
+        long next = person();
+        for (String name : List.of("Anna", "Carl")) {
+            GameSetup.Member member = member(game.view, name);
+            for (String role : GameMember.TRACKED) {
+                List<GameSetup.Place> places = game.with(name, played(member, 1, next));
+                places.add(place(role, 5, "New", member.personId()));
+                assertEquals(List.of(index(places, name) + " number personPlayed"),
+                        errors(game.session, update(1, places)));
+            }
+        }
+    }
+
+    @Test
+    void aCaughtPlayerBecomesASupporterWhileTheGameRuns() throws Exception {
+        Game game = new Game().open();
+        GameSetup.Member anna = member(game.view, "Anna");
+        long person = anna.personId();
+        long hugo = game.people.get("Hugo");
+        track(anna.trackerId(), 2);
+        startGame(game.session);
+        GameStateFixture state = new GameStateFixture(transactions, mapper, publisher);
+        state.apply(game.session, List.of(new GameOperation.Catch(anna.id(), "Hugo")));
+        assertEquals(1, copies(anna.id(), hugo));
+        clock.advance(java.time.Duration.ofMinutes(10));
+
+        // Only the group is another one; the number is free among the supporters.
+        GameSetup.View view = put(game.session, game.with("Anna",
+                new GameSetup.Place(anna.id(), "supporter", 2, "Anna", person)));
+        assertEquals(List.of("retire 0", "create 0"), view.changes().stream()
+                .map(change -> change.action() + " " + change.index()).toList());
+        GameSetup.Member supporter = member(view, "Anna");
+        assertNotEquals(anna.trackerId(), supporter.trackerId());
+
+        // The old place keeps its track and its catch, and nobody in the game sees it.
+        assertEquals("retired", text("SELECT state FROM tc_game_session_members WHERE id = ?", anna.id()));
+        assertEquals(anna.trackerId(), number("SELECT trackerid FROM tc_game_session_members WHERE id = ?",
+                anna.id()));
+        assertEquals(2, number("SELECT COUNT(*) FROM tc_positions WHERE deviceid = ?", anna.trackerId()));
+        assertEquals(List.of(anna.id()), state.catches(game.session).stream().map(GameState.Catch::memberId)
+                .toList());
+        assertNull(state.catches(game.session).getFirst().releasedAt());
+        for (long account : game.people.values()) {
+            assertEquals(0, copies(anna.id(), account));
+        }
+        assertEquals(List.of("Anarchist:innen 2 (Ben)", "Antifas 1 (Carl)", "Antifas 2 (Anna)", "Tschugger 1",
+                "Tschugger 2"), game.sees("Anna"));
+
+        // The supporter is in the game, and hunters get copies of them instead.
+        assertEquals(1, copies(supporter.id(), hugo));
+        assertEquals(0, copies(supporter.id(), person));
+        var hunter = (GameStatus.HunterView) statuses.status(hugo).status();
+        assertFalse(hunter.participants().stream().anyMatch(item -> item.memberId() == anna.id()));
+        assertFalse(hunter.participants().stream().filter(item -> item.memberId() == supporter.id()).findFirst()
+                .orElseThrow().caught());
+        assertEquals("supporter", statuses.status(person).role());
+        stopGame(game.session);
         assertMarkers();
     }
 

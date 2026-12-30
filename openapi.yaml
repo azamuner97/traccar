@@ -4422,9 +4422,10 @@ paths:
         The list is the whole session. A place with an id keeps its member while role and number stay; with another
         role or number the member is retired and a new one is created with the person of the place. A place without id
         is a new member. An active member that is missing is retired; it keeps its tracker and track. A place without
-        person is a placeholder. Whoever has played a place while the session was open gets another one only when that
-        place is retired (personPlayed). The server completes the trackers, copies and groups in Traccar, names them,
-        and derives the links, all in one transaction: either all of it is done or nothing. A tracker that another session
+        person is a placeholder. Whoever has played a place while the session was open cannot get one from which they
+        would see its copies until it is retired (personPlayed); a spectator sees no copies and has none, and a hunter
+        sees none of hunters. The server completes the trackers, copies and groups in Traccar, names them, and derives
+        the links, all in one transaction: either all of it is done or nothing. A tracker that another session
         uses too stays as it is, and the member gets a new one. A person's name that makes the
         name of a tracker too long is cut there only. Without supporters their group can be null; if it exists already
         it keeps its name.
@@ -8668,7 +8669,7 @@ components:
                 type: array
                 description: >-
                   Only with personPlayed: the names of those who have played this place in the open session and are
-                  listed at another one. The place needs a new number.
+                  listed at one from which they would see its copies. The place needs a new number.
                 items:
                   type: string
     GameCheckpoint:

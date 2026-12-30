@@ -1,5 +1,6 @@
 package org.traccar.game;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -19,7 +20,7 @@ abstract class GameCastTestBase extends GameTestBase {
     protected static final List<String> HUNTERS = List.of("Hugo", "Hera");
     protected static final List<String> EVERYBODY = List.of("Anna", "Ben", "Carl", "Cleo", "Hugo", "Hera", "Sam",
             "Sue");
-    private static final Map<String, String> ROLES = Map.of("Anna", "player", "Ben", "player", "Carl", "supporter",
+    protected static final Map<String, String> ROLES = Map.of("Anna", "player", "Ben", "player", "Carl", "supporter",
             "Cleo", "supporter", "Hugo", "hunter", "Hera", "hunter", "Sam", "spectator", "Sue", "spectator");
 
     protected GamePhaseService phases;
@@ -126,6 +127,13 @@ abstract class GameCastTestBase extends GameTestBase {
         phases.open(cast.session, operator);
         publisher.clear();
         return cast;
+    }
+
+    /** How many copies of a member an account sees, directly or through a group. */
+    protected long copies(long source, long account) throws SQLException {
+        return number("SELECT COUNT(*) FROM tc_game_mirrors c JOIN tc_devices d ON d.id = c.deviceid"
+                + " WHERE c.sourcememberid = ? AND (d.id IN (SELECT deviceid FROM tc_user_device WHERE userid = ?)"
+                + " OR d.groupid IN (SELECT groupid FROM tc_user_group WHERE userid = ?))", source, account, account);
     }
 
     /**

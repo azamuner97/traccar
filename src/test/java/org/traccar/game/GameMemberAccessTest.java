@@ -113,6 +113,26 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
     }
 
     @Test
+    void whoCanSeeCopiesOfWhom() throws Exception {
+        Cast cast = openCast();
+        for (String viewer : EVERYBODY) {
+            for (String source : EVERYBODY) {
+                if (!viewer.equals(source)) {
+                    assertEquals(GameMemberAccess.seesCopies(ROLES.get(viewer), ROLES.get(source)) ? 1 : 0,
+                            copies(cast.members.get(source), cast.account(viewer)), viewer + " of " + source);
+                }
+            }
+        }
+        // A switch only takes copies away.
+        access(cast, Set.copyOf(SWITCHES));
+        for (String viewer : EVERYBODY) {
+            for (String source : EVERYBODY) {
+                assertEquals(0, copies(cast.members.get(source), cast.account(viewer)), viewer + " of " + source);
+            }
+        }
+    }
+
+    @Test
     void nobodySeesACopyOfThemselves() throws Exception {
         Cast cast = openCast();
         for (int mask = 0; mask < 1 << SWITCHES.size(); mask++) {
