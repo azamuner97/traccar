@@ -860,7 +860,9 @@ paths:
                 type: string
               example: eyJhbGciOi...
         '403':
-          description: Sharing is disabled or temporary user
+          description: >-
+            Sharing is disabled, temporary user, a person of the game (API 26), or a device or group of a game session,
+            which only administrators share (API 26)
           content: {}
   /share/group:
     post:
@@ -892,7 +894,9 @@ paths:
                 type: string
               example: eyJhbGciOi...
         '403':
-          description: Sharing is disabled or temporary user
+          description: >-
+            Sharing is disabled, temporary user, a person of the game (API 26), or a device or group of a game session,
+            which only administrators share (API 26)
           content: {}
   /groups:
     get:
@@ -4395,7 +4399,8 @@ paths:
         In the same transaction, the member's running speedhunt ends (terminated, and armed fakes on pings it did not
         reach are returned), its live uploads as source or relay recipient end, and hunters' open requests on it end,
         so nothing waits for a member that can no longer act. Its own requests and plans end as with any binding
-        change.
+        change. Its tracker and the mirrors that show it leave the groups of the session, so that only administrators
+        see them, through links of their own (API 26).
       tags: [Game Sessions]
       responses:
         '200':

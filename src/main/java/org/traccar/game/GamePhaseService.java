@@ -13,6 +13,7 @@ import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
@@ -69,9 +70,15 @@ public class GamePhaseService {
                 return GameSessionService.read(transaction, objectMapper, sessionId);
             }
             transaction.lockMemberStates(GameMemberRepository.memberIds(transaction, sessionId));
-            List<GameMember> bound = GameMemberRepository.list(transaction, sessionId).stream()
+            // The accounts before the member rows, as a deletion of a person locks them.
+            List<GameMember> bound = new ArrayList<>();
+            for (GameMember member : GameMemberRepository.list(transaction, sessionId).stream()
                     .filter(member -> member.userId() != null)
-                    .sorted(Comparator.comparing(GameMember::userId)).toList();
+                    .sorted(Comparator.comparing(GameMember::userId)).toList()) {
+                if (GameMemberRepository.lockUser(transaction, member.userId())) {
+                    bound.add(member);
+                }
+            }
             GameMemberAccounts.checkFree(transaction, sessionId, bound.stream().map(GameMember::userId).toList());
             transaction.update("UPDATE tc_game_sessions SET phase = ?, openedat = COALESCE(openedat, ?),"
                     + " closedat = NULL WHERE id = ?", OPEN, transaction.now(), sessionId);

@@ -982,4 +982,71 @@ public abstract class GameSchemaTest {
             assertEquals(0, number(connection, "SELECT COUNT(*) FROM tc_drawings WHERE ownerid = ?", owner));
         }
     }
+
+    /** Links and share links from before the server derived them go with the upgrade, all others stay. */
+    @Test
+    void theUpgradeRemovesOldAccessToSessionsThatAreNotOpen() throws Exception {
+        DataSource database = emptyDatabase();
+        GameSchemaFixture.gameBefore(database, "tc_users-game-shares-delete");
+        try (Connection connection = database.getConnection()) {
+            long prepared = session(connection);
+            long open = session(connection);
+            execute(connection, "UPDATE tc_game_sessions SET phase = 'open', openedat = ? WHERE id = ?", T0, open);
+            for (long session : List.of(prepared, open)) {
+                String key = session == prepared ? "prepared" : "open";
+                int tracker = device(connection);
+                int copy = device(connection);
+                int elsewhere = device(connection);
+                long group = insert(connection, "INSERT INTO tc_groups (name) VALUES ('Players')");
+                long field = insert(connection, "INSERT INTO tc_geofences (name, area) VALUES ('Field', 'CIRCLE')");
+                int player = user(connection);
+                int operator = user(connection);
+                execute(connection, "UPDATE tc_users SET administrator = TRUE WHERE id = ?", operator);
+                long member = member(connection, session, "player", 1, player, tracker);
+                member(connection, session, "spectator", 1, operator, null);
+                insert(connection, "INSERT INTO tc_game_mirrors (gamesessionid, deviceid, sourcememberid,"
+                        + " destinationrole, state) VALUES (?, ?, ?, 'hunter', 'active')", session, copy, member);
+                insert(connection, "INSERT INTO tc_game_session_groups (gamesessionid, groupid, purpose, state)"
+                        + " VALUES (?, ?, 'player', 'active')", session, group);
+                insert(connection, "INSERT INTO tc_game_playing_fields (gamesessionid, geofenceid, geofencename,"
+                        + " state, revision) VALUES (?, ?, 'Field', 'hidden', 1)", session, field);
+                for (int account : List.of(player, operator, user(connection))) {
+                    for (int device : List.of(tracker, copy, elsewhere)) {
+                        execute(connection, "INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", account,
+                                device);
+                    }
+                    execute(connection, "INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)", account, group);
+                    execute(connection, "INSERT INTO tc_user_geofence (userid, geofenceid) VALUES (?, ?)", account,
+                            field);
+                }
+                for (long device : List.of(tracker, copy, elsewhere)) {
+                    execute(connection, "INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)",
+                            share(connection, key), device);
+                }
+                execute(connection, "INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)",
+                        share(connection, key), group);
+            }
+        }
+        GameSchemaFixture.apply(database, GameSchemaFixture.MASTER);
+        try (Connection connection = database.getConnection()) {
+            // Of each session the share of the device elsewhere stays.
+            assertEquals(2, number(connection, "SELECT COUNT(*) FROM tc_users WHERE temporary = TRUE"));
+            String links = "SELECT (SELECT COUNT(*) FROM tc_user_device l WHERE l.userid = m.userid) * 100"
+                    + " + (SELECT COUNT(*) FROM tc_user_group l WHERE l.userid = m.userid) * 10"
+                    + " + (SELECT COUNT(*) FROM tc_user_geofence l WHERE l.userid = m.userid)"
+                    + " FROM tc_game_session_members m JOIN tc_game_sessions s ON s.id = m.gamesessionid"
+                    + " WHERE s.phase = ? AND m.role = ?";
+            assertEquals(100, number(connection, links, "prepared", "player"));
+            assertEquals(311, number(connection, links, "prepared", "spectator"));
+            assertEquals(311, number(connection, links, "open", "player"));
+            // Two operators and two accounts outside the game keep all, one player keeps one device and one all.
+            assertEquals(4 * 3 + 1 + 3 + 2, number(connection, "SELECT COUNT(*) FROM tc_user_device"));
+        }
+    }
+
+    private static long share(Connection connection, String key) throws SQLException {
+        return insert(connection, "INSERT INTO tc_users (name, email, hashedpassword, salt, temporary)"
+                + " VALUES ('Share', ?, '', '', TRUE)", key + java.util.UUID.randomUUID());
+    }
+
 }

@@ -25,6 +25,7 @@ import org.traccar.api.BaseObjectResource;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
 import org.traccar.game.GameErrors;
+import org.traccar.game.GameMemberService;
 import org.traccar.game.GamePeopleService;
 import org.traccar.game.GameSignIns;
 import org.traccar.helper.LogAction;
@@ -68,6 +69,9 @@ public class UserResource extends BaseObjectResource<User> {
 
     @Inject
     private GameSignIns signIns;
+
+    @Inject
+    private GameMemberService gameMembers;
 
     @Context
     private HttpServletRequest request;
@@ -160,15 +164,19 @@ public class UserResource extends BaseObjectResource<User> {
     @Path("{id}")
     @PUT
     public Response update(@PathParam("id") long id, User entity) throws Exception {
+        User before = storage.getObject(User.class, new Request(
+                new Columns.All(), new Condition.Equals("id", id)));
         if (signIns.person(id)) {
             permissionsService.checkWritePermission(User.class, getUserId(), id);
-            User before = storage.getObject(User.class, new Request(
-                    new Columns.All(), new Condition.Equals("id", id)));
             if (before != null && GamePeopleService.ownsChange(before, entity)) {
                 throw GameErrors.conflict("Change this person with /api/game-people");
             }
         }
-        return super.update(id, entity);
+        Response response = super.update(id, entity);
+        if (before != null && before.getAdministrator() != entity.getAdministrator()) {
+            gameMembers.administratorChanged(id);
+        }
+        return response;
     }
 
     @Path("{id}")

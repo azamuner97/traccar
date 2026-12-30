@@ -193,6 +193,11 @@ public final class GameMemberRepository {
         return transaction.exists("SELECT 1 FROM tc_users WHERE id = ?", userId);
     }
 
+    /** Locks an account until the transaction ends, and says whether it exists. Lock several in ascending order. */
+    static boolean lockUser(GameTransaction transaction, long userId) throws SQLException {
+        return transaction.exists("SELECT id FROM tc_users WHERE id = ? FOR UPDATE", userId);
+    }
+
     public static boolean deviceExists(GameTransaction transaction, long deviceId) throws SQLException {
         return transaction.exists("SELECT 1 FROM tc_devices WHERE id = ?", deviceId);
     }

@@ -208,4 +208,11 @@ public class GameServerPublisherTest {
         verify(connections).updateGameAccess(true, Set.of(player, hunter));
     }
 
+    @Test
+    void devicesThatChangeTheirGroupReachTheCacheAndTheAccounts() throws Exception {
+        publisher.regrouped(Set.of(7L), Set.of(hunter));
+        verify(cache).invalidateObject(true, Device.class, 7L, ObjectOperation.UPDATE);
+        verify(connections).updateGameAccess(true, Set.of(hunter));
+    }
+
 }

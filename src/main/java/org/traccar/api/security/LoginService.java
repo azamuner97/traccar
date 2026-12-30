@@ -20,6 +20,7 @@ import org.traccar.api.signature.TokenManager;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
 import org.traccar.database.LdapProvider;
+import org.traccar.game.GameMemberService;
 import org.traccar.game.GameSignIns;
 import org.traccar.helper.DataConverter;
 import org.traccar.helper.model.UserUtil;
@@ -47,6 +48,7 @@ public class LoginService {
     private final Storage storage;
     private final TokenManager tokenManager;
     private final GameSignIns signIns;
+    private final GameMemberService gameMembers;
     private final LdapProvider ldapProvider;
 
     private final String serviceAccountToken;
@@ -57,11 +59,12 @@ public class LoginService {
     @Inject
     public LoginService(
             Config config, Storage storage, TokenManager tokenManager, GameSignIns signIns,
-            @Nullable LdapProvider ldapProvider) {
+            GameMemberService gameMembers, @Nullable LdapProvider ldapProvider) {
         this.storage = storage;
         this.config = config;
         this.tokenManager = tokenManager;
         this.signIns = signIns;
+        this.gameMembers = gameMembers;
         this.ldapProvider = ldapProvider;
         serviceAccountToken = config.getString(Keys.WEB_SERVICE_ACCOUNT_TOKEN);
         forceLdap = config.getBoolean(Keys.LDAP_FORCE);
@@ -152,9 +155,15 @@ public class LoginService {
             }
             user.setId(storage.addObject(user, new Request(new Columns.Exclude("id"))));
 
+        } else if (signIns.person(user.getId())) {
+
+            // The person chose this name with an invitation, so it does not prove whose address it is.
+            throw new SecurityException("This account signs in with its password only");
+
         } else if (!Objects.equals(name, user.getName())
                 || administrator != null && user.getAdministrator() != administrator) {
 
+            boolean before = user.getAdministrator();
             user.setName(name);
             if (administrator != null) {
                 user.setAdministrator(administrator);
@@ -162,6 +171,13 @@ public class LoginService {
             storage.updateObject(user, new Request(
                     new Columns.Include("name", "administrator"),
                     new Condition.Equals("id", user.getId())));
+            if (user.getAdministrator() != before) {
+                try {
+                    gameMembers.administratorChanged(user.getId());
+                } catch (Exception error) {
+                    throw new StorageException(error);
+                }
+            }
         }
 
         checkUserEnabled(user);

@@ -91,6 +91,10 @@ public interface GamePublisher {
         }
 
         @Override
+        public void regrouped(Set<Long> deviceIds, Set<Long> userIds) {
+        }
+
+        @Override
         public void accounts(Set<Long> userIds, String topic) {
         }
 
@@ -123,6 +127,9 @@ public interface GamePublisher {
 
     /** Links of accounts to devices and groups changed: caches follow, and each account is told once. */
     void access(List<AccessLink> changed);
+
+    /** Devices changed their group: caches follow, and the devices of these accounts are recomputed. */
+    void regrouped(Set<Long> deviceIds, Set<Long> userIds);
 
     /**
      * A resource changed for these accounts, whether or not they are members now; operators are told too. A binding

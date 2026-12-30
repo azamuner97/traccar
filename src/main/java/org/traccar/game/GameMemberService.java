@@ -320,6 +320,20 @@ public class GameMemberService {
                 transaction, active(transaction, lock(transaction, sessionId, memberId)), null));
     }
 
+    /**
+     * After an account became an administrator or stopped being one: its links to the devices and groups of every
+     * session become those it has now.
+     */
+    public void administratorChanged(long userId) throws Exception {
+        for (long sessionId : transactions.read(transaction -> transaction.list(
+                "SELECT id FROM tc_game_sessions ORDER BY id", rows -> rows.getLong(1)))) {
+            transactions.write(transaction -> {
+                transaction.lockSession(sessionId);
+                return GameMemberAccess.sync(transaction, publisher, GameMemberAccess.Former.accounts(Set.of(userId)));
+            });
+        }
+    }
+
     // Retirement --------------------------------------------------------------------------------------------
 
     /** Why a retired member's running speedhunt, live uploads and the requests on it ended. */

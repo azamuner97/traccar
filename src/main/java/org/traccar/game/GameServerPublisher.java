@@ -145,6 +145,14 @@ public class GameServerPublisher implements GamePublisher {
     }
 
     @Override
+    public void regrouped(Set<Long> deviceIds, Set<Long> userIds) {
+        for (long id : deviceIds) {
+            publish(() -> cacheManager.invalidateObject(true, Device.class, id, ObjectOperation.UPDATE));
+        }
+        publish(() -> connectionManager.updateGameAccess(true, userIds));
+    }
+
+    @Override
     public void accounts(Set<Long> userIds, String topic) {
         try {
             connectionManager.updateGameUsers(true, userIds, topic);

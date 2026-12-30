@@ -19,7 +19,12 @@ web app pinned by the `traccar-web` submodule.
   groups an account is linked to from its member, the session's resources and
   its access switches, and changes the links with them (`GameMemberAccess`).
   Nobody is linked to a mirror of themselves, because it would show which pings
-  about them were sent. Links to anything outside the session stay as they are.
+  about them were sent. The tracker of a retired member and the mirrors that show
+  it leave the groups, so only administrators see them; their tracks stay until the
+  session is deleted. Links to anything outside the session stay as they are. Only
+  administrators can share a device or group of a session with Traccar's share
+  links, and people cannot share at all, because such a link would outlive their
+  role and the session.
 - **Game control.** One Tool instance holds the server-wide controller lease,
   and one session can be running at a time. The server runs timetables, live
   uploads, hunter relays, break timers, ride and building limits, and the

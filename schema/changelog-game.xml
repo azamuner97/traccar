@@ -2712,4 +2712,51 @@
     </sql>
   </changeSet>
 
+  <!--
+    Links from before the server derived them, and share links of Traccar, which keep an access after the role, the
+    session and the account that gave it. Members get their links again when their session opens.
+  -->
+  <changeSet author="traccar-tool" id="tc_users-game-shares-delete">
+    <sql>
+      DELETE FROM tc_users WHERE temporary = TRUE AND (
+        id IN (SELECT l.userid FROM tc_user_device l
+          JOIN tc_game_session_members m ON m.trackerid = l.deviceid)
+        OR id IN (SELECT l.userid FROM tc_user_device l
+          JOIN tc_game_mirrors r ON r.deviceid = l.deviceid)
+        OR id IN (SELECT l.userid FROM tc_user_group l
+          JOIN tc_game_session_groups g ON g.groupid = l.groupid))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_user_device-game-members-delete">
+    <sql>
+      DELETE FROM tc_user_device WHERE userid NOT IN (SELECT id FROM tc_users WHERE administrator = TRUE)
+        AND (EXISTS (SELECT 1 FROM tc_game_session_members m
+            JOIN tc_game_sessions s ON s.id = m.gamesessionid AND s.phase &lt;&gt; 'open'
+            JOIN tc_game_session_members t ON t.gamesessionid = m.gamesessionid
+            WHERE m.userid = tc_user_device.userid AND t.trackerid = tc_user_device.deviceid)
+          OR EXISTS (SELECT 1 FROM tc_game_session_members m
+            JOIN tc_game_sessions s ON s.id = m.gamesessionid AND s.phase &lt;&gt; 'open'
+            JOIN tc_game_mirrors r ON r.gamesessionid = m.gamesessionid
+            WHERE m.userid = tc_user_device.userid AND r.deviceid = tc_user_device.deviceid))
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_user_group-game-members-delete">
+    <sql>
+      DELETE FROM tc_user_group WHERE userid NOT IN (SELECT id FROM tc_users WHERE administrator = TRUE)
+        AND EXISTS (SELECT 1 FROM tc_game_session_members m
+          JOIN tc_game_sessions s ON s.id = m.gamesessionid AND s.phase &lt;&gt; 'open'
+          JOIN tc_game_session_groups g ON g.gamesessionid = m.gamesessionid
+          WHERE m.userid = tc_user_group.userid AND g.groupid = tc_user_group.groupid)
+    </sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_user_geofence-game-members-delete">
+    <sql>
+      DELETE FROM tc_user_geofence WHERE userid NOT IN (SELECT id FROM tc_users WHERE administrator = TRUE)
+        AND EXISTS (SELECT 1 FROM tc_game_session_members m
+          JOIN tc_game_sessions s ON s.id = m.gamesessionid AND s.phase &lt;&gt; 'open'
+          JOIN tc_game_playing_fields f ON f.gamesessionid = m.gamesessionid
+          WHERE m.userid = tc_user_geofence.userid AND f.geofenceid = tc_user_geofence.geofenceid)
+    </sql>
+  </changeSet>
+
 </databaseChangeLog>

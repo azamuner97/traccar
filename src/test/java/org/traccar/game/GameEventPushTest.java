@@ -52,6 +52,10 @@ public class GameEventPushTest {
         }
 
         @Override
+        public void regrouped(Set<Long> deviceIds, Set<Long> userIds) {
+        }
+
+        @Override
         public void accounts(Set<Long> userIds, String topic) {
         }
 

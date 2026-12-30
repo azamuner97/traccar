@@ -278,4 +278,75 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
         assertFalse(cast.links("Hugo").contains("group player"));
     }
 
+    private void groupsOf(Cast cast, String device, long expected) throws Exception {
+        assertEquals(expected, number("SELECT COALESCE(groupid, 0) FROM tc_devices WHERE id = ?",
+                cast.devices.get(device)), device);
+    }
+
+    @Test
+    void onlyAdministratorsSeeWhatShowsARetiredMember() throws Exception {
+        int admin = user();
+        execute("UPDATE tc_users SET administrator = TRUE WHERE id = ?", admin);
+        try {
+            Cast cast = openCast();
+            groupsOf(cast, "Anna>hunter", cast.groups.get("playerToHunter"));
+            members.retire(cast.session, cast.members.get("Anna"));
+            members.retire(cast.session, cast.members.get("Hugo"));
+
+            Set<String> shown = Set.of("Anna", "Anna>player", "Anna>supporter", "Anna>hunter", "Hugo", "Hugo>Anna",
+                    "Hugo>Ben", "Hugo>Carl", "Hugo>Cleo");
+            for (String device : shown) {
+                groupsOf(cast, device, 0);
+            }
+            groupsOf(cast, "Ben", cast.groups.get("player"));
+            groupsOf(cast, "Ben>hunter", cast.groups.get("playerToHunter"));
+            assertTrue(cast.links(admin).containsAll(shown.stream().map(name -> "device " + name).toList()));
+            assertEquals(shown.size() + cast.groups.size(), cast.links(admin).size());
+            for (String name : EVERYBODY) {
+                assertTrue(cast.links(name).stream().noneMatch(link -> shown.contains(link.substring(7))), name);
+            }
+            // Those who saw them through a group are told although their links stay.
+            assertTrue(publisher.regrouped.entrySet().stream().anyMatch(entry ->
+                    entry.getValue().contains(cast.devices.get("Anna")) && entry.getKey().contains(cast.account("Sam"))
+                            && entry.getKey().contains(cast.account("Hera"))));
+
+            // Anna hunts now: the group of the copies for hunters has none of her.
+            long hunter = plan(cast.session, "hunter").id();
+            members.bindAccount(cast.session, hunter, cast.account("Anna"));
+            assertEquals(COPIES.get("Hugo"), cast.links("Anna"));
+        } finally {
+            execute("UPDATE tc_users SET administrator = FALSE WHERE id = ?", admin);
+        }
+    }
+
+    @Test
+    void aFormerAccountKeepsNoOldLinks() throws Exception {
+        Cast cast = cast();
+        for (String name : List.of("Sam", "Sue")) {
+            execute("INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)", cast.account(name),
+                    cast.groups.get("player"));
+            execute("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", cast.account(name),
+                    cast.devices.get("Anna"));
+        }
+        members.bindAccount(cast.session, cast.members.get("Sam"), user());
+        members.retire(cast.session, cast.members.get("Sue"));
+        assertEquals(List.of(), cast.links("Sam"));
+        assertEquals(List.of(), cast.links("Sue"));
+    }
+
+    @Test
+    void aFormerAdministratorKeepsOnlyWhatAMemberSees() throws Exception {
+        int admin = user();
+        execute("UPDATE tc_users SET administrator = TRUE WHERE id = ?", admin);
+        Cast cast = openCast();
+        Cast other = cast();
+        members.retire(cast.session, cast.members.get("Anna"));
+        assertEquals(cast.groups.size() + 4 + other.groups.size(), cast.links(admin).size());
+        members.bindAccount(cast.session, cast.members.get("Sue"), admin);
+        execute("UPDATE tc_users SET administrator = FALSE WHERE id = ?", admin);
+        members.administratorChanged(admin);
+        assertEquals(COPIES.get("Sue"), cast.links(admin));
+        assertEquals(COPIES.get("Sam"), cast.links("Sam"));
+    }
+
 }

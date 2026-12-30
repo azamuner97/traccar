@@ -17,6 +17,7 @@ import org.traccar.api.signature.TokenManager;
 import org.traccar.config.Config;
 import org.traccar.game.GameInvitationService;
 import org.traccar.game.GameMember;
+import org.traccar.game.GameMemberService;
 import org.traccar.game.GamePeopleService;
 import org.traccar.game.GamePushLanguages;
 import org.traccar.game.GamePushOutbox;
@@ -638,7 +639,8 @@ public abstract class GamePeopleTest extends GameTestBase {
             return user;
         });
         LoginResult result = new LoginService(injector.getInstance(Config.class), slow,
-                injector.getInstance(TokenManager.class), signIns, null).login(person.name(), PASSWORD,
+                injector.getInstance(TokenManager.class), signIns,
+                injector.getInstance(GameMemberService.class), null).login(person.name(), PASSWORD,
                 (Integer) null);
         assertEquals(person.id(), result.getUser().getId());
         assertFalse(signIns.valid(person.id(), result.getSignInsFrom()));
@@ -881,6 +883,101 @@ public abstract class GamePeopleTest extends GameTestBase {
             assertFalse(log.contains(secret));
             assertFalse(Files.readString(serverLog).contains(secret));
         }
+    }
+
+    // Access that outlives its reason ------------------------------------------------------------------------
+
+    private HttpResponse<String> share(Client client, String kind, long id) throws Exception {
+        return client.send("POST", "share/" + kind, "application/x-www-form-urlencoded", kind + "Id=" + id
+                + "&expiration=" + URLEncoder.encode(Instant.now().plus(Duration.ofDays(900)).toString(),
+                        StandardCharsets.UTF_8));
+    }
+
+    private Client account(String name, boolean administrator) throws Exception {
+        ok(admin.call("POST", "users", Map.of("name", name, "email", name, "password", PASSWORD,
+                "administrator", administrator)));
+        Client client = new Client();
+        ok(client.signIn(name, PASSWORD));
+        return client;
+    }
+
+    private long id(Client client) throws Exception {
+        return json(ok(client.call("GET", "session", null))).get("id").asLong();
+    }
+
+    @Test
+    void nobodyInAGameSharesItsTrackers() throws Exception {
+        Someone person = person();
+        // An account from before there were people.
+        Client old = account(unique("old"), false);
+        long session = prepared("{}");
+        long real = group();
+        resources.addGroup(session, real, "player", null);
+        GameMember player = plan(session, "player");
+        long tracker = device();
+        members.bindTracker(session, player.id(), tracker);
+        members.bindAccount(session, player.id(), id(old));
+        long copy = device();
+        resources.addMirror(session, copy, player.id(), "hunter", null);
+        long own = device();
+        for (long account : List.of(person.id(), id(old))) {
+            for (long device : List.of(tracker, copy, own)) {
+                execute("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", account, device);
+            }
+            execute("INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)", account, real);
+        }
+        long shares = number("SELECT COUNT(*) FROM tc_users WHERE temporary = TRUE");
+        for (Client client : List.of(person.phone(), old)) {
+            assertEquals(403, share(client, "device", tracker).statusCode());
+            assertEquals(403, share(client, "device", copy).statusCode());
+            assertEquals(403, share(client, "group", real).statusCode());
+        }
+        assertEquals(403, share(person.phone(), "device", own).statusCode());
+        assertEquals(shares, number("SELECT COUNT(*) FROM tc_users WHERE temporary = TRUE"));
+
+        // Traccar's shares of anything else, and those of administrators.
+        Client guest = new Client();
+        guest.token = ok(share(old, "device", own));
+        assertEquals(own, json(ok(guest.call("GET", "devices", null))).get(0).get("id").asLong());
+        execute("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", id(admin), tracker);
+        ok(share(admin, "device", tracker));
+    }
+
+    @Test
+    void anAdministratorWhoStopsBeingOneLosesTheSessions() throws Exception {
+        String name = unique("former operator");
+        Client former = account(name, true);
+        long id = id(former);
+        long session = prepared("{}");
+        long group = group();
+        injector.getInstance(org.traccar.game.GameResourceService.class).addGroup(session, group, "player", null);
+        long outside = group();
+        execute("INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)", id, outside);
+        String links = "SELECT COUNT(*) FROM tc_user_group WHERE userid = ? AND groupid = ?";
+        assertEquals(1, number(links, id, group));
+
+        var user = (com.fasterxml.jackson.databind.node.ObjectNode) json(ok(former.call("GET", "session", null)));
+        ok(admin.call("PUT", "users/" + id, user.put("administrator", false)));
+        assertEquals(0, number(links, id, group));
+        assertEquals(1, number(links, id, outside));
+
+        // The same through OpenID, which carries the right with every sign-in.
+        ok(admin.call("PUT", "users/" + id, user.put("administrator", true)));
+        assertEquals(1, number(links, id, group));
+        injector.getInstance(LoginService.class).login(name, name, false);
+        assertEquals(0, number(links, id, group));
+    }
+
+    @Test
+    void openIdNeverTakesOverAPerson() throws Exception {
+        String name = unique("operator").replace(' ', '.') + "@example.ch";
+        Client phone = new Client();
+        long id = json(ok(phone.accept(code(1), name, PASSWORD))).get("id").asLong();
+        LoginService login = injector.getInstance(LoginService.class);
+        assertThrows(SecurityException.class, () -> login.login(name.toUpperCase(), "The operator", true));
+        assertThrows(SecurityException.class, () -> login.login(name, name, (Boolean) null));
+        assertEquals(1, number("SELECT COUNT(*) FROM tc_users WHERE id = ? AND administrator = FALSE AND name = ?",
+                id, name));
     }
 
 }

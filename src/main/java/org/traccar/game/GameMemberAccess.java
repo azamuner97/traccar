@@ -37,6 +37,9 @@ import java.util.TreeSet;
  * <p>Administrators are linked to every group of the session in every phase, because Traccar sends live positions only
  * along links. Their other links are left alone.
  *
+ * <p>The tracker of a retired member and the copies that show it are in no group, so only administrators see them,
+ * through links of their own. Their tracks stay until the session is deleted.
+ *
  * <p>{@link #sync} compares this with what is stored and writes the difference. It touches only links between accounts
  * that play in the session, or did until this change, and devices and groups of the session.
  */
@@ -53,8 +56,9 @@ final class GameMemberAccess {
 
         /** The account and the tracker that a member had and does not have any more. */
         static Former of(GameMember before, GameMember after) {
-            return new Former(gone(before.openUserId(), after.openUserId()),
-                    gone(before.trackerId(), after.trackerId()), Set.of());
+            // Not openUserId: an account that never played can have links that somebody else made.
+            return new Former(gone(before.userId(), after.userId()), gone(before.trackerId(), after.trackerId()),
+                    Set.of());
         }
 
         /** The device or group of a resource row that was replaced. */
@@ -140,6 +144,20 @@ final class GameMemberAccess {
         return view;
     }
 
+    /** The trackers of retired members and the copies that show them, which only administrators see. */
+    private Set<Long> retiredDevices() {
+        Set<Long> result = new HashSet<>();
+        Set<Long> retired = new HashSet<>();
+        members.stream().filter(member -> !member.active()).forEach(member -> {
+            retired.add(member.id());
+            result.add(member.trackerId());
+        });
+        mirrors.stream().filter(mirror -> retired.contains(mirror.sourceMemberId()))
+                .forEach(mirror -> result.add(mirror.deviceId()));
+        result.remove(null);
+        return result;
+    }
+
     /** What every account that plays in the session now may see. */
     static Map<Long, View> wanted(GameTransaction transaction, long sessionId) throws SQLException {
         return new GameMemberAccess(transaction, sessionId).wanted();
@@ -219,9 +237,22 @@ final class GameMemberAccess {
         }
     }
 
+    /** Takes devices out of the groups of the session, and returns those that were in one. */
+    private static Set<Long> ungroup(GameTransaction transaction, Set<Long> devices) throws SQLException {
+        Set<Long> result = new HashSet<>();
+        for (long id : new TreeSet<>(devices)) {
+            if (transaction.update("UPDATE tc_devices SET groupid = NULL WHERE id = ? AND groupid IN (SELECT groupid"
+                    + " FROM tc_game_session_groups WHERE gamesessionid = ?)", id, transaction.session()) > 0) {
+                result.add(id);
+            }
+        }
+        return result;
+    }
+
     /**
      * Makes the stored links those that the members have now, inside the change that made them differ, and tells the
-     * caches and the accounts after the commit. Returns what changed.
+     * caches and the accounts after the commit. What shows a retired member leaves the groups, through which others
+     * would go on seeing it; administrators are linked to it directly. Returns the links that changed.
      */
     static List<GamePublisher.AccessLink> sync(GameTransaction transaction, GamePublisher publisher, Former former)
             throws SQLException {
@@ -234,13 +265,16 @@ final class GameMemberAccess {
         Set<Long> groups = new HashSet<>(former.groups());
         groups.addAll(sessionGroups);
 
+        Set<Long> retired = access.retiredDevices();
+        Set<Long> ungrouped = ungroup(transaction, retired);
+
         Map<Long, View> wanted = access.wanted();
         former.accounts().forEach(account -> wanted.putIfAbsent(account, new View()));
         Set<Long> administrators = new HashSet<>(transaction.list(
                 "SELECT id FROM tc_users WHERE administrator = TRUE", rows -> rows.getLong(1)));
         Set<Long> accounts = new TreeSet<>(wanted.keySet());
         accounts.addAll(administrators);
-        Map<Long, Set<Long>> storedDevices = links(transaction, Device.class, wanted.keySet());
+        Map<Long, Set<Long>> storedDevices = links(transaction, Device.class, accounts);
         Map<Long, Set<Long>> storedGroups = links(transaction, Group.class, accounts);
 
         List<GamePublisher.AccessLink> changed = new ArrayList<>();
@@ -248,11 +282,18 @@ final class GameMemberAccess {
             Set<Long> stored = storedGroups.getOrDefault(account, Set.of());
             if (administrators.contains(account)) {
                 write(transaction, Property.GROUP, account, stored, sessionGroups, sessionGroups, changed);
+                write(transaction, Property.DEVICE, account, storedDevices.getOrDefault(account, Set.of()),
+                        retired, retired, changed);
                 continue;
             }
             write(transaction, Property.GROUP, account, stored, wanted.get(account).groups(), groups, changed);
             write(transaction, Property.DEVICE, account, storedDevices.getOrDefault(account, Set.of()),
                     wanted.get(account).devices(), devices, changed);
+        }
+        if (!ungrouped.isEmpty()) {
+            // Those whose links changed too are told with them.
+            changed.forEach(link -> accounts.remove(link.userId()));
+            transaction.afterCommit(() -> publisher.regrouped(ungrouped, accounts));
         }
         if (!changed.isEmpty()) {
             transaction.afterCommit(() -> publisher.access(List.copyOf(changed)));

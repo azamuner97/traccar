@@ -25,6 +25,8 @@ import org.traccar.api.signature.TokenManager;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
 import org.traccar.game.GameMirrorDevices;
+import org.traccar.game.GameOwnershipService;
+import org.traccar.game.GameSignIns;
 import org.traccar.model.BaseModel;
 import org.traccar.model.Device;
 import org.traccar.model.Group;
@@ -37,6 +39,7 @@ import org.traccar.storage.query.Request;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.FormParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -57,6 +60,31 @@ public class ShareResource extends BaseResource {
     @Inject
     private GameMirrorDevices mirrors;
 
+    @Inject
+    private GameSignIns signIns;
+
+    @Inject
+    private GameOwnershipService ownership;
+
+    /** A link would outlive the role, the session and the account that gave the access to a game's device. */
+    private void checkGame(User user, Class<? extends BaseModel> clazz, long id) throws StorageException {
+        if (signIns.person(user.getId())) {
+            throw new ForbiddenException("People of the game cannot share");
+        }
+        if (user.getAdministrator()) {
+            return;
+        }
+        GameOwnershipService.Owned owned;
+        try {
+            owned = ownership.owned();
+        } catch (Exception error) {
+            throw new StorageException(error);
+        }
+        if ((clazz == Device.class ? owned.devices() : owned.groups()).contains(id)) {
+            throw new ForbiddenException("Only administrators share devices and groups of a game session");
+        }
+    }
+
     private String share(User user, Class<? extends BaseModel> clazz, long id, Date expiration)
             throws StorageException, GeneralSecurityException, IOException {
 
@@ -66,6 +94,7 @@ public class ShareResource extends BaseResource {
         if (user.getTemporary()) {
             throw new SecurityException("Temporary user");
         }
+        checkGame(user, clazz, id);
         if (user.getExpirationTime() != null && user.getExpirationTime().before(expiration)) {
             expiration = user.getExpirationTime();
         }

@@ -365,4 +365,25 @@ public abstract class GamePhasesTest extends GameCastTestBase {
         assertEquals("noGame", refused(403, () -> statuses.status(cast.account("Anna"))).get("code").asText());
     }
 
+    /** Both lock the account before the member rows, so the opening waits and goes on without the person. */
+    @Test
+    void aPersonIsDeletedWhileTheSessionOpensAgain() throws Exception {
+        Cast cast = openCast();
+        phases.close(cast.session, operator);
+        long ben = cast.account("Ben");
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var opening = transactions.write(transaction -> {
+                assertTrue(GameMemberRepository.lockUser(transaction, ben));
+                var result = executor.submit(() -> phases.open(cast.session, operator));
+                Thread.sleep(500);
+                assertFalse(result.isDone());
+                transaction.update("DELETE FROM tc_users WHERE id = ?", ben);
+                return result;
+            });
+            assertEquals("open", opening.get(10, java.util.concurrent.TimeUnit.SECONDS).phase());
+        }
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_session_members WHERE id = ? AND openuserid IS NOT NULL",
+                cast.members.get("Ben")));
+    }
+
 }
