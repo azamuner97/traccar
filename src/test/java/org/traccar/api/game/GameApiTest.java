@@ -36,6 +36,8 @@ import org.traccar.game.GameRequestService;
 import org.traccar.game.GameResetService;
 import org.traccar.game.GameSentPositionService;
 import org.traccar.game.GameSessionService;
+import org.traccar.game.GameSetup;
+import org.traccar.game.GameSetupService;
 import org.traccar.game.GameSettings;
 import org.traccar.game.GameSnapshotService;
 import org.traccar.game.GameState;
@@ -122,6 +124,7 @@ public abstract class GameApiTest extends GameTestBase {
                 timetables = new GameTimetableService(transactions, mapper, publisher),
                 new GameDocumentService(transactions, mapper, cipher()), new GameLogService(transactions, publisher),
                 new GameDeviceListService(transactions, mapper),
+                new GameSetupService(transactions, members, publisher),
                 new GamePlayingFieldService(transactions, publisher),
                 new GamePhaseService(transactions, mapper, new GameProximityService(transactions, publisher),
                         publisher),
@@ -352,6 +355,23 @@ public abstract class GameApiTest extends GameTestBase {
         sessionsApi.retireResource(session, "mirrors", mirrorId);
         assertEquals(204, sessionsApi.removeResource(session, "mirrors", mirrorId).getStatus());
         assertCode(404, () -> sessionsApi.retireResource(session, "geofences", 1));
+
+        // The setup: a dry run changes nothing, 422 lists the broken rules, incomplete requests answer 400.
+        JsonNode setup = sessionsApi.setup(session);
+        var place = new GameSetup.Place(null, "player", 90, " ", null);
+        var update = new GameSetup.Update(setup.get("revision").asLong(),
+                Map.of("player", "Reds", "supporter", "Greens", "hunter", "Blues"), List.of(), List.of(place));
+        Response unnamed = sessionsApi.updateSetup(session, false, update);
+        assertEquals(422, unnamed.getStatus());
+        assertEquals("missingName", ((JsonNode) unnamed.getEntity()).get("errors").get(0).get("code").asText());
+        Response rehearsed = sessionsApi.updateSetup(session, true, new GameSetup.Update(update.expectedRevision(),
+                update.groups(), List.of(), List.of(new GameSetup.Place(null, "player", 90, "Zoe", null))));
+        assertEquals(200, rehearsed.getStatus());
+        assertEquals("Reds", ((JsonNode) rehearsed.getEntity()).get("groups").get("player").asText());
+        assertEquals(setup, sessionsApi.setup(session));
+        assertCode(400, () -> sessionsApi.updateSetup(session, false, null));
+        assertCode(400, () -> sessionsApi.updateSetup(session, false,
+                new GameSetup.Update(null, update.groups(), List.of(), List.of(place))));
 
         // Documents, checkpoints, timetable and logs.
         // The device list: revision 0 without one, 422 with every failing row, the stored (trimmed) list.

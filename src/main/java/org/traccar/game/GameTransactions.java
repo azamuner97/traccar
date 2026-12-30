@@ -33,6 +33,8 @@ public class GameTransactions {
         T run(GameTransaction transaction) throws Exception;
     }
 
+    private enum Mode { WRITE, REHEARSAL, READ, SNAPSHOT }
+
     private final DataSource dataSource;
     private final Clock clock;
     private final GameEventSequencer events = new GameEventSequencer();
@@ -55,12 +57,20 @@ public class GameTransactions {
 
     /** A transaction that may lock and change game data. */
     public <T> T write(Work<T> work) throws Exception {
-        return run(work, false, false);
+        return run(work, Mode.WRITE);
+    }
+
+    /**
+     * A write that is taken back after its work: it answers, or refuses, as {@link #write} would, but stores nothing
+     * and runs no after-commit action. It holds its locks as long as the write would.
+     */
+    public <T> T rehearse(Work<T> work) throws Exception {
+        return run(work, Mode.REHEARSAL);
     }
 
     /** A transaction that only reads, so its reads see one consistent state. */
     public <T> T read(Work<T> work) throws Exception {
-        return run(work, true, false);
+        return run(work, Mode.READ);
     }
 
     /**
@@ -71,7 +81,7 @@ public class GameTransactions {
      * server configured for {@code READ COMMITTED} still gives one snapshot.
      */
     public <T> T snapshot(Work<T> work) throws Exception {
-        return run(work, true, true);
+        return run(work, Mode.SNAPSHOT);
     }
 
     /** The isolation level that gives a read transaction one snapshot on this database. */
@@ -80,7 +90,8 @@ public class GameTransactions {
                 ? Connection.TRANSACTION_SERIALIZABLE : Connection.TRANSACTION_REPEATABLE_READ;
     }
 
-    private <T> T run(Work<T> work, boolean readOnly, boolean snapshot) throws Exception {
+    private <T> T run(Work<T> work, Mode mode) throws Exception {
+        boolean snapshot = mode == Mode.SNAPSHOT;
         T result;
         GameTransaction transaction = null;
         GameEventSequencer.Ticket ticket = null;
@@ -93,8 +104,13 @@ public class GameTransactions {
             }
             connection.setAutoCommit(false);
             try {
-                transaction = new GameTransaction(connection, clock.instant(), readOnly);
+                transaction = new GameTransaction(connection, clock.instant(),
+                        mode == Mode.READ || snapshot);
                 result = work.run(transaction);
+                if (mode == Mode.REHEARSAL) {
+                    connection.rollback();
+                    return result;
+                }
                 if (!transaction.events().isEmpty()) {
                     // Reserved while the session lock is held, so a session's pushes follow its event IDs.
                     ticket = events.reserve();

@@ -8,6 +8,7 @@ package org.traccar.game;
 
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import org.traccar.helper.model.DrawingUtil;
 
 import java.util.List;
 import java.util.Objects;
@@ -67,7 +68,7 @@ public class GameMemberService {
     }
 
     /** After commit: the session's members read their status again (roster, labels, revisions). */
-    private void publishStatus(GameTransaction transaction, long sessionId) {
+    static void publishStatus(GameTransaction transaction, GamePublisher publisher, long sessionId) {
         transaction.afterCommit(() -> publisher.invalidate(
                 new GamePublisher.Invalidation(sessionId, GamePublisher.STATUS, null)));
     }
@@ -124,6 +125,20 @@ public class GameMemberService {
                         member.trackerId(), member.displayName())));
     }
 
+    /** What an account may do with drawings in the open session it plays in, or empty without one. */
+    public Optional<DrawingUtil.Membership> drawingMembership(long userId) throws Exception {
+        return transactions.read(transaction -> {
+            Optional<GameMember> member = GameMemberRepository.byUser(transaction, userId);
+            if (member.isEmpty()) {
+                return Optional.empty();
+            }
+            long sessionId = member.get().gameSessionId();
+            String role = member.get().role();
+            GameStatus.Drawings drawings = GameSettings.read(transaction, sessionId).drawings(role);
+            return Optional.of(new DrawingUtil.Membership(sessionId, role, drawings.edit(), drawings.shared()));
+        });
+    }
+
     /** The member an account plays now; 403 when the account takes part in no game. */
     public GameMember caller(long userId) throws Exception {
         return transactions.read(transaction -> GameMemberRepository.byUser(transaction, userId))
@@ -170,7 +185,8 @@ public class GameMemberService {
                 GameChangeEvents.memberAdded(transaction, publisher, member);
             }
             transaction.bumpSession();
-            publishStatus(transaction, sessionId);
+            GameSetupService.changed(transaction);
+            publishStatus(transaction, publisher, sessionId);
             return member;
         });
     }
@@ -188,7 +204,8 @@ public class GameMemberService {
                 GameChangeEvents.memberRenamed(transaction, publisher, member);
             }
             transaction.bumpSession();
-            publishStatus(transaction, sessionId);
+            GameSetupService.changed(transaction);
+            publishStatus(transaction, publisher, sessionId);
             return member(transaction, sessionId, memberId);
         });
     }
@@ -226,10 +243,10 @@ public class GameMemberService {
     }
 
     /**
-     * Applies the consequences of a changed binding to a locked member: revokes its proximity grants, derives the
-     * links again, runs the hooks, which judge the new links, and advances the member state and session revisions.
+     * Applies the consequences of a changed binding to a locked member, after its links were derived again: revokes
+     * its proximity grants, runs the hooks, which judge the new links, and advances the member state revision.
      */
-    private GameMember bindingChanged(GameTransaction transaction, GameMember before) throws Exception {
+    void settle(GameTransaction transaction, GameMember before) throws Exception {
         long sessionId = before.gameSessionId();
         GameMember after = member(transaction, sessionId, before.id());
         Set<Long> recipients = Set.copyOf(transaction.list("SELECT DISTINCT userid FROM tc_game_proximity_grants"
@@ -240,13 +257,20 @@ public class GameMemberService {
             transaction.afterCommit(() -> publisher.invalidate(
                     new GamePublisher.Invalidation(sessionId, GamePublisher.PROXIMITY, null)));
         }
-        GameMemberAccess.sync(transaction, publisher, GameMemberAccess.Former.of(before, after));
         for (GameBindingHook hook : hooks) {
             hook.bindingChanged(transaction, before, after);
         }
         transaction.bumpMemberState(before.id());
+    }
+
+    private GameMember bindingChanged(GameTransaction transaction, GameMember before) throws Exception {
+        long sessionId = before.gameSessionId();
+        GameMember after = member(transaction, sessionId, before.id());
+        GameMemberAccess.sync(transaction, publisher, GameMemberAccess.Former.of(before, after));
+        settle(transaction, before);
         transaction.bumpSession();
-        publishStatus(transaction, sessionId);
+        GameSetupService.changed(transaction);
+        publishStatus(transaction, publisher, sessionId);
         Set<Long> accounts = new java.util.HashSet<>();
         if (before.openUserId() != null) {
             accounts.add(before.openUserId());
@@ -343,6 +367,12 @@ public class GameMemberService {
         if (!member.active()) {
             return member;
         }
+        end(transaction, member);
+        return bindingChanged(transaction, member);
+    }
+
+    /** Retires an active member whose state is locked; its links and {@link #settle} follow. */
+    void end(GameTransaction transaction, GameMember member) throws Exception {
         if (GameChangeEvents.started(transaction, member.gameSessionId())) {
             GameChangeEvents.memberRetired(transaction, publisher, member);
         }
@@ -352,7 +382,6 @@ public class GameMemberService {
         }
         GameMemberAccounts.end(transaction, member.gameSessionId(), member.id());
         GameMemberRepository.retire(transaction, member.gameSessionId(), member.id());
-        return bindingChanged(transaction, member);
     }
 
     /**

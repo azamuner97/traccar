@@ -10,8 +10,10 @@ import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.traccar.model.BaseModel;
 import org.traccar.model.Device;
 import org.traccar.model.Geofence;
+import org.traccar.model.Group;
 import org.traccar.model.ObjectOperation;
 import org.traccar.model.Position;
 import org.traccar.model.User;
@@ -144,11 +146,18 @@ public class GameServerPublisher implements GamePublisher {
         publish(() -> connectionManager.updateGameAccess(true, accounts));
     }
 
-    @Override
-    public void regrouped(Set<Long> deviceIds, Set<Long> userIds) {
-        for (long id : deviceIds) {
-            publish(() -> cacheManager.invalidateObject(true, Device.class, id, ObjectOperation.UPDATE));
+    private void invalidate(Class<? extends BaseModel> type, Set<Long> ids, ObjectOperation operation) {
+        for (long id : ids) {
+            publish(() -> cacheManager.invalidateObject(true, type, id, operation));
         }
+    }
+
+    @Override
+    public void resources(Resources changed, Set<Long> userIds) {
+        invalidate(Group.class, changed.groups(), ObjectOperation.UPDATE);
+        invalidate(Device.class, changed.devices(), ObjectOperation.UPDATE);
+        invalidate(Device.class, changed.deletedDevices(), ObjectOperation.DELETE);
+        invalidate(Group.class, changed.deletedGroups(), ObjectOperation.DELETE);
         publish(() -> connectionManager.updateGameAccess(true, userIds));
     }
 

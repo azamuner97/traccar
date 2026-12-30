@@ -86,6 +86,8 @@ public class GameControllerFilter implements ContainerRequestFilter, ContainerRe
     private static final Set<List<String>> APP_REPORTS = Set.of(
             List.of("game-notifications", "shown"), List.of("game-notifications", "language"));
     private static final String STATE_PART = "state";
+    /** Fenced while the session is open, because its members see the change at once; a dry run never is. */
+    private static final String SETUP_PART = "setup";
     private static final String TEST_EVENT_PART = "events/test";
 
     private enum Decision { NONE, REQUIRED, OWNED, STANDARD, GAME_STATE, CONFIGURATION }
@@ -280,8 +282,13 @@ public class GameControllerFilter implements ContainerRequestFilter, ContainerRe
                         || path.size() > 2 && ALWAYS_FENCED_SEGMENTS.contains(path.get(2))) {
                     return Decision.REQUIRED;
                 }
+                if (SETUP_PART.equals(part)
+                        && "true".equals(request.getUriInfo().getQueryParameters().getFirst("dryRun"))) {
+                    return Decision.NONE;
+                }
                 Long running = execution.runningSessionId();
-                return id != null && id.equals(running) ? Decision.REQUIRED : Decision.CONFIGURATION;
+                return id != null && (id.equals(running) || SETUP_PART.equals(part) && execution.sessionOpen(id))
+                        ? Decision.REQUIRED : Decision.CONFIGURATION;
             }
             case "permissions" -> {
                 return owned(permissionTargets(request)) ? Decision.OWNED : Decision.STANDARD;

@@ -48,13 +48,17 @@ public final class GameStatus {
      * timetable pings), the server time for countdowns, and the role projection.
      * {@code groups} names each role's group (player, supporter, hunter; a role without one is absent), which members
      * are labelled by ("Anarchist:in 2"). {@code hash} identifies the content of the projection, both flags, the
-     * tracker and the group names (not the session revision, which members never see), so it changes only with what
-     * this member can observe.
+     * tracker, the group names and the drawing rights (not the session revision, which members never see), so it
+     * changes only with what this member can observe.
      */
     public record Status(long gameSessionId, long memberId, String role, int number, String displayName,
                          @JsonInclude(JsonInclude.Include.NON_NULL) Long trackerId, boolean running,
                          boolean timetableRunning, String serverTime, String hash, java.util.Map<String, String> groups,
-                         Projection status) {
+                         Drawings drawings, Projection status) {
+    }
+
+    /** Whether a role may draw on the map, and whether its members see and edit each other's drawings. */
+    public record Drawings(boolean edit, boolean shared) {
     }
 
     /** One of the role projections. */

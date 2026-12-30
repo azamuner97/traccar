@@ -15,6 +15,7 @@ import jakarta.inject.Singleton;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Game sessions of data model 2: identity, the aggregate revision, and versioned settings.
@@ -181,6 +182,15 @@ public class GameSessionService {
                 GameChangeEvents.settingsChanged(transaction, publisher, id, current.settings().settings(), settings);
             }
             GameTransportService.settingsChanged(transaction, publisher, id, previous, transport);
+            GameSettings before = GameSettings.of(current.settings().settings());
+            GameSettings now = GameSettings.of(settings);
+            GameSetupDevices.speedLimits(transaction, publisher, now);
+            if (GameMember.TRACKED.stream().anyMatch(role -> !now.drawings(role).equals(before.drawings(role)))) {
+                Set<Long> accounts = GameMemberAccounts.playing(transaction, id);
+                if (!accounts.isEmpty()) {
+                    transaction.afterCommit(() -> publisher.accounts(accounts, GamePublisher.DRAWINGS));
+                }
+            }
             transaction.bumpSession();
             // The settings hold the limits and rules that members' status shows.
             transaction.afterCommit(() -> publisher.invalidate(
@@ -190,24 +200,17 @@ public class GameSessionService {
     }
 
     /**
-     * Deletes a session and every game record of it. Managed Traccar resources stay: cleaning them up is a
-     * separate operation that comes first. The geofences of its playing fields stay too, hidden and without links to
-     * its members, so another session can use them. The members of an open session lose their access.
+     * Deletes a session with every game record of it, its trackers, copies and groups, and their positions and
+     * events, for a few seconds: returns how many devices are left, and 0 when the session is gone. Repeat it until
+     * then. Accounts stay, and so do the geofences of its playing fields, hidden and without links to its members, so
+     * another session can use them. The members of an open session lose their access at once.
      */
-    public void delete(long id) throws Exception {
-        transactions.write(transaction -> {
-            transaction.lockSession(id);
-            if (GameExecutionService.running(transaction, id)) {
-                throw GameErrors.conflict("The game of this session is running; stop it before deleting the session");
-            }
-            transaction.lockMemberStates(GameMemberRepository.memberIds(transaction, id));
-            // While the accounts still play, so that one notice names every link of the fields.
-            new GamePlayingFields(transaction, publisher).release();
-            GamePhaseService.withdraw(transaction, publisher);
-            GameSessionRepository.delete(transaction, id);
-            transaction.afterCommit(() -> publisher.operators(SESSIONS_INVALIDATION));
-            return null;
-        });
+    public int delete(long id) throws Exception {
+        return delete(id, GameSessionDeletion.Limits.DEFAULT);
+    }
+
+    int delete(long id, GameSessionDeletion.Limits limits) throws Exception {
+        return new GameSessionDeletion(transactions, publisher, id, limits).run();
     }
 
 }

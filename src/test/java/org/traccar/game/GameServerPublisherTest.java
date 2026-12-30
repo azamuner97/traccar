@@ -209,9 +209,12 @@ public class GameServerPublisherTest {
     }
 
     @Test
-    void devicesThatChangeTheirGroupReachTheCacheAndTheAccounts() throws Exception {
-        publisher.regrouped(Set.of(7L), Set.of(hunter));
+    void changedDevicesAndGroupsReachTheCacheAndTheAccounts() throws Exception {
+        publisher.resources(new GamePublisher.Resources(Set.of(7L), Set.of(8L), Set.of(9L), Set.of(10L)), Set.of(hunter));
         verify(cache).invalidateObject(true, Device.class, 7L, ObjectOperation.UPDATE);
+        verify(cache).invalidateObject(true, Group.class, 8L, ObjectOperation.UPDATE);
+        verify(cache).invalidateObject(true, Device.class, 9L, ObjectOperation.DELETE);
+        verify(cache).invalidateObject(true, Group.class, 10L, ObjectOperation.DELETE);
         verify(connections).updateGameAccess(true, Set.of(hunter));
     }
 

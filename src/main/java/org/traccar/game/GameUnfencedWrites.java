@@ -36,10 +36,15 @@ public final class GameUnfencedWrites {
         SESSION.remove();
     }
 
+    /** Whether this thread's request is an unfenced write of the session. */
+    static boolean marked(long sessionId) {
+        Long marked = SESSION.get();
+        return marked != null && marked == sessionId;
+    }
+
     /** Under the session lock: refuses the marked write if the session's game runs now. */
     static void check(GameTransaction transaction, long sessionId) throws SQLException {
-        Long marked = SESSION.get();
-        if (marked != null && marked == sessionId && GameExecutionService.running(transaction, sessionId)) {
+        if (marked(sessionId) && GameExecutionService.running(transaction, sessionId)) {
             throw GameControllerService.locked(STARTED);
         }
     }

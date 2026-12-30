@@ -112,7 +112,7 @@ public class GameApiFenceTest {
     /** The operator writes of {@code GameSessionResource} of a session. */
     private static List<String> sessionWrites(long id) {
         String base = "game-sessions/" + id;
-        return List.of("DELETE " + base, "PUT " + base + "/config",
+        return List.of("DELETE " + base, "PUT " + base + "/config", "PUT " + base + "/setup",
                 "POST " + base + "/members", "PUT " + base + "/members/3/name", "PUT " + base + "/members/3/account",
                 "DELETE " + base + "/members/3/account", "PUT " + base + "/members/3/tracker",
                 "DELETE " + base + "/members/3/tracker", "POST " + base + "/members/3/retire",
@@ -172,6 +172,7 @@ public class GameApiFenceTest {
         // Configuration of a session that is not running needs only its revision check; members, resource rows,
         // checkpoints and the game state are written by the controlling Tool and always fenced.
         Set<String> configuration = Set.of("DELETE game-sessions/6", "PUT game-sessions/6/config",
+                "PUT game-sessions/6/setup",
                 "PUT game-sessions/6/credentials", "PUT game-sessions/6/playing-fields/8",
                 "POST game-sessions/6/playing-fields/8/state", "DELETE game-sessions/6/playing-fields/8",
                 "PUT game-sessions/6/device-list", "POST game-sessions/6/timetable/changes",
@@ -189,6 +190,22 @@ public class GameApiFenceTest {
         }
         assertFalse(required("POST game-sessions"));
         assertTrue(fenced("POST game-sessions"));
+    }
+
+    @Test
+    void theSetupOfAnOpenSessionIsFencedExceptADryRun() throws Exception {
+        when(execution.sessionOpen(STORED)).thenReturn(true);
+        assertTrue(required("PUT game-sessions/6/setup"));
+        assertFalse(required("PUT game-sessions/6/config"));
+        clearInvocations(controller);
+        for (long session : new long[] {STORED, RUNNING}) {
+            var request = request("PUT", "game-sessions/" + session + "/setup", null);
+            var query = new MultivaluedHashMap<String, String>();
+            query.add("dryRun", "true");
+            when(request.getUriInfo().getQueryParameters()).thenReturn(query);
+            filter.filter(request);
+            verify(controller, never()).lockShared();
+        }
     }
 
     @Test

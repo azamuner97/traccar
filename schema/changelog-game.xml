@@ -2759,4 +2759,11 @@
     </sql>
   </changeSet>
 
+  <!-- The revision of the setup of a session: its groups, members and access. 0 until the server sets it up. -->
+  <changeSet author="traccar-tool" id="tc_game_sessions-setuprevision">
+    <addColumn tableName="tc_game_sessions">
+      <column name="setuprevision" type="BIGINT" defaultValueNumeric="0"><constraints nullable="false" /></column>
+    </addColumn>
+  </changeSet>
+
 </databaseChangeLog>

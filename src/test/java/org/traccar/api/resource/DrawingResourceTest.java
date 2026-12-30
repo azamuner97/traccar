@@ -30,8 +30,8 @@ public class DrawingResourceTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
 
-    /** Game memberships by account (member rows of data model 2): session and role. */
-    private final Map<Long, GameMemberService.Membership> memberships = new HashMap<>();
+    /** Game memberships by account: session, role and what its settings allow. */
+    private final Map<Long, DrawingUtil.Membership> memberships = new HashMap<>();
 
     private void inject(Object object, Class<?> type, String name, Object value) throws Exception {
         var field = type.getDeclaredField(name);
@@ -44,8 +44,8 @@ public class DrawingResourceTest {
         user.setId(id);
         user.setName("Owner " + id);
         user.setDisableDrawings(false);
-        user.getAttributes().put(DrawingUtil.ATTRIBUTE_SHARE_GROUP_DRAWINGS, true);
-        memberships.put(id, new GameMemberService.Membership(session, id, role, 1, null, "Member " + id));
+        boolean draws = !DrawingUtil.ROLE_SPECTATOR.equals(role);
+        memberships.put(id, new DrawingUtil.Membership(session, role, draws, draws));
         return user;
     }
 
@@ -79,7 +79,7 @@ public class DrawingResourceTest {
         inject(resource, DrawingResource.class, "connectionManager", mock(ConnectionManager.class));
         inject(resource, DrawingResource.class, "actionLogger", mock(LogAction.class));
         GameMemberService members = mock(GameMemberService.class);
-        when(members.find(anyLong())).thenAnswer(
+        when(members.drawingMembership(anyLong())).thenAnswer(
                 invocation -> Optional.ofNullable(memberships.get((Long) invocation.getArgument(0))));
         inject(resource, DrawingResource.class, "members", members);
         return resource;
@@ -128,13 +128,16 @@ public class DrawingResourceTest {
     }
 
     @Test
-    public void testRevocationAndDisabledOwnerRemainViewableOnlyToOwner() throws Exception {
+    public void testRevocationRemainsViewableOnlyToOwner() throws Exception {
         User actor = user(10, "hunter", 900);
         User owner = user(11, "hunter", 900);
         Drawing before = drawing(11);
         DrawingResource peer = resource(actor, owner, before, mock(Storage.class));
         assertEquals(1, peer.get().size());
+        // The setting of the account does not count while it plays.
         owner.setDisableDrawings(true);
+        assertEquals(1, peer.get().size());
+        memberships.put(11L, new DrawingUtil.Membership(900, "hunter", false, false));
         assertTrue(peer.get().isEmpty());
         DrawingResource own = resource(owner, owner, before, mock(Storage.class));
         assertEquals(1, own.get().size());
@@ -147,13 +150,12 @@ public class DrawingResourceTest {
         User owner = user(11, "hunter", 900);
         Drawing before = drawing(11);
         User spectator = user(12, "spectator", 900);
-        spectator.getAttributes().remove(DrawingUtil.ATTRIBUTE_SHARE_GROUP_DRAWINGS);
         DrawingResource watching = resource(spectator, owner, before, mock(Storage.class));
         assertEquals(1, watching.get().size());
         assertFalse(before.getCanEdit());
         assertThrows(SecurityException.class, () -> watching.add(drawing(12)));
 
-        // A former member keeps the share switch, but without a member row nothing is shared with it.
+        // Nothing is shared with a former member.
         User former = user(13, "hunter", 900);
         memberships.remove(13L);
         DrawingResource outside = resource(former, owner, before, mock(Storage.class));

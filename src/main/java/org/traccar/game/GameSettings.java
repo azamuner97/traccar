@@ -68,11 +68,18 @@ public final class GameSettings {
 
     private static final ObjectMapper READER = new ObjectMapper();
 
+    /** Speed limits, in {@code monitoring_settings}, per role in km/h; without one the players' or this counts. */
+    private static final double DEFAULT_SPEED_LIMIT = 40;
+    /** As Traccar and the Tool convert, so that both write the same number. */
+    private static final double KNOTS_PER_KMH = 0.5399568034557235;
+
     private final JsonNode game;
+    private final JsonNode monitoring;
     private final String timeZone;
 
-    private GameSettings(JsonNode game, String timeZone) {
+    private GameSettings(JsonNode game, JsonNode monitoring, String timeZone) {
         this.game = game;
+        this.monitoring = monitoring;
         this.timeZone = timeZone;
     }
 
@@ -305,7 +312,31 @@ public final class GameSettings {
         JsonNode game = settings == null ? null : settings.path("game_settings");
         String zone = settings == null ? "" : settings.path("local_tz").asText("").strip();
         return new GameSettings(game == null || !game.isObject() ? JsonNodeFactory.instance.objectNode() : game,
+                settings == null ? JsonNodeFactory.instance.objectNode() : settings.path("monitoring_settings"),
                 ZoneId.getAvailableZoneIds().contains(zone) && !zone.startsWith("SystemV/") ? zone : "UTC");
+    }
+
+    private double speedLimit(String role, double fallback) {
+        double value = monitoring.path(role + "_speed_limit_kmh").asDouble();
+        return Double.isFinite(value) && value > 0 ? value : fallback;
+    }
+
+    /** The speed limit of a role's trackers in knots, Traccar's unit. */
+    public double speedLimitKnots(String role) {
+        return speedLimit(role, speedLimit(GameMember.PLAYER, DEFAULT_SPEED_LIMIT)) * KNOTS_PER_KMH;
+    }
+
+    private boolean drawing(String key, String role) {
+        return game.path(key).path(role).asBoolean(GameMember.HUNTER.equals(role));
+    }
+
+    /**
+     * What members of a role may do with drawings ({@code drawing_tools_enabled} and {@code drawing_group_sharing} by
+     * role): only hunters draw and share by default, sharing needs drawing, and spectators only watch.
+     */
+    public GameStatus.Drawings drawings(String role) {
+        boolean edit = GameMember.TRACKED.contains(role) && drawing("drawing_tools_enabled", role);
+        return new GameStatus.Drawings(edit, edit && drawing("drawing_group_sharing", role));
     }
 
     /** The session's time zone ({@code local_tz}), in which people read times; UTC when it is unset or unknown. */

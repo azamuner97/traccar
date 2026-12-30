@@ -219,24 +219,27 @@ public class GameStatusService {
         boolean timetableRunning = view.active
                 && GameTimetableRepository.header(transaction, member.gameSessionId()).enabled();
         Map<String, String> groups = GameMemberRepository.groupNames(transaction, member.gameSessionId());
+        GameStatus.Drawings drawings = view.settings.drawings(member.role());
         return new GameStatus.Status(member.gameSessionId(), member.id(), member.role(), member.number(),
                 member.displayName(), member.trackerId(), view.active, timetableRunning,
                 transaction.now().toString(), hash(member.role(), member.trackerId(), view.active, timetableRunning,
-                        groups, projection), groups, projection);
+                        groups, drawings, projection), groups, drawings, projection);
     }
 
     /**
-     * A hash of what the member observes: role, own tracker, game state, timetable execution, group names and
-     * projection; no other identity, time or revision.
+     * A hash of what the member observes: role, own tracker, game state, timetable execution, group names, drawing
+     * rights and projection; no other identity, time or revision.
      */
     static String hash(String role, Long trackerId, boolean running, boolean timetableRunning,
-                       Map<String, String> groups, GameStatus.Projection projection) throws Exception {
+                       Map<String, String> groups, GameStatus.Drawings drawings,
+                       GameStatus.Projection projection) throws Exception {
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("role", role);
         content.put("trackerId", trackerId);
         content.put("running", running);
         content.put("timetableRunning", timetableRunning);
         content.put("groups", groups);
+        content.put("drawings", drawings);
         content.put("status", projection);
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(
                 CANONICAL.writeValueAsString(content).getBytes(StandardCharsets.UTF_8));

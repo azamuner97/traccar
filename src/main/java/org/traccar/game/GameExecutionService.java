@@ -100,6 +100,12 @@ public class GameExecutionService {
         return transactions.read(transaction -> runningSession(transaction).orElse(null));
     }
 
+    /** Whether a session is open for its members; read outside any transaction (fencing). */
+    public boolean sessionOpen(long sessionId) throws Exception {
+        return transactions.read(transaction -> transaction.exists(
+                "SELECT 1 FROM tc_game_sessions WHERE id = ? AND phase = ?", sessionId, GamePhaseService.OPEN));
+    }
+
     /** The game state of a session; 404 when the session does not exist. */
     public State get(long sessionId) throws Exception {
         return transactions.read(transaction -> {

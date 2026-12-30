@@ -52,7 +52,7 @@ public class GameEventPushTest {
         }
 
         @Override
-        public void regrouped(Set<Long> deviceIds, Set<Long> userIds) {
+        public void resources(Resources changed, Set<Long> userIds) {
         }
 
         @Override

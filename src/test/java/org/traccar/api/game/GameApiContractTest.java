@@ -21,6 +21,7 @@ import org.traccar.game.GameProximityService;
 import org.traccar.game.GameSentPositionService;
 import org.traccar.game.GameSessionService;
 import org.traccar.game.GameSettings;
+import org.traccar.game.GameSetup;
 import org.traccar.game.GameSnapshotService;
 import org.traccar.game.GameStatus;
 import org.traccar.game.GameTransport;

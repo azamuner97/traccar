@@ -15,6 +15,20 @@ web app pinned by the `traccar-web` submodule.
   starts only in an open session, and closing needs a stopped game. Closing
   removes access only, so a session can be opened again. Fields and times that
   fell due meanwhile take effect at the opening.
+- **Setup in one call.** `PUT game-sessions/{id}/setup` takes the whole list of
+  who plays what, the group names and who sees whose real trackers. The server
+  compares it with the session and creates, renames or retires what differs:
+  members, trackers, mirrors, groups and links, all of it or nothing. A dry run
+  answers the same differences, warnings and refusals without a change
+  (`GameSetupService`). It is not possible in a closed session.
+- **Deleting a session deletes its data in Traccar.** Trackers, mirrors and
+  groups that no other session uses go with their positions and events. A request
+  works for a few seconds and answers 202 with the devices that are left; repeat
+  it until 204 (`GameSessionDeletion`).
+- **Settings that reach Traccar.** Saving a session's settings sets the speed
+  limits of its trackers. Who may draw on the map and share drawings follows from
+  the settings of the open session; the account's own switch counts only outside
+  one.
 - **Access follows the members.** The server derives which trackers, mirrors and
   groups an account is linked to from its member, the session's resources and
   its access switches, and changes the links with them (`GameMemberAccess`).
@@ -143,8 +157,8 @@ web app pinned by the `traccar-web` submodule.
   in the server log and an entry in the session log.
 - **Drawings.** A drawing belongs to the session its owner played in when making
   it, and members see it only while that session is open, so the next game starts
-  with a clean map. Players, supporters, and hunters can opt into sharing within
-  their role. Spectators have read-only access to their session's drawings.
+  with a clean map. Whether players, supporters and hunters draw, and share within
+  their role, is a setting of the session. Spectators have read-only access to their session's drawings.
 
 ## Web app
 

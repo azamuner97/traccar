@@ -103,7 +103,7 @@ final class GameMemberAccess {
     }
 
     /** The purpose of the group with the copies of {@code source} for {@code destination}: "playerToHunter". */
-    private static String copies(String source, String destination) {
+    static String copies(String source, String destination) {
         return source + "To" + destination.substring(0, 1).toUpperCase() + destination.substring(1);
     }
 
@@ -293,7 +293,8 @@ final class GameMemberAccess {
         if (!ungrouped.isEmpty()) {
             // Those whose links changed too are told with them.
             changed.forEach(link -> accounts.remove(link.userId()));
-            transaction.afterCommit(() -> publisher.regrouped(ungrouped, accounts));
+            transaction.afterCommit(() -> publisher.resources(
+                    GamePublisher.Resources.devices(ungrouped), accounts));
         }
         if (!changed.isEmpty()) {
             transaction.afterCommit(() -> publisher.access(List.copyOf(changed)));

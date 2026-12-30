@@ -64,6 +64,18 @@ public interface GamePublisher {
     record AccessLink(long userId, Class<? extends GroupedModel> property, long propertyId, boolean added) {
     }
 
+    /** Traccar devices and groups that a game change stored or deleted. */
+    record Resources(Set<Long> devices, Set<Long> groups, Set<Long> deletedDevices, Set<Long> deletedGroups) {
+
+        static Resources devices(Set<Long> devices) {
+            return new Resources(devices, Set.of(), Set.of(), Set.of());
+        }
+
+        boolean isEmpty() {
+            return devices.isEmpty() && groups.isEmpty() && deletedDevices.isEmpty() && deletedGroups.isEmpty();
+        }
+    }
+
     /** Traccar geofences that a game change stored or deleted, and links of geofences that it changed. */
     record Geofences(Set<Long> updated, Set<Long> deleted, List<GeofenceLink> links) {
     }
@@ -91,7 +103,7 @@ public interface GamePublisher {
         }
 
         @Override
-        public void regrouped(Set<Long> deviceIds, Set<Long> userIds) {
+        public void resources(Resources changed, Set<Long> userIds) {
         }
 
         @Override
@@ -128,8 +140,8 @@ public interface GamePublisher {
     /** Links of accounts to devices and groups changed: caches follow, and each account is told once. */
     void access(List<AccessLink> changed);
 
-    /** Devices changed their group: caches follow, and the devices of these accounts are recomputed. */
-    void regrouped(Set<Long> deviceIds, Set<Long> userIds);
+    /** Devices or groups changed: caches follow, and these accounts load the devices they see again. */
+    void resources(Resources changed, Set<Long> userIds);
 
     /**
      * A resource changed for these accounts, whether or not they are members now; operators are told too. A binding

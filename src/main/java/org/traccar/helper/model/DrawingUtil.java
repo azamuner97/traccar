@@ -40,7 +40,6 @@ import java.util.regex.Pattern;
  */
 public final class DrawingUtil {
 
-    public static final String ATTRIBUTE_SHARE_GROUP_DRAWINGS = "traccarToolShareGroupDrawings";
     public static final String ROLE_SPECTATOR = "spectator";
 
     public static final int MAX_TEXT_LENGTH = 200;
@@ -49,12 +48,14 @@ public final class DrawingUtil {
 
     private static final Set<String> TYPES = Set.of(
             "line", "arrow", "polygon", "rectangle", "circle", "text");
-    private static final Set<String> GROUP_ROLES = Set.of("player", "supporter", "hunter");
     private static final Set<Integer> TEXT_SIZES = Set.of(12, 16, 24, 32);
     private static final Pattern COLOR_PATTERN = Pattern.compile("^#[0-9a-fA-F]{6}$");
 
-    /** The game membership of an account: its session and role, or none ({@code null}). */
-    public record Membership(long gameSessionId, String role) {
+    /**
+     * The game membership of an account in the open session it plays in, or none ({@code null}), with what the
+     * settings of that session allow its role: to draw, and to see and edit the drawings of the others in it.
+     */
+    public record Membership(long gameSessionId, String role, boolean edit, boolean shared) {
     }
 
     private DrawingUtil() {
@@ -64,14 +65,13 @@ public final class DrawingUtil {
         return membership != null && ROLE_SPECTATOR.equals(membership.role());
     }
 
+    /** The setting of the account counts only while it plays in no session. */
     public static boolean canCreateOrEdit(User user, Membership membership) {
-        return user.getAdministrator() || !user.getDisableDrawings() && !isSpectator(membership);
+        return user.getAdministrator() || (membership != null ? membership.edit() : !user.getDisableDrawings());
     }
 
     public static boolean hasGroupSharing(User user, Membership membership) {
-        return !user.getAdministrator() && !user.getDisableDrawings()
-                && membership != null && GROUP_ROLES.contains(membership.role())
-                && Boolean.TRUE.equals(user.getAttributes().get(ATTRIBUTE_SHARE_GROUP_DRAWINGS));
+        return !user.getAdministrator() && membership != null && membership.shared();
     }
 
     /** Whether a drawing belongs to the session the account plays in now, or both to none. */

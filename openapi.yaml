@@ -4148,13 +4148,26 @@ paths:
           $ref: '#/components/responses/NotFound'
     delete:
       operationId: deleteGameSession
-      summary: Deletes a session and every game record of it; its Traccar resources are cleaned up before
+      summary: Deletes a session with its trackers, copies, groups and their positions and events
       description: >-
-        Possible in every phase; the members of an open session lose their access.
+        Works for a few seconds. 202 says how many devices are left: repeat the request until it answers 204. The
+        first request closes an open session, so its members lose their access at once; the session itself goes last.
+        Accounts, geofences, and devices and groups that another session uses stay.
         A session whose game runs cannot be deleted: stop the game first. Its writes are fenced, so without the
         controller epoch the request answers 423; with it, 409.
       tags: [Game Sessions]
       responses:
+        '202':
+          description: Not finished; repeat the request
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [remainingDevices]
+                properties:
+                  remainingDevices:
+                    type: integer
+                    minimum: 1
         '204':
           description: Deleted
         '403':
@@ -4172,6 +4185,7 @@ paths:
       operationId: updateGameSessionSettings
       summary: Replaces the settings document based on its revision
       description: >-
+        The trackers of the active members get the speed limits of the new settings.
         409 on a revision conflict, and when the update clears hunter_proximity_radius_m while a member holds an
         available, reserved or active hunter proximity joker ("The alert radius cannot be cleared while members
         hold, have reserved or have on hunter proximity jokers"). 422 with code limitInUse when the update changes the
@@ -4724,6 +4738,80 @@ paths:
           $ref: '#/components/responses/Locked'
         '503':
           description: The server's credential key is missing or wrong
+  /game-sessions/{id}/setup:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+    get:
+      operationId: getGameSetup
+      summary: Who plays what, the group names and who sees whose real trackers
+      description: >-
+        Active members only; changes and warnings are empty. Before the first setup the revision is 0 and the group
+        names are null. Changing single members advances the revision too.
+      tags: [Game Sessions]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSetup'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: updateGameSetup
+      summary: Makes a session the one of the given setup, with its trackers, copies, groups and access
+      description: >-
+        The list is the whole session. A place with an id keeps its member while role and number stay; with another
+        role or number the member is retired and a new one is created with the person of the place. A place without id
+        is a new member. An active member that is missing is retired; it keeps its tracker and track. A place without
+        person is a placeholder. The server completes the trackers, copies and groups in Traccar, names them, and
+        derives the links, all in one transaction: either all of it is done or nothing. A person's name that makes the
+        name of a tracker too long is cut there only. Without supporters their group can be null; if it exists already
+        it keeps its name.
+
+
+        409 for an outdated revision, a closed session, a person who plays in another open session (code
+        peopleInOtherSession), and while hunters would see real trackers that break or fake jokers protect. A session
+        that is open needs the controller's epoch. A dry run never does: it answers or refuses as the update would,
+        changes nothing and tells nobody; members and trackers that do not exist yet have null as their ID.
+      tags: [Game Sessions]
+      parameters:
+        - name: dryRun
+          in: query
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GameSetupUpdate'
+      responses:
+        '200':
+          description: The setup after the update
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSetup'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: Rejected; every broken rule is listed and nothing is changed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameSetupRejection'
+        '423':
+          $ref: '#/components/responses/Locked'
   /game-sessions/{id}/device-list:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -7146,7 +7234,9 @@ components:
           description: Prevents user from sending unsupported commands
         disableDrawings:
           type: boolean
-          description: Prevents the user from creating or changing map drawings
+          description: >-
+            Prevents the user from creating or changing map drawings outside an open game session, whose settings
+            decide for its members
         fixedEmail:
           type: boolean
           description: Locks the email field to avoid changes
@@ -8517,6 +8607,171 @@ components:
           minimum: 0
         document:
           $ref: '#/components/schemas/GameDeviceListDocument'
+    GameSetupGroups:
+      type: object
+      description: The group name of each role, all different, at most 50 characters
+      required: [player, hunter]
+      properties:
+        player:
+          type: [string, 'null']
+        supporter:
+          type: [string, 'null']
+        hunter:
+          type: [string, 'null']
+    GameSetupAccess:
+      type: object
+      description: Members of the role viewer see the real trackers of the role target instead of the copies
+      required: [viewer, target]
+      properties:
+        viewer:
+          type: string
+          enum: [player, supporter, hunter]
+        target:
+          type: string
+          enum: [player, supporter, hunter]
+    GameSetupPlace:
+      type: object
+      required: [role, number, displayName]
+      properties:
+        id:
+          type: [integer, 'null']
+          format: int64
+          description: The active member that has this place now; null for a new one
+        role:
+          $ref: '#/components/schemas/Role'
+        number:
+          type: integer
+          minimum: 1
+          description: Never used again in the session, also after a retirement
+        displayName:
+          type: string
+          maxLength: 128
+        personId:
+          type: [integer, 'null']
+          format: int64
+          description: The account of the person who plays; null for a placeholder
+    GameSetupUpdate:
+      type: object
+      required: [expectedRevision, groups, realDeviceAccess, members]
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+        groups:
+          $ref: '#/components/schemas/GameSetupGroups'
+        realDeviceAccess:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameSetupAccess'
+        members:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/GameSetupPlace'
+    GameSetupMember:
+      type: object
+      properties:
+        id:
+          type: [integer, 'null']
+          format: int64
+        role:
+          $ref: '#/components/schemas/Role'
+        number:
+          type: integer
+        displayName:
+          type: string
+        personId:
+          type: [integer, 'null']
+          format: int64
+        personName:
+          type: [string, 'null']
+        trackerId:
+          type: [integer, 'null']
+          format: int64
+          description: Always null for spectators
+    GameSetupChange:
+      type: object
+      description: >-
+        One difference to the setup before. A person who gets another role or number appears as retire and create.
+      properties:
+        action:
+          type: string
+          enum: [create, retire, rename, person]
+        index:
+          type: [integer, 'null']
+          description: The place in members of the update; null for a member that is missing there
+        memberId:
+          type: [integer, 'null']
+          format: int64
+        role:
+          $ref: '#/components/schemas/Role'
+        number:
+          type: integer
+        displayName:
+          type: string
+    GameSetupWarning:
+      type: object
+      properties:
+        code:
+          type: string
+          description: noHunter or personBlocked
+        message:
+          type: string
+    GameSetup:
+      type: object
+      properties:
+        revision:
+          type: integer
+          format: int64
+        phase:
+          type: string
+          enum: [prepared, open, closed]
+        groups:
+          $ref: '#/components/schemas/GameSetupGroups'
+        realDeviceAccess:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameSetupAccess'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameSetupMember'
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameSetupChange'
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameSetupWarning'
+    GameSetupRejection:
+      type: object
+      required: [message, errors]
+      properties:
+        message:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            required: [index, field, code, message]
+            properties:
+              index:
+                type: [integer, 'null']
+                description: The place in members; null for a rule of the whole setup
+              field:
+                type: string
+                description: >-
+                  id, role, number, displayName, personId, members, realDeviceAccess, groups.player, groups.supporter
+                  or groups.hunter
+              code:
+                type: string
+                description: >-
+                  missingName, invalidName, duplicateName, invalidRole, invalidNumber, duplicateNumber, numberUsed,
+                  unknownMember, duplicateMember, unknownPerson, personBlocked, personAdministrator, duplicatePerson,
+                  noPlayer, tooManyMembers or invalidAccess
+              message:
+                type: string
     GameDeviceListRejection:
       type: object
       required: [message, errors]
@@ -11013,7 +11268,7 @@ components:
       description: >-
         The caller's membership, whether the game runs (its game state; never whether a Tool is connected), whether
         the timetable runs, the server time for countdowns, the role group names, a hash of the projection, both flags,
-        the own tracker and the group names (it changes only with what this member observes; members never see the session revision)
+        the own tracker, the group names and the drawing rights (it changes only with what this member observes; members never see the session revision)
         and the role projection. A change
         of the game state or of the timetable execution toggle invalidates `game-status`. Changes that only some
         members' "Now" fields show (a manual or geofence live upload toward players or supporters, a live hunter
@@ -11065,6 +11320,18 @@ components:
             hunter:
               type: string
           additionalProperties: false
+        drawings:
+          type: object
+          description: >-
+            What the settings of the session allow the caller's role on the map (drawing_tools_enabled and
+            drawing_group_sharing): edit, to draw at all, and shared, to see and edit the drawings of the others in
+            the role. Both are false for spectators, who see every drawing. The account's own disableDrawings counts
+            only outside an open session. Part of the hash.
+          properties:
+            edit:
+              type: boolean
+            shared:
+              type: boolean
         status:
           description: The projection of the caller's role
           anyOf:

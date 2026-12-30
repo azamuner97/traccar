@@ -69,9 +69,7 @@ public class DrawingResource extends BaseResource {
     /** The game membership of an account in the open session it plays in, or null. */
     private DrawingUtil.Membership membership(long userId) throws StorageException {
         try {
-            return members.find(userId)
-                    .map(member -> new DrawingUtil.Membership(member.gameSessionId(), member.role()))
-                    .orElse(null);
+            return members.drawingMembership(userId).orElse(null);
         } catch (StorageException error) {
             throw error;
         } catch (Exception error) {

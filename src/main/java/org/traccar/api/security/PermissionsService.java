@@ -16,7 +16,6 @@
 package org.traccar.api.security;
 
 import com.google.inject.servlet.RequestScoped;
-import org.traccar.helper.model.DrawingUtil;
 import org.traccar.model.BaseModel;
 import org.traccar.model.Calendar;
 import org.traccar.model.Command;
@@ -180,13 +179,6 @@ public class PermissionsService {
     }
 
     public void checkUserUpdate(long userId, User before, User after) throws StorageException, SecurityException {
-        // Game membership is a member row (data model 2), never an account attribute; drawing sharing reads it.
-        // Only the sharing switch is an attribute, and only administrators change it.
-        if (!Objects.equals(
-                before.getAttributes().get(DrawingUtil.ATTRIBUTE_SHARE_GROUP_DRAWINGS),
-                after.getAttributes().get(DrawingUtil.ATTRIBUTE_SHARE_GROUP_DRAWINGS))) {
-            checkAdmin(userId);
-        }
         if (before.getDisableDrawings() != after.getDisableDrawings()) {
             checkAdmin(userId);
         }

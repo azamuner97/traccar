@@ -306,8 +306,8 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
                 assertTrue(cast.links(name).stream().noneMatch(link -> shown.contains(link.substring(7))), name);
             }
             // Those who saw them through a group are told although their links stay.
-            assertTrue(publisher.regrouped.entrySet().stream().anyMatch(entry ->
-                    entry.getValue().contains(cast.devices.get("Anna")) && entry.getKey().contains(cast.account("Sam"))
+            assertTrue(publisher.resources.entrySet().stream().anyMatch(entry ->
+                    entry.getValue().devices().contains(cast.devices.get("Anna")) && entry.getKey().contains(cast.account("Sam"))
                             && entry.getKey().contains(cast.account("Hera"))));
 
             // Anna hunts now: the group of the copies for hunters has none of her.

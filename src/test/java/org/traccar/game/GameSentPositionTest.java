@@ -345,7 +345,7 @@ public abstract class GameSentPositionTest extends GameTestBase {
         result.set("status", JSON.valueToTree(value.status()));
         // The hash holds nothing but what they read, so it gives nothing else away.
         assertEquals(GameStatusService.hash(value.role(), value.trackerId(), value.running(),
-                value.timetableRunning(), value.groups(), value.status()), value.hash());
+                value.timetableRunning(), value.groups(), value.drawings(), value.status()), value.hash());
         anonymous(result, member, other);
         // The overview lists everybody in the order of their numbers; here the member comes first.
         ArrayNode overview = (ArrayNode) result.at("/status/participantOverview");

@@ -136,7 +136,7 @@ public abstract class GameStatusTest extends GameTestBase {
 
     private static String hash(GameStatus.Status value, Long trackerId) throws Exception {
         return GameStatusService.hash(value.role(), trackerId, value.running(), value.timetableRunning(),
-                value.groups(), value.status());
+                value.groups(), value.drawings(), value.status());
     }
 
     private static Set<String> fieldNames(JsonNode node) {

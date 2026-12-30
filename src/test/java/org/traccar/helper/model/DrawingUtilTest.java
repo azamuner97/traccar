@@ -99,7 +99,8 @@ public class DrawingUtilTest {
     }
 
     private static DrawingUtil.Membership member(String role, long session) {
-        return new DrawingUtil.Membership(session, role);
+        boolean draws = !"spectator".equals(role);
+        return new DrawingUtil.Membership(session, role, draws, draws);
     }
 
     private User user(long id, boolean enabled) {
@@ -121,10 +122,13 @@ public class DrawingUtilTest {
         assertTrue(DrawingUtil.canEdit(owner, hunter, drawing, null, null));
         assertTrue(DrawingUtil.canDelete(owner, hunter, drawing, null, null));
 
+        // The settings of the session decide, not the account.
         User disabledOwner = user(10, false);
-        assertTrue(DrawingUtil.canView(disabledOwner, hunter, drawing, null, null));
-        assertFalse(DrawingUtil.canEdit(disabledOwner, hunter, drawing, null, null));
-        assertFalse(DrawingUtil.canDelete(disabledOwner, hunter, drawing, null, null));
+        assertTrue(DrawingUtil.canEdit(disabledOwner, hunter, drawing, null, null));
+        var disabled = new DrawingUtil.Membership(100, "hunter", false, false);
+        assertTrue(DrawingUtil.canView(owner, disabled, drawing, null, null));
+        assertFalse(DrawingUtil.canEdit(owner, disabled, drawing, null, null));
+        assertFalse(DrawingUtil.canDelete(owner, disabled, drawing, null, null));
 
         User unrelated = user(11, true);
         assertFalse(DrawingUtil.canView(unrelated, member("player", 100), drawing, null, null));
@@ -140,6 +144,7 @@ public class DrawingUtilTest {
         User outsider = user(14, true);
         assertFalse(DrawingUtil.canView(outsider, null, drawing, null, null));
         assertTrue(DrawingUtil.canCreateOrEdit(outsider, null));
+        assertFalse(DrawingUtil.canCreateOrEdit(user(14, false), null));
 
         User administrator = user(15, false);
         administrator.setAdministrator(true);
@@ -150,7 +155,7 @@ public class DrawingUtilTest {
     }
 
     @Test
-    public void testSharingIsSameRoleSameSessionAndRequiresBothAccounts() {
+    public void testSharingIsSameRoleSameSessionAndRequiresBothRights() {
         for (String role : new String[] {"player", "supporter", "hunter"}) {
             User owner = user(10, true);
             User peer = user(11, true);
@@ -159,25 +164,14 @@ public class DrawingUtilTest {
             Drawing drawing = new Drawing();
             drawing.setOwnerId(10);
             drawing.setGameSessionId(100L);
-            owner.getAttributes().put(DrawingUtil.ATTRIBUTE_SHARE_GROUP_DRAWINGS, true);
-            assertFalse(DrawingUtil.canView(peer, peerMember, drawing, owner, ownerMember));
-            peer.getAttributes().put(DrawingUtil.ATTRIBUTE_SHARE_GROUP_DRAWINGS, true);
+            var alone = new DrawingUtil.Membership(100, role, true, false);
             assertTrue(DrawingUtil.canView(peer, peerMember, drawing, owner, ownerMember));
             assertTrue(DrawingUtil.canEdit(peer, peerMember, drawing, owner, ownerMember));
             assertTrue(DrawingUtil.canDelete(peer, peerMember, drawing, owner, ownerMember));
             assertFalse(DrawingUtil.canEdit(peer, peerMember, drawing, null, null));
             assertFalse(DrawingUtil.canView(peer, peerMember, drawing, owner, null));
-            owner.getAttributes().put(DrawingUtil.ATTRIBUTE_SHARE_GROUP_DRAWINGS, false);
-            assertFalse(DrawingUtil.canView(peer, peerMember, drawing, owner, ownerMember));
-            owner.getAttributes().put(DrawingUtil.ATTRIBUTE_SHARE_GROUP_DRAWINGS, "true");
-            assertFalse(DrawingUtil.canView(peer, peerMember, drawing, owner, ownerMember));
-            owner.getAttributes().put(DrawingUtil.ATTRIBUTE_SHARE_GROUP_DRAWINGS, true);
-            owner.setDisableDrawings(true);
-            assertFalse(DrawingUtil.canView(peer, peerMember, drawing, owner, ownerMember));
-            owner.setDisableDrawings(false);
-            peer.setDisableDrawings(true);
-            assertFalse(DrawingUtil.canView(peer, peerMember, drawing, owner, ownerMember));
-            peer.setDisableDrawings(false);
+            assertFalse(DrawingUtil.canView(peer, alone, drawing, owner, ownerMember));
+            assertFalse(DrawingUtil.canView(peer, peerMember, drawing, owner, alone));
             assertFalse(DrawingUtil.canEdit(peer, member(role, 101), drawing, owner, ownerMember));
             // The spectator sees every drawing of its session, shared or not, and edits none.
             assertTrue(DrawingUtil.canView(peer, member("spectator", 100), drawing, owner, ownerMember));

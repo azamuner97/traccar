@@ -710,7 +710,8 @@ public abstract class GameServicesTest {
         publisher.clear();
         settings.delete(session);
         assertEquals(Collections.nCopies(2, Set.of(supporterAccount)), publisher.accounts);
-        assertEquals(List.of(GameSessionService.SESSIONS_INVALIDATION), publisher.operatorTopics);
+        // It is closed before its trackers go.
+        assertEquals(Collections.nCopies(2, GameSessionService.SESSIONS_INVALIDATION), publisher.operatorTopics);
     }
 
     @Test

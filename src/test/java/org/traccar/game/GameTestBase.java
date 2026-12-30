@@ -94,8 +94,8 @@ public abstract class GameTestBase {
         final List<List<GameEvent>> eventBatches = new CopyOnWriteArrayList<>();
         final List<Geofences> geofences = new CopyOnWriteArrayList<>();
         final List<List<AccessLink>> access = new CopyOnWriteArrayList<>();
-        /** The devices that left their groups, by the accounts that are told. */
-        final Map<Set<Long>, Set<Long>> regrouped = new java.util.concurrent.ConcurrentHashMap<>();
+        /** Changed devices and groups, by the accounts that are told. */
+        final Map<Set<Long>, Resources> resources = new java.util.concurrent.ConcurrentHashMap<>();
 
         @Override
         public void positions(Collection<Long> received, List<Position> latest) {
@@ -124,8 +124,8 @@ public abstract class GameTestBase {
         }
 
         @Override
-        public void regrouped(Set<Long> deviceIds, Set<Long> userIds) {
-            regrouped.put(userIds, deviceIds);
+        public void resources(Resources changed, Set<Long> userIds) {
+            resources.put(userIds, changed);
         }
 
         @Override
@@ -157,7 +157,7 @@ public abstract class GameTestBase {
             pushes.clear();
             proximityAccess.clear();
             access.clear();
-            regrouped.clear();
+            resources.clear();
             accounts.clear();
             accountTopics.clear();
             operatorTopics.clear();

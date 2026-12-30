@@ -36,6 +36,8 @@ import org.traccar.game.GameResetService;
 import org.traccar.game.GameResource;
 import org.traccar.game.GameResourceService;
 import org.traccar.game.GameSessionService;
+import org.traccar.game.GameSetup;
+import org.traccar.game.GameSetupService;
 import org.traccar.game.GameSnapshotService;
 import org.traccar.game.GameText;
 import org.traccar.game.GameTimetableService;
@@ -52,7 +54,8 @@ import java.util.Map;
  *
  * <p>{@code GameControllerFilter} fences writes by path: effects, the game reset, {@code open}, {@code close},
  * {@code members/*}, {@code resources/*}, {@code checkpoints/*}, {@code requests/*} and {@code jokers/*} always, and
- * every write of the running session, such as {@code transport/*}. The game state ({@code state}) is fenced too,
+ * every write of the running session, such as {@code transport/*}. The setup needs the lease in every open session,
+ * except a dry run. The game state ({@code state}) is fenced too,
  * except a stop without an epoch while no lease is active; a test event ({@code events/test}) is never fenced.
  */
 @Path("game-sessions")
@@ -100,6 +103,14 @@ public class GameSessionResource extends GameApiResource {
 
     /** A rejected device list (422): every failing row. */
     public record DeviceListRejection(String message, List<GameDeviceListService.RowError> errors) {
+    }
+
+    /** What an unfinished deletion has left. */
+    public record Remaining(int remainingDevices) {
+    }
+
+    /** A rejected setup (422): every broken rule. */
+    public record SetupRejection(String message, List<GameSetup.RuleError> errors) {
     }
 
     /** A rejected timetable changeset (422): every failing change. */
@@ -161,6 +172,9 @@ public class GameSessionResource extends GameApiResource {
 
     @Inject
     private GameDeviceListService deviceLists;
+
+    @Inject
+    private GameSetupService setups;
 
     @Inject
     private GameLogService logs;
@@ -233,13 +247,17 @@ public class GameSessionResource extends GameApiResource {
         return json(sessions.get(id));
     }
 
-    /** Deletes the session and every game record of it; its managed Traccar resources are cleaned up first. */
+    /**
+     * Deletes the session with its trackers, copies, groups and tracks for a few seconds: 202 while devices are left,
+     * so that the caller repeats the request, and 204 when everything is deleted.
+     */
     @DELETE
     @Path("{id}")
     public Response delete(@PathParam("id") long id) throws Exception {
         checkOperator();
-        sessions.delete(id);
-        return Response.noContent().build();
+        int remaining = sessions.delete(id);
+        return remaining == 0 ? Response.noContent().build()
+                : Response.accepted(new Remaining(remaining)).type(MediaType.APPLICATION_JSON).build();
     }
 
     /** Replaces the settings document based on the settings revision. */
@@ -510,6 +528,33 @@ public class GameSessionResource extends GameApiResource {
         required(request, "Credentials required");
         return new Revision(documents.updateCredentials(id, expected(request.expectedRevision()),
                 request.document()));
+    }
+
+    /** Who plays what, the group names, and who sees whose real trackers. */
+    @GET
+    @Path("{id}/setup")
+    public JsonNode setup(@PathParam("id") long id) throws Exception {
+        checkOperator();
+        return json(setups.get(id));
+    }
+
+    /**
+     * Makes the session the one of the given setup, with trackers, copies, groups and access: 409 for a stale
+     * revision, a closed session or a person in another open session, 422 listing every broken rule. A dry run
+     * answers the same and changes nothing. An open session needs the controller lease.
+     */
+    @PUT
+    @Path("{id}/setup")
+    public Response updateSetup(@PathParam("id") long id, @QueryParam("dryRun") boolean dryRun,
+                                GameSetup.Update request) throws Exception {
+        checkOperator();
+        required(request, "Setup required");
+        try {
+            return Response.ok(json(setups.update(id, request, dryRun))).type(MediaType.APPLICATION_JSON).build();
+        } catch (GameSetup.Rejected rejected) {
+            return Response.status(422).entity(json(new SetupRejection(rejected.getMessage(), rejected.errors())))
+                    .type(MediaType.APPLICATION_JSON).build();
+        }
     }
 
     /** The device list (the desired list of trackers); revision 0 with no devices when none was saved. */

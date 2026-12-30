@@ -223,10 +223,15 @@ public final class GameTransaction {
         if (!wanted.isEmpty() && wanted.first() <= highestMemberLock) {
             throw new IllegalStateException("Member state locks must be taken in ascending member ID order");
         }
+        // MySQL locks the gap where a missing row would be, and so the new members of every other session.
+        Set<Long> stateless = wanted.isEmpty() ? Set.of() : new HashSet<>(list("SELECT id FROM tc_game_session_members"
+                + " WHERE gamesessionid = ? AND role IN (?, ?)", rows -> rows.getLong(1), session,
+                GameMember.HUNTER, GameMember.SPECTATOR));
         for (long memberId : wanted) {
-            Optional<Long> revision = first("SELECT revision FROM tc_game_member_state"
-                    + " WHERE gamesessionid = ? AND memberid = ? FOR UPDATE",
-                    rows -> rows.getLong(1), session, memberId);
+            Optional<Long> revision = stateless.contains(memberId) ? Optional.empty()
+                    : first("SELECT revision FROM tc_game_member_state"
+                            + " WHERE gamesessionid = ? AND memberid = ? FOR UPDATE",
+                            rows -> rows.getLong(1), session, memberId);
             memberLocks.add(memberId);
             highestMemberLock = memberId;
             revision.ifPresent(value -> memberStates.put(memberId, value));
