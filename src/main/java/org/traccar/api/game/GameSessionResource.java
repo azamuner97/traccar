@@ -29,6 +29,7 @@ import org.traccar.game.GameEffectsService;
 import org.traccar.game.GameExecutionService;
 import org.traccar.game.GameJokerService;
 import org.traccar.game.GameLogService;
+import org.traccar.game.GamePhaseService;
 import org.traccar.game.GamePlayingFieldService;
 import org.traccar.game.GameRequestService;
 import org.traccar.game.GameResetService;
@@ -49,10 +50,10 @@ import java.util.Map;
  * bindings, resource rows, playing fields, documents (credentials, the device list) and checkpoints, the timetable,
  * logs, requests, jokers, rides and building visits, effects deliveries and the operator snapshot.
  *
- * <p>{@code GameControllerFilter} fences writes by path: effects, the game reset, {@code members/*},
- * {@code resources/*}, {@code checkpoints/*}, {@code requests/*} and {@code jokers/*} always, and every write of the
- * running session, such as {@code transport/*}. The game state ({@code state}) is fenced too, except a stop without
- * an epoch while no lease is active; a test event ({@code events/test}) is never fenced.
+ * <p>{@code GameControllerFilter} fences writes by path: effects, the game reset, {@code open}, {@code close},
+ * {@code members/*}, {@code resources/*}, {@code checkpoints/*}, {@code requests/*} and {@code jokers/*} always, and
+ * every write of the running session, such as {@code transport/*}. The game state ({@code state}) is fenced too,
+ * except a stop without an epoch while no lease is active; a test event ({@code events/test}) is never fenced.
  */
 @Path("game-sessions")
 @Produces(MediaType.APPLICATION_JSON)
@@ -142,6 +143,9 @@ public class GameSessionResource extends GameApiResource {
 
     @Inject
     private GameSessionService sessions;
+
+    @Inject
+    private GamePhaseService phases;
 
     @Inject
     private GameResourceService resources;
@@ -269,6 +273,22 @@ public class GameSessionResource extends GameApiResource {
         required(request, "State required");
         return json(execution.change(id, required(request.state(), "state is required"), getUserId(),
                 GameControllerService.parseEpoch(header)));
+    }
+
+    /** Opens the session for its members: they get their links and see the game. */
+    @POST
+    @Path("{id}/open")
+    public JsonNode open(@PathParam("id") long id) throws Exception {
+        checkOperator();
+        return json(phases.open(id, getUserId()));
+    }
+
+    /** Closes an open session whose game is stopped: its members lose their access and keep everything else. */
+    @POST
+    @Path("{id}/close")
+    public JsonNode close(@PathParam("id") long id) throws Exception {
+        checkOperator();
+        return json(phases.close(id, getUserId()));
     }
 
     /** Deletes what the stopped game of the session produced, keeping granted jokers and the timetable. */

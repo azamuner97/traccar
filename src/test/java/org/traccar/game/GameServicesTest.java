@@ -20,6 +20,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -148,8 +149,11 @@ public abstract class GameServicesTest {
         return mapper.readTree("{\"value\": \"" + value + "\"}");
     }
 
+    /** An open session without members. */
     private long session() throws Exception {
-        return sessions.create("session-" + UUID.randomUUID(), 5, 1, settings("initial")).id();
+        long session = sessions.create("session-" + UUID.randomUUID(), 5, 1, settings("initial")).id();
+        execute("UPDATE tc_game_sessions SET phase = 'open', openedat = createdat WHERE id = ?", session);
+        return session;
     }
 
     private long revision(long session) throws Exception {
@@ -313,6 +317,8 @@ public abstract class GameServicesTest {
         resources.addGroup(session, group(), "player", null);
         insert(PLAYING_FIELD, session, geofence(), "Zone");
 
+        execute("INSERT INTO tc_game_session_access (gamesessionid, viewerrole, targetrole)"
+                + " VALUES (?, 'player', 'hunter')", session);
         execute("INSERT INTO tc_game_session_checkpoints (gamesessionid, component, schemaversion, revision, document,"
                 + " updatedat) VALUES (?, 'monitoring', 1, 1, '{}', ?)", session, T0);
         execute("INSERT INTO tc_game_session_credentials (gamesessionid, revision, ciphertext) VALUES (?, 1, 'x')",
@@ -446,7 +452,8 @@ public abstract class GameServicesTest {
             "tc_game_timetable_slots", "tc_game_timetable_participants", "tc_game_timetable_changes",
             "tc_game_timetables", "tc_game_notification_state", "tc_game_proximity_state", "tc_game_mirrors",
             "tc_game_session_groups", "tc_game_playing_fields", "tc_game_device_lists",
-            "tc_game_session_members", "tc_game_session_credentials", "tc_game_session_logs", "tc_game_session_state",
+            "tc_game_session_members", "tc_game_member_accounts", "tc_game_session_access",
+            "tc_game_session_credentials", "tc_game_session_logs", "tc_game_session_state",
             "tc_game_session_settings");
 
     @Test
@@ -552,15 +559,21 @@ public abstract class GameServicesTest {
     }
 
     @Test
-    void aSessionHasOneSpectatorWithoutTrackerThatIsNeverRetired() throws Exception {
+    void aSessionHasSeveralSpectatorsWithoutTrackers() throws Exception {
         long session = session();
-        assertEquals(400, status(() -> members.plan(session, "spectator", 2, "Spectator")));
         GameMember spectator = members.plan(session, "spectator", null, "Spectator");
         assertEquals(1, spectator.number());
         assertNull(spectator.stateRevision());
         assertEquals(409, status(() -> members.plan(session, "spectator", 1, "Second spectator")));
+        GameMember second = members.plan(session, "spectator", null, "Second spectator");
+        assertEquals(2, second.number());
         assertEquals(409, status(() -> members.bindTracker(session, spectator.id(), device())));
-        assertEquals(409, status(() -> members.retire(session, spectator.id())));
+
+        int leaving = user();
+        members.bindAccount(session, second.id(), leaving);
+        assertEquals(GameMember.RETIRED, members.retire(session, second.id()).state());
+        assertTrue(members.find(leaving).isEmpty());
+        assertEquals(3, members.plan(session, "spectator", null, "Third spectator").number());
 
         int account = user();
         assertEquals(Long.valueOf(account), members.bindAccount(session, spectator.id(), account).userId());
@@ -569,7 +582,7 @@ public abstract class GameServicesTest {
     }
 
     @Test
-    void anAccountJoinsOneSessionAndATrackerIsBoundOncePerSession() throws Exception {
+    void anAccountPlaysInOneOpenSessionAndATrackerIsBoundOncePerSession() throws Exception {
         long first = session();
         long second = session();
         GameMember player = plan(first, "player");
@@ -673,8 +686,8 @@ public abstract class GameServicesTest {
         published.bindAccount(session, player.id(), newAccount);
         assertEquals(List.of(new GamePublisher.Invalidation(session, GamePublisher.STATUS, null)),
                 publisher.topic(GamePublisher.STATUS));
-        assertEquals(List.of(Set.of((long) oldAccount, (long) newAccount)), publisher.accounts);
-        assertEquals(List.of(GamePublisher.STATUS), publisher.accountTopics);
+        assertEquals(Collections.nCopies(2, Set.of((long) oldAccount, (long) newAccount)), publisher.accounts);
+        assertEquals(List.of(GamePublisher.STATUS, GamePublisher.DRAWINGS), publisher.accountTopics);
         assertEquals(List.of(Set.of(supporterAccount)), publisher.proximityAccess);
         assertEquals(1, publisher.topic(GamePublisher.PROXIMITY).size());
 
@@ -687,7 +700,7 @@ public abstract class GameServicesTest {
 
         // Retiring tells the account it no longer takes part; settings change everybody's status.
         published.retire(session, player.id());
-        assertEquals(List.of(Set.of((long) newAccount)), publisher.accounts);
+        assertEquals(Collections.nCopies(2, Set.of((long) newAccount)), publisher.accounts);
         publisher.clear();
         settings.updateSettings(session, 1, 1, mapper.readTree("{\"game_settings\": {}}"));
         assertEquals(List.of(new GamePublisher.Invalidation(session, GamePublisher.STATUS, null)),
@@ -696,7 +709,7 @@ public abstract class GameServicesTest {
         // Deleting the session tells its remaining accounts.
         publisher.clear();
         settings.delete(session);
-        assertEquals(List.of(Set.of(supporterAccount)), publisher.accounts);
+        assertEquals(Collections.nCopies(2, Set.of(supporterAccount)), publisher.accounts);
         assertEquals(List.of(GameSessionService.SESSIONS_INVALIDATION), publisher.operatorTopics);
     }
 
@@ -737,7 +750,7 @@ public abstract class GameServicesTest {
     }
 
     @Test
-    void retiringClearsBindingsAndKeepsTheMember() throws Exception {
+    void retiringClearsTheAccountAndKeepsTheMemberWithItsTracker() throws Exception {
         long session = session();
         int account = user();
         int tracker = device();
@@ -753,7 +766,8 @@ public abstract class GameServicesTest {
         assertEquals(GameMember.RETIRED, retired.state());
         assertNotNull(retired.retiredAt());
         assertNull(retired.userId());
-        assertNull(retired.trackerId());
+        assertEquals(tracker, retired.trackerId());
+        assertNull(retired.activeTrackerId());
         assertEquals(state + 1, retired.stateRevision());
         assertEquals(0, grants(session));
         assertEquals(before + 1, revision(session));
@@ -764,7 +778,7 @@ public abstract class GameServicesTest {
         assertEquals(409, status(() -> members.bindTracker(session, player.id(), tracker)));
         assertEquals(409, status(() -> members.rename(session, player.id(), "New name")));
         assertEquals(Long.valueOf(account), members.bindAccount(session, other.id(), account).userId());
-        assertEquals(Long.valueOf(tracker), members.bindTracker(session, other.id(), tracker).trackerId());
+        assertEquals(409, status(() -> members.bindTracker(session, other.id(), tracker)));
         assertEquals(retired, members.get(session, player.id()));
     }
 
@@ -988,7 +1002,10 @@ public abstract class GameServicesTest {
         assertTrue(owned.devices().contains((long) tracker));
         assertTrue(owned.devices().contains((long) mirrorDevice));
 
+        // The retired member keeps the tracker, so it stays owned until its session is deleted.
         members.unbindTracker(second, elsewhere.id());
+        assertTrue(ownership.owned().devices().contains((long) tracker));
+        sessions.delete(first);
         execute("DELETE FROM tc_geofences WHERE id = ?", ownedGeofence);
         owned = ownership.owned();
         assertFalse(owned.devices().contains((long) tracker));

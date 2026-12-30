@@ -349,9 +349,9 @@ public class GameEffectsService {
                 continue;
             }
             Optional<GameMember> member = GameMemberRepository.find(transaction, sessionId, push.memberId());
-            if (member.isEmpty() || !member.get().active() || member.get().userId() == null) {
+            if (member.isEmpty() || member.get().openUserId() == null) {
                 pushes.add(new PushOutcome(null, push.memberId(), GamePushOutbox.REJECTED,
-                        "The recipient is not a member of this session with an account"));
+                        "The recipient is not a member of this session with an account, or the session is not open"));
                 continue;
             }
             long id = GamePushOutbox.queue(transaction, sessionId, rowId, member.get(), push.notificator(),

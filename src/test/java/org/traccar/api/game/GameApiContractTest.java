@@ -8,6 +8,7 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import org.junit.jupiter.api.Test;
+import org.traccar.game.GameErrors;
 import org.traccar.game.GameEvent;
 import org.traccar.game.GameJokerService;
 import org.traccar.game.GameLogService;
@@ -260,6 +261,8 @@ public class GameApiContractTest {
                 Map.entry("GamePlayingFieldInput", GamePlayingFieldService.Input.class),
                 Map.entry("GamePlayingFieldStateChange", GamePlayingFieldService.StateInput.class),
                 Map.entry("GameJokerOverview", GameJokerService.Overview.class),
+                Map.entry("GamePeopleInOtherSession", GameErrors.PeopleElsewhere.class),
+                Map.entry("GameStatusRefusal", GameErrors.NoGame.class),
                 Map.entry("GameSnapshot", GameSnapshotService.Snapshot.class));
         schemas.forEach((name, type) -> assertEquals(properties(type), documented(spec, name), name));
         assertEquals(properties(GameTransportService.MemberView.class), ((Map<String, Object>) resolve(spec,

@@ -207,11 +207,13 @@ GAME_SESSION_IDS = []
 
 
 def create_game_session(label, game_settings=None):
-    """A stored game session of model 2 with its settings; deleted by ``delete_game_sessions``."""
+    """An open game session of model 2 with its settings; deleted by ``delete_game_sessions``. It opens without
+    members, so each account takes part as soon as it is bound."""
     session = request("POST", "/game-sessions", {
         "name": PREFIX + "-" + label, "schemaVersion": SCHEMA_VERSION,
         "config": {"game_settings": game_settings or {}}})
     GAME_SESSION_IDS.append(session["id"])
+    assert request("POST", f"/game-sessions/{session['id']}/open", {})["phase"] == "open"
     return session["id"]
 
 

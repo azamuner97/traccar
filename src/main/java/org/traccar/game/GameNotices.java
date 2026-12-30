@@ -26,8 +26,8 @@ import java.util.UUID;
  * after the commit (or after a restart, if it had not been attempted) and skips a phone that shows the alert.
  *
  * <p>They look like the Tool's notices: the text starts with the time in the session's time zone, group names come
- * from the session, only active members with an account receive one, and each is written in English and German
- * ({@link GameText}), with the words the web app uses.
+ * from the session, only members whose account plays in the open session receive one, and each is written in English
+ * and German ({@link GameText}), with the words the web app uses.
  */
 final class GameNotices {
 
@@ -84,7 +84,7 @@ final class GameNotices {
         Set<Long> told = new HashSet<>();
         List<Long> pushes = new ArrayList<>();
         for (GameMember recipient : recipients) {
-            if (!recipient.active() || recipient.userId() == null) {
+            if (recipient.openUserId() == null) {
                 continue;
             }
             String id = UUID.randomUUID().toString();

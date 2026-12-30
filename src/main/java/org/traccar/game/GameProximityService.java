@@ -396,12 +396,13 @@ public class GameProximityService {
             if (recipient == null || target == null) {
                 throw GameErrors.invalid("Proximity grants are between active players and supporters");
             }
-            if (recipient.userId() == null || target.trackerId() == null) {
-                throw GameErrors.conflict("A proximity grant names a member without account or tracker");
+            if (recipient.openUserId() == null || target.trackerId() == null) {
+                throw GameErrors.conflict("A proximity grant names a member without account or tracker, or the"
+                        + " session is not open");
             }
             EpisodeState episode = episodeState(grant);
             resolved.add(new GameProximityRepository.Grant(grant.episodeId(), recipient.id(), target.id(),
-                    recipient.userId(), target.trackerId(), episode.expiresAt(), episode.phase(),
+                    recipient.openUserId(), target.trackerId(), episode.expiresAt(), episode.phase(),
                     episode.deadline(), episode.remainingSeconds()));
         }
         for (CircleInput circle : circles) {

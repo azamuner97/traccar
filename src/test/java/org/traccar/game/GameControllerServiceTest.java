@@ -89,6 +89,7 @@ public class GameControllerServiceTest {
         members = new GameMemberService(transactions, Set.of(), publisher);
         requests = new GameRequestService(transactions, new ObjectMapper(), publisher);
         session = sessions.create("Controller test", 5, 5, JsonNodeFactory.instance.objectNode()).id();
+        insert("UPDATE tc_game_sessions SET phase = 'open', openedat = createdat WHERE id = ?", session);
         service = new GameControllerService(transactions, 30, 5, requests, publisher);
         publisher.clear();
     }

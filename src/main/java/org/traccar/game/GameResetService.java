@@ -56,6 +56,8 @@ public class GameResetService {
             "tc_game_session_checkpoints");
 
     public static final String RUNNING = "The game of this session is running; stop it before resetting it";
+    public static final String CLOSED = "This session is closed, and a reset would delete what its review shows;"
+            + " open it before resetting it";
 
     private final GameTransactions transactions;
     private final GameProximityService proximity;
@@ -69,8 +71,8 @@ public class GameResetService {
     }
 
     /**
-     * Resets the session's game; 409 while it runs. {@code resetId} becomes the new notification generation: a
-     * repeated reset with the current one changes nothing and answers the current state.
+     * Resets the session's game; 409 while it runs and in a closed session. {@code resetId} becomes the new
+     * notification generation: a repeated reset with the current one changes nothing and answers the current state.
      */
     public GameNotificationService.State reset(long sessionId, String resetId, long userId) throws Exception {
         GameNotificationService.generation(resetId);
@@ -82,6 +84,9 @@ public class GameResetService {
             }
             if (GameExecutionService.running(transaction, sessionId)) {
                 throw GameErrors.conflict(RUNNING);
+            }
+            if (GamePhaseService.CLOSED.equals(GamePhaseService.phase(transaction, sessionId))) {
+                throw GameErrors.conflict(CLOSED);
             }
             List<Long> members = GameMemberRepository.memberIds(transaction, sessionId);
             transaction.lockMemberStates(members);

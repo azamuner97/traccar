@@ -58,6 +58,8 @@ public final class GameSessionRepository {
             "tc_game_session_groups",
             "tc_game_playing_fields",
             "tc_game_device_lists",
+            "tc_game_member_accounts",
+            "tc_game_session_access",
             "tc_game_session_members",
             "tc_game_session_checkpoints",
             "tc_game_session_credentials",
@@ -67,12 +69,13 @@ public final class GameSessionRepository {
 
     /** A session row with its settings row. */
     public record Row(long id, String name, int schemaVersion, long revision, Instant createdAt, Instant updatedAt,
-                      int settingsSchemaVersion, long settingsRevision, String settings, Instant settingsUpdatedAt) {
+                      String phase, Instant openedAt, Instant closedAt, int settingsSchemaVersion,
+                      long settingsRevision, String settings, Instant settingsUpdatedAt) {
     }
 
     private static final String SELECT = "SELECT s.id, s.name, s.schemaversion, s.revision, s.createdat,"
-            + " s.updatedat, t.schemaversion AS settingsschemaversion, t.revision AS settingsrevision, t.settings,"
-            + " t.updatedat AS settingsupdatedat"
+            + " s.updatedat, s.phase, s.openedat, s.closedat, t.schemaversion AS settingsschemaversion,"
+            + " t.revision AS settingsrevision, t.settings, t.updatedat AS settingsupdatedat"
             + " FROM tc_game_sessions s JOIN tc_game_session_settings t ON t.gamesessionid = s.id";
 
     private GameSessionRepository() {
@@ -81,6 +84,7 @@ public final class GameSessionRepository {
     private static Row row(ResultSet rows) throws SQLException {
         return new Row(rows.getLong("id"), rows.getString("name"), rows.getInt("schemaversion"),
                 rows.getLong("revision"), GameTime.get(rows, "createdat"), GameTime.get(rows, "updatedat"),
+                rows.getString("phase"), GameTime.get(rows, "openedat"), GameTime.get(rows, "closedat"),
                 rows.getInt("settingsschemaversion"), rows.getLong("settingsrevision"), rows.getString("settings"),
                 GameTime.get(rows, "settingsupdatedat"));
     }
@@ -99,7 +103,7 @@ public final class GameSessionRepository {
                 rows -> rows.getLong(1), name, except);
     }
 
-    /** Inserts a session at revision 1 with its settings at revision 1. */
+    /** Inserts a prepared session at revision 1 with its settings at revision 1. */
     public static long insert(GameTransaction transaction, String name, int schemaVersion, int settingsSchemaVersion,
                               String settings) throws SQLException {
         Instant now = transaction.now();

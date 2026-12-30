@@ -101,8 +101,8 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
      * default): Anna and Ben (players), Carl (supporter), a hunter and a spectator.
      */
     private Game game(Object open, Object... changes) throws Exception {
-        long session = sessions.create("session-" + UUID.randomUUID(), 5, 1,
-                json(document(rules(open, changes)))).id();
+        long session = opened(sessions.create("session-" + UUID.randomUUID(), 5, 1,
+                json(document(rules(open, changes)))).id());
         lease(session, EPOCH);
         clock.advance(Duration.ofHours(1));
         Game game = new Game(session, named(session, GameMember.PLAYER, "Anna"),

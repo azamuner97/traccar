@@ -85,11 +85,14 @@ tags:
     description: >-
       Sessions, settings, members, resource rows, playing fields, documents (including the device list), timetable
       and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 25): each
+      (operators only). The game endpoints describe game data model 2 (game-session API version 26): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
-      administrators. Members are resolved from the caller's account; an account without membership gets 403 from
-      every member endpoint. Every time is an ISO-8601 instant in UTC. Players and supporters never receive member
+      administrators. A session is prepared, open or closed (API 26): only an open one exists for its members, and an
+      account takes part in one open session at a time. While it is open, the server links each account to the
+      trackers, mirrors and groups that its member may see, and removes these links at closing. Members are resolved
+      from the caller's account; an account that takes part in no open session gets 403 from
+      every member endpoint, whether or not it is planned in a prepared one. Every time is an ISO-8601 instant in UTC. Players and supporters never receive member
       state revisions, ping sources, other members' fake plans or inventories, bound run references, or anything
       that names a speedhunt's target: a target and a non-target get identical answers.
   - name: Game Effects
@@ -106,12 +109,12 @@ tags:
     description: >-
       Server-wide controller lease for Traccar Tool (administrators only). Fenced requests carry the current
       controllerEpoch in the X-Game-Controller-Epoch header and are refused with 423 otherwise. Fenced are, for any
-      session, effects, the game reset, members/*, resources/*, checkpoints/*, requests/* and jokers/*; every write
+      session, effects, the game reset, open and close, members/*, resources/*, checkpoints/*, requests/* and jokers/*; every write
       of the running session (its game state is running), including its timetable changes and execution toggle; the
       game state itself (PUT /game-sessions/{id}/state), except a stop without the header while no lease is active;
       writes to /game-notifications and /game-proximity; and - while a lease is held - standard mutations (devices,
-      groups, users, permissions, geofences, DELETE /positions) of the Traccar resources a session owns (members'
-      accounts and trackers, mirrors, groups, and the geofences of playing fields that are shown, active or have a
+      groups, users, permissions, geofences, DELETE /positions) of the Traccar resources a session owns (the accounts
+      of an open session, members' trackers, mirrors, groups, and the geofences of playing fields that are shown, active or have a
       planned time), and /notifications/send/* reaching members of the running session. Users may always update their
       own account. Configuration writes of a session whose game is not running (and creating a session) need no
       header; the game state is checked again under the session lock, so such a write that meets a game started
@@ -2182,6 +2185,9 @@ paths:
     get:
       operationId: getDrawings
       summary: Fetch map drawings visible to the current user
+      description: >-
+        A drawing belongs to the open session its owner took part in when it was made, or to none. Everybody but an
+        administrator sees only the drawings of the session the account takes part in now.
       tags:
         - Drawings
       responses:
@@ -4087,7 +4093,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: createGameSession
-      summary: Creates a session at revision 1, with its settings at revision 1
+      summary: Creates a prepared session at revision 1, with its settings at revision 1
       tags: [Game Sessions]
       requestBody:
         required: true
@@ -4122,6 +4128,7 @@ paths:
       operationId: deleteGameSession
       summary: Deletes a session and every game record of it; its Traccar resources are cleaned up before
       description: >-
+        Possible in every phase; the members of an open session lose their access.
         A session whose game runs cannot be deleted: stop the game first. Its writes are fenced, so without the
         controller epoch the request answers 423; with it, 409.
       tags: [Game Sessions]
@@ -4269,8 +4276,11 @@ paths:
       - $ref: '#/components/parameters/GameMemberId'
     put:
       operationId: bindGameMemberAccount
-      summary: Binds an account to an active member (one member of all sessions per account)
+      summary: Binds an account to an active member (one member of a session per account)
       description: >-
+        An account can be bound in several sessions, but takes part in one open session at a time: while this session
+        is open, an account that takes part in another open one is refused with 409, code peopleInOtherSession
+        (GamePeopleInOtherSession, API 26). In an open session the links of its accounts change with the binding.
         A binding change revokes the member's proximity grants, ends its open requests, releases its armed plans and
         advances its member state revision, in one transaction. A change that would let a hunter see a real
         participant tracker of a session with break or fake jokers is refused with 422.
@@ -4298,7 +4308,7 @@ paths:
           $ref: '#/components/responses/Locked'
     delete:
       operationId: unbindGameMemberAccount
-      summary: Unbinds a member's account (the way to free the spectator's account)
+      summary: Unbinds a member's account
       tags: [Game Sessions]
       responses:
         '200':
@@ -4318,6 +4328,7 @@ paths:
     put:
       operationId: bindGameMemberTracker
       summary: Binds a real tracker to an active member (one member per session per tracker; never a mirror)
+      description: A retired member keeps its tracker, so no other member of the session can get it (409, API 26).
       tags: [Game Sessions]
       requestBody:
         required: true
@@ -4361,7 +4372,7 @@ paths:
       - $ref: '#/components/parameters/GameMemberId'
     post:
       operationId: retireGameMember
-      summary: Retires a member, clearing its bindings and keeping its state and history; the spectator cannot be retired
+      summary: Retires a member, clearing its account and keeping its tracker, state and history
       description: >-
         In the same transaction, the member's running speedhunt ends (terminated, and armed fakes on pings it did not
         reach are returned), its live uploads as source or relay recipient end, and hunters' open requests on it end,
@@ -4385,6 +4396,9 @@ paths:
     get:
       operationId: getGameResources
       summary: The session's mirror and group rows, active and retiring
+      description: >-
+        While the session is open, every change of a row changes the links of the session's accounts. A row that would
+        show hunters real trackers while break or fake jokers are in use is refused with 409 (API 26).
       tags: [Game Sessions]
       responses:
         '200':
@@ -5140,7 +5154,8 @@ paths:
         (GameTransportJokers). They extend the limit per game at once and are never reserved or booked as used. A
         grant needs an active type with a limit per game for the member (422 noLimit); a revocation above
         available answers 409. Every grant is told to the holder, or for the pool to every hunter, by an alert with a
-        push (jokerGranted, for limit jokers transportJokerGranted); a revocation is not.
+        push (jokerGranted, for limit jokers transportJokerGranted), but only while the session is open; a revocation
+        is not.
       tags: [Game Effects]
       requestBody:
         required: true
@@ -5696,7 +5711,7 @@ paths:
         lease is active (recorded in the controller history and reported to the next acquisition as drift); that
         stop holds the controller fence exclusively, so fenced requests admitted before the lease lapsed finish
         first and no Tool acquires control meanwhile. Non-administrators get 403, whatever the lease. Starting is
-        refused (409) while another session's game runs; at most one game runs per server. Stopping ends the open
+        refused (409) unless the session is open (API 26) and while another session's game runs; at most one game runs per server. Stopping ends the open
         requests (pending and approved ones are cancelled, executing ones fail; their jokers return), the active
         live uploads and relays (endReason gameStopped, each with its ended event; a live speedhunt ping that
         reached nobody returns its pool joker, one that delivered the speedhunt's last ping completes it) and the
@@ -5731,6 +5746,56 @@ paths:
           $ref: '#/components/responses/Conflict'
         '423':
           $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/open:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+    post:
+      operationId: openGameSession
+      summary: Opens a prepared or closed session for its members (fenced, API 26)
+      description: >-
+        The bound accounts take part from now on: they are linked to what their members may see, and planned changes
+        of playing fields whose time has passed happen now. An open session is answered as it is. 409 while a person
+        takes part in another open session (code peopleInOtherSession), and with a text while hunters would see the
+        real trackers that break and fake jokers protect. Writes a game event (sessionOpened).
+      tags: [Game Sessions]
+      responses:
+        '200':
+          $ref: '#/components/responses/Session'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: >-
+            People take part in another open session (with this body), or a conflict with a game rule (a plain text)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GamePeopleInOtherSession'
+        '423':
+          $ref: '#/components/responses/Locked'
+  /game-sessions/{id}/close:
+    parameters:
+      - $ref: '#/components/parameters/GameSessionId'
+    post:
+      operationId: closeGameSession
+      summary: Closes an open session for its members (fenced, API 26)
+      description: >-
+        The accounts lose their links and the member endpoints; everything else stays, so the session can be opened
+        again. A closed session is answered as it is. 409 while the game runs, and for a session that was never opened.
+        Writes a game event (sessionClosed).
+      tags: [Game Sessions]
+      responses:
+        '200':
+          $ref: '#/components/responses/Session'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '423':
+          $ref: '#/components/responses/Locked'
   /game-sessions/{id}/reset:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -5743,7 +5808,8 @@ paths:
         pings, live uploads, relays, requests, joker reservations with their fake ping plans, checkpoints and notification history (resetId becomes the new generation), and publishes empty proximity content. Granted
         jokers stay and count as unused; the joker ledger keeps its grants and revocations. The settings, members,
         resources, the timetable (executed rows stay executed), effects deliveries and the log stay; the log gets a
-        gameReset event. Positions are not deleted. Answers 409 while the game runs. Repeating a reset with the
+        gameReset event. Positions are not deleted. Answers 409 while the game runs and in a closed
+        session. Repeating a reset with the
         current generation as resetId changes nothing.
       tags: [Game Sessions]
       requestBody:
@@ -5806,7 +5872,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/GameStatus'
         '403':
-          $ref: '#/components/responses/NoMembership'
+          description: The account takes part in no open session, with the reason (API 26)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GameStatusRefusal'
   /game-status/speedhunt-history:
     get:
       operationId: getGameSpeedhuntHistory
@@ -6516,7 +6586,7 @@ components:
     Forbidden:
       description: Administrator access required
     NoMembership:
-      description: The account does not take part in a game, or its role may not use this
+      description: The account does not take part in an open session, or its role may not use this
     NotFound:
       description: Unknown session or row
     Conflict:
@@ -7661,7 +7731,7 @@ components:
           type: object
           description: >-
             At most 4 KB of JSON; data.type names the event. game: gameStarted, gameStopped, gameReset,
-            test; gameReset has changedBy and the numbers of deleted catches, speedhunts, breaks and usedJokers
+            sessionOpened, sessionClosed, test; sessionOpened and sessionClosed (API 26) have changedBy; gameReset has changedBy and the numbers of deleted catches, speedhunts, breaks and usedJokers
             (jokers that count as unused again); gameStarted and
             gameStopped have state (running or stopped), changedBy and controlled (whether the change carried the
             controller epoch); gameStopped adds endedRequests, endedLiveUploads and skippedTimetableEntries (cells
@@ -7890,7 +7960,57 @@ components:
       properties:
         apiVersion:
           type: integer
-          const: 25
+          const: 26
+    GameSessionPhase:
+      type: string
+      enum: [prepared, open, closed]
+      description: >-
+        prepared until the first opening; open while it exists for its members; closed after a closing (API 26)
+    GamePeopleInOtherSession:
+      type: object
+      required: [message, messageDe, code, people]
+      description: >-
+        People who already take part in another open session (API 26). people is empty when another session was opened
+        at the same moment; asking again names them.
+      properties:
+        message:
+          type: string
+        messageDe:
+          type: string
+        code:
+          type: string
+          const: peopleInOtherSession
+        people:
+          type: array
+          items:
+            type: object
+            required: [name, sessionName]
+            properties:
+              name:
+                type: string
+                description: The name of the account
+              sessionName:
+                type: string
+    GameStatusRefusal:
+      type: object
+      required: [message, messageDe, code]
+      description: >-
+        Why an account has no game status (API 26). closed names the session it took part in last, if that one is
+        closed; noGame is everything else, also an account that is planned in a prepared session.
+      properties:
+        message:
+          type: string
+        messageDe:
+          type: string
+        code:
+          type: string
+          enum: [noGame, closed]
+        sessionName:
+          type: string
+          description: Only with closed
+        closedAt:
+          $ref: '#/components/schemas/Time'
+          description: Only with closed
     GameSessionSummary:
       type: object
       properties:
@@ -7909,6 +8029,12 @@ components:
           $ref: '#/components/schemas/Time'
         updatedAt:
           $ref: '#/components/schemas/Time'
+        phase:
+          $ref: '#/components/schemas/GameSessionPhase'
+        openedAt:
+          $ref: '#/components/schemas/NullableTime'
+        closedAt:
+          $ref: '#/components/schemas/NullableTime'
         gameState:
           type: string
           enum: [running, stopped]
@@ -7927,6 +8053,14 @@ components:
           $ref: '#/components/schemas/Time'
         updatedAt:
           $ref: '#/components/schemas/Time'
+        phase:
+          $ref: '#/components/schemas/GameSessionPhase'
+        openedAt:
+          $ref: '#/components/schemas/NullableTime'
+          description: The first opening; a later one keeps it
+        closedAt:
+          $ref: '#/components/schemas/NullableTime'
+          description: Only while the session is closed
         settings:
           type: object
           properties:
@@ -7956,7 +8090,7 @@ components:
         name:
           type: string
           maxLength: 128
-          description: Unique; also the spectator login, so no path separators
+          description: Unique; no path separators
         schemaVersion:
           type: integer
           minimum: 1
@@ -8103,6 +8237,7 @@ components:
           $ref: '#/components/schemas/NullableId'
         trackerId:
           $ref: '#/components/schemas/NullableId'
+          description: A retired member keeps it (API 26)
         state:
           type: string
           enum: [active, retired]

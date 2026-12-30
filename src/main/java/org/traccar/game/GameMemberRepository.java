@@ -18,7 +18,7 @@ public final class GameMemberRepository {
             "Dieses Konto nimmt an keinem Spiel teil");
 
     private static final String SELECT = "SELECT m.id, m.gamesessionid, m.role, m.number, m.displayname, m.userid,"
-            + " m.trackerid, m.state, m.createdat, m.retiredat, st.revision AS staterevision"
+            + " m.openuserid, m.trackerid, m.state, m.createdat, m.retiredat, st.revision AS staterevision"
             + " FROM tc_game_session_members m LEFT JOIN tc_game_member_state st ON st.memberid = m.id";
 
     private GameMemberRepository() {
@@ -27,8 +27,8 @@ public final class GameMemberRepository {
     private static GameMember row(ResultSet rows) throws SQLException {
         return new GameMember(rows.getLong("id"), rows.getLong("gamesessionid"), rows.getString("role"),
                 rows.getInt("number"), rows.getString("displayname"), GameTransaction.longOrNull(rows, "userid"),
-                GameTransaction.longOrNull(rows, "trackerid"), rows.getString("state"),
-                GameTime.get(rows, "createdat"), GameTime.get(rows, "retiredat"),
+                GameTransaction.longOrNull(rows, "openuserid"), GameTransaction.longOrNull(rows, "trackerid"),
+                rows.getString("state"), GameTime.get(rows, "createdat"), GameTime.get(rows, "retiredat"),
                 GameTransaction.longOrNull(rows, "staterevision"));
     }
 
@@ -39,14 +39,13 @@ public final class GameMemberRepository {
     }
 
     /**
-     * The calling member, read again inside a write that holds the session lock: still active and still bound to the
-     * account it was resolved from. A rebinding or retirement that committed meanwhile leaves the former account
-     * without membership (403), so it never acts for a member it no longer has.
+     * The calling member, read again inside a write that holds the session lock: still played by the account it was
+     * resolved from. A rebinding, a retirement or a closing that committed meanwhile leaves the account without
+     * membership (403), so it never acts for a member it no longer has.
      */
     public static GameMember caller(GameTransaction transaction, GameMember resolved) throws SQLException {
         return find(transaction, resolved.gameSessionId(), resolved.id())
-                .filter(member -> member.active() && member.userId() != null
-                        && member.userId().equals(resolved.userId()))
+                .filter(member -> member.openUserId() != null && member.openUserId().equals(resolved.openUserId()))
                 .orElseThrow(() -> GameErrors.forbidden(NO_MEMBER));
     }
 
@@ -71,12 +70,15 @@ public final class GameMemberRepository {
                 rows -> rows.getLong(1), sessionId);
     }
 
-    /** The member an account is bound to, in any session; at most one exists. */
+    /**
+     * The member an account plays now: in the open session it takes part in; at most one exists. Prepared and closed
+     * sessions do not count, so such an account is answered like one without any membership.
+     */
     public static Optional<GameMember> byUser(GameTransaction transaction, long userId) throws SQLException {
-        return transaction.first(SELECT + " WHERE m.userid = ?", GameMemberRepository::row, userId);
+        return transaction.first(SELECT + " WHERE m.openuserid = ?", GameMemberRepository::row, userId);
     }
 
-    /** The member of a session a tracker is bound to; at most one exists. */
+    /** The member of a session a tracker belongs to, also a retired one; at most one exists. */
     public static Optional<GameMember> byTracker(GameTransaction transaction, long sessionId, long trackerId)
             throws SQLException {
         return transaction.first(SELECT + " WHERE m.gamesessionid = ? AND m.trackerid = ?",
@@ -130,10 +132,17 @@ public final class GameMemberRepository {
                 displayName, sessionId, memberId);
     }
 
-    /** Retires a member: its bindings are cleared, its state and history stay. */
+    /** The active member of a session an account is bound to, in every phase; at most one exists. */
+    public static Optional<GameMember> bound(GameTransaction transaction, long sessionId, long userId)
+            throws SQLException {
+        return transaction.first(SELECT + " WHERE m.gamesessionid = ? AND m.userid = ?", GameMemberRepository::row,
+                sessionId, userId);
+    }
+
+    /** Retires a member: its account is cleared; its tracker, state and history stay for the review. */
     public static void retire(GameTransaction transaction, long sessionId, long memberId) throws SQLException {
-        transaction.update("UPDATE tc_game_session_members SET state = ?, retiredat = ?, userid = NULL,"
-                + " trackerid = NULL WHERE gamesessionid = ? AND id = ?",
+        transaction.update("UPDATE tc_game_session_members SET state = ?, retiredat = ?, userid = NULL"
+                + " WHERE gamesessionid = ? AND id = ?",
                 GameMember.RETIRED, transaction.now(), sessionId, memberId);
     }
 

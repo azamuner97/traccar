@@ -19,17 +19,20 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.traccar.model.Drawing;
 import org.traccar.model.User;
 
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Validation and access rules of map drawings. Game sharing reads membership (game data model 2): the active member
- * an account is bound to, given as a {@link Membership}. Only the sharing switch
+ * Validation and access rules of map drawings. Game sharing reads membership (game data model 2): the member an
+ * account plays in an open session, given as a {@link Membership}. A drawing belongs to the session its owner played
+ * in when it was made, or to none; everybody but an administrator sees only those of the session played now, so the
+ * next game starts with a clean map and a session that opens again has its drawings back. Only the sharing switch
  * ({@value #ATTRIBUTE_SHARE_GROUP_DRAWINGS}) is an account attribute, which administrators set; no user attribute
  * says who takes part in a game.
  * <ul>
- * <li>Owners see their drawings, and edit them while drawings are enabled for them.</li>
- * <li>The spectator sees every drawing of its session and edits none.</li>
+ * <li>Within that, owners see their drawings, and edit them while drawings are enabled for them.</li>
+ * <li>A spectator sees every drawing of its session and edits none.</li>
  * <li>Players, supporters and hunters with sharing switched on see and edit the drawings of the members with the same
  * role in the same session who also share, made while they were members of that session.</li>
  * <li>Administrators see and delete every drawing.</li>
@@ -71,27 +74,28 @@ public final class DrawingUtil {
                 && Boolean.TRUE.equals(user.getAttributes().get(ATTRIBUTE_SHARE_GROUP_DRAWINGS));
     }
 
+    /** Whether a drawing belongs to the session the account plays in now, or both to none. */
+    private static boolean current(Membership membership, Drawing drawing) {
+        return Objects.equals(membership != null ? membership.gameSessionId() : null, drawing.getGameSessionId());
+    }
+
     private static boolean shared(User user, Membership membership, Drawing drawing,
                                   User owner, Membership ownerMembership) {
         return owner != null && owner.getId() == drawing.getOwnerId()
                 && hasGroupSharing(user, membership) && hasGroupSharing(owner, ownerMembership)
                 && membership.role().equals(ownerMembership.role())
-                && membership.gameSessionId() == ownerMembership.gameSessionId()
-                && Long.valueOf(membership.gameSessionId()).equals(drawing.getGameSessionId());
+                && membership.gameSessionId() == ownerMembership.gameSessionId();
     }
 
     public static boolean canView(User user, Membership membership, Drawing drawing,
                                   User owner, Membership ownerMembership) {
-        if (user.getAdministrator() || drawing.getOwnerId() == user.getId()) {
-            return true;
-        }
-        return isSpectator(membership) && Long.valueOf(membership.gameSessionId()).equals(drawing.getGameSessionId())
-                || shared(user, membership, drawing, owner, ownerMembership);
+        return user.getAdministrator() || current(membership, drawing) && (drawing.getOwnerId() == user.getId()
+                || isSpectator(membership) || shared(user, membership, drawing, owner, ownerMembership));
     }
 
     public static boolean canEdit(User user, Membership membership, Drawing drawing,
                                   User owner, Membership ownerMembership) {
-        return canCreateOrEdit(user, membership)
+        return canCreateOrEdit(user, membership) && (user.getAdministrator() || current(membership, drawing))
                 && (drawing.getOwnerId() == user.getId() || shared(user, membership, drawing, owner, ownerMembership));
     }
 

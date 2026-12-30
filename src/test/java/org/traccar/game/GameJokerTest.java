@@ -1218,12 +1218,13 @@ public abstract class GameJokerTest extends GameTestBase {
         assertStatus(422, () -> rule.check(new GameAccessRule.Change(List.of(new long[] {hunter.userId(),
             anna.trackerId()}), List.of(), java.util.Map.of(), java.util.Map.of())));
 
-        // Binding a tracker a hunter sees, or a hunter account that sees a tracker, is refused.
+        // Binding a tracker a hunter sees, or a hunter account that sees a tracker, is refused. Direct links to
+        // trackers of the session would not matter: the server removes them.
         int seen = device();
-        execute("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", hunter.userId(), seen);
+        execute("UPDATE tc_devices SET groupid = ? WHERE id = ?", other, seen);
         assertStatus(422, () -> members.bindTracker(session, anna.id(), seen));
         int watcher = user();
-        execute("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", watcher, anna.trackerId());
+        execute("INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)", watcher, outer);
         assertStatus(422, () -> members.bindAccount(session, hunter.id(), watcher));
         assertEquals(anna.trackerId(), members.get(session, anna.id()).trackerId());
         // A session without break or fake jokers has no such rule.
@@ -1251,7 +1252,9 @@ public abstract class GameJokerTest extends GameTestBase {
         // The held reservation protects the session: new hunter access to the tracker is refused.
         assertStatus(422, () -> rule.check(direct));
         int watcher = user();
-        execute("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", watcher, anna.trackerId());
+        int watched = group();
+        execute("UPDATE tc_devices SET groupid = ? WHERE id = ?", watched, anna.trackerId());
+        execute("INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)", watcher, watched);
         assertStatus(422, () -> members.bindAccount(session, plan(session, "hunter").id(), watcher));
 
         // Access granted behind the server's back keeps the break from starting.

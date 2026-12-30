@@ -23,8 +23,8 @@
     - References inside a session are composite (gamesessionid, id), so a row can never point into another session.
     - "At most one active X" uses a nullable marker column under an ordinary unique constraint: the marker equals
       the key while the row is active and is null otherwise. MySQL has no partial indexes.
-    - Member bindings are current state: retiring a member clears its account and tracker, so plain unique
-      constraints apply. History keeps label snapshots.
+    - Member bindings are current state: retiring a member clears its account, so plain unique constraints apply.
+      Its tracker stays with it, because a tracker belongs to one member. History keeps label snapshots.
     - Timestamps are UTC DATETIME(3), written and read as LocalDateTime at UTC (GameTime). The controller lease
       keeps TIMESTAMP(3).
     - CHECK constraints: MySQL (8.0.16 and later) and H2 enforce them. A CHECK fails only when its expression is
@@ -260,8 +260,8 @@
   <!-- Members and the Traccar resources a session owns. -->
 
   <!--
-    Numbers are never reused, also after retirement; the spectator is always number 1. An account is bound in at
-    most one session; a tracker at most once per session.
+    Numbers are never reused, also after retirement. A tracker is bound at most once per session, an account to at most
+    one member of a session and to at most one member of all open sessions (see openuserid below).
   -->
   <changeSet author="traccar-tool" id="tc_game_session_members">
     <createTable tableName="tc_game_session_members">
@@ -2507,6 +2507,134 @@
   </changeSet>
   <changeSet author="traccar-tool" id="tc_game_speedhunts-tosupporters-drop">
     <dropColumn tableName="tc_game_speedhunts" columnName="tosupporters" />
+  </changeSet>
+
+  <!--
+    The phase of a session, beside its game state: a prepared or closed session is invisible to its members. openedat is
+    the first opening and stays; closedat is set only while the session is closed. Sessions from before this step are
+    prepared and have to be opened.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_sessions-phase">
+    <addColumn tableName="tc_game_sessions">
+      <column name="phase" type="VARCHAR(16)" defaultValue="prepared"><constraints nullable="false" /></column>
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_sessions-openedat">
+    <addColumn tableName="tc_game_sessions">
+      <column name="openedat" type="DATETIME(3)" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_sessions-closedat">
+    <addColumn tableName="tc_game_sessions">
+      <column name="closedat" type="DATETIME(3)" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_sessions_phase">
+    <sql>
+      ALTER TABLE tc_game_sessions ADD CONSTRAINT ck_gm_sessions_phase
+        CHECK ((phase = 'prepared' AND openedat IS NULL AND closedat IS NULL)
+          OR (phase = 'open' AND openedat IS NOT NULL AND closedat IS NULL)
+          OR (phase = 'closed' AND openedat IS NOT NULL AND closedat IS NOT NULL))
+    </sql>
+  </changeSet>
+
+  <!--
+    An account can be bound in several sessions, but once in each. The new key first takes over the foreign key that
+    used the old key's index (MySQL refuses to drop an index a foreign key needs).
+  -->
+  <changeSet author="traccar-tool" id="uq_gm_members_user_session">
+    <addUniqueConstraint tableName="tc_game_session_members" columnNames="userid,gamesessionid"
+      constraintName="uq_gm_members_user_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_members_user-drop">
+    <dropUniqueConstraint tableName="tc_game_session_members" constraintName="uq_gm_members_user" />
+  </changeSet>
+  <!--
+    The marker of "at most one open session per account": equals userid while the session is open and the member is
+    active and bound, and is null otherwise. The services keep it, because a referential action changes both columns and
+    no CHECK can compare them.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_session_members-openuserid">
+    <addColumn tableName="tc_game_session_members">
+      <column name="openuserid" type="INT" />
+    </addColumn>
+  </changeSet>
+  <changeSet author="traccar-tool" id="uq_gm_members_openuser">
+    <addUniqueConstraint tableName="tc_game_session_members" columnNames="openuserid"
+      constraintName="uq_gm_members_openuser" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_members_openuser">
+    <addForeignKeyConstraint baseTableName="tc_game_session_members" baseColumnNames="openuserid"
+      referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_members_openuser"
+      onDelete="SET NULL" />
+  </changeSet>
+  <!-- A session can have several spectators. -->
+  <changeSet author="traccar-tool" id="ck_gm_members_number-drop">
+    <sql>ALTER TABLE tc_game_session_members DROP CONSTRAINT ck_gm_members_number</sql>
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_members_number-spectators">
+    <sql>ALTER TABLE tc_game_session_members ADD CONSTRAINT ck_gm_members_number CHECK (number &gt;= 1)</sql>
+  </changeSet>
+
+  <!--
+    Who played a member and when: one row per time in which the account was bound while the session was open; unboundat
+    is null while it lasts. accountname is the account's name at that time and stays when the account is deleted.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_member_accounts">
+    <createTable tableName="tc_game_member_accounts">
+      <column name="id" type="BIGINT" autoIncrement="true">
+        <constraints primaryKey="true" />
+      </column>
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="memberid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="userid" type="INT" />
+      <column name="accountname" type="VARCHAR(128)"><constraints nullable="false" /></column>
+      <column name="boundat" type="DATETIME(3)"><constraints nullable="false" /></column>
+      <column name="unboundat" type="DATETIME(3)" />
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_member_accounts_session">
+    <addForeignKeyConstraint baseTableName="tc_game_member_accounts" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_member_accounts_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_member_accounts_member">
+    <addForeignKeyConstraint baseTableName="tc_game_member_accounts" baseColumnNames="gamesessionid,memberid"
+      referencedTableName="tc_game_session_members" referencedColumnNames="gamesessionid,id"
+      constraintName="fk_gm_member_accounts_member" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_member_accounts_user">
+    <addForeignKeyConstraint baseTableName="tc_game_member_accounts" baseColumnNames="userid"
+      referencedTableName="tc_users" referencedColumnNames="id" constraintName="fk_gm_member_accounts_user"
+      onDelete="SET NULL" />
+  </changeSet>
+
+  <!--
+    Who sees whose real trackers instead of their copies: a row means yes. Spectators always see the real trackers and
+    nobody sees a spectator, so neither appears here, and hunters always see each other's.
+  -->
+  <changeSet author="traccar-tool" id="tc_game_session_access">
+    <createTable tableName="tc_game_session_access">
+      <column name="gamesessionid" type="BIGINT"><constraints nullable="false" /></column>
+      <column name="viewerrole" type="VARCHAR(16)"><constraints nullable="false" /></column>
+      <column name="targetrole" type="VARCHAR(16)"><constraints nullable="false" /></column>
+    </createTable>
+  </changeSet>
+  <changeSet author="traccar-tool" id="pk_gm_session_access">
+    <addPrimaryKey tableName="tc_game_session_access" columnNames="gamesessionid,viewerrole,targetrole"
+      constraintName="pk_gm_session_access" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="fk_gm_session_access_session">
+    <addForeignKeyConstraint baseTableName="tc_game_session_access" baseColumnNames="gamesessionid"
+      referencedTableName="tc_game_sessions" referencedColumnNames="id"
+      constraintName="fk_gm_session_access_session" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="ck_gm_session_access_roles">
+    <sql>
+      ALTER TABLE tc_game_session_access ADD CONSTRAINT ck_gm_session_access_roles
+        CHECK (viewerrole IN ('player', 'supporter', 'hunter') AND targetrole IN ('player', 'supporter', 'hunter')
+          AND NOT (viewerrole = 'hunter' AND targetrole = 'hunter'))
+    </sql>
   </changeSet>
 
 </databaseChangeLog>

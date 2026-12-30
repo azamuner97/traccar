@@ -378,7 +378,7 @@ public abstract class GameTimetableTest extends GameTestBase {
         members.retire(game.session(), game.carla().id());
         GameMember renewed = plan(game.session(), GameMember.PLAYER, "Carla again");
         members.bindAccount(game.session(), renewed.id(), game.carla().userId());
-        members.bindTracker(game.session(), renewed.id(), game.carla().trackerId());
+        members.bindTracker(game.session(), renewed.id(), device());
         apply(game.session(), column(renewed, null), set(future, null, renewed, "2H"));
         assertEquals("2H", entry(timetables, game.session(), future, renewed.id()).content());
     }

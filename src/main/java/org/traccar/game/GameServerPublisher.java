@@ -14,13 +14,16 @@ import org.traccar.model.Device;
 import org.traccar.model.Geofence;
 import org.traccar.model.ObjectOperation;
 import org.traccar.model.Position;
+import org.traccar.model.User;
 import org.traccar.session.ConnectionManager;
 import org.traccar.session.cache.CacheManager;
 
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -33,7 +36,8 @@ import java.util.Set;
  * a new last-update time.</li>
  * <li>Invalidations name the resource to reload ({@code {"invalidate": ["game-status"]}}). They reach the
  * accounts of the named members, or of every active member of the session, and always the operators
- * (administrators). Proximity circles concern hunters and the spectator only: a session-wide {@code game-proximity}
+ * (administrators). Only an account that plays in an open session is told: a prepared or closed session is
+ * silent. Proximity circles concern hunters and the spectator only: a session-wide {@code game-proximity}
  * reaches those roles, and players and supporters learn about their own access through {@link #proximityAccess}.</li>
  * <li>Geofences and their links are read again by the position processing cache, and every connected account is told
  * once to load its geofences again ({@code {"invalidate": ["geofences"]}}), as after an edit in Traccar.</li>
@@ -75,20 +79,23 @@ public class GameServerPublisher implements GamePublisher {
         }
     }
 
-    /** The accounts of the members an invalidation names, or of every member of its session who should see it. */
+    /**
+     * The accounts that play the members an invalidation names, or every member of its session who should see it; none
+     * while the session is not open.
+     */
     Set<Long> accounts(Invalidation invalidation) throws Exception {
         return transactions.read(transaction -> {
             Set<Long> result = new HashSet<>();
             if (invalidation.members() == null) {
                 String roles = PROXIMITY.equals(invalidation.topic())
                         ? " AND role IN ('" + GameMember.HUNTER + "', '" + GameMember.SPECTATOR + "')" : "";
-                result.addAll(transaction.list("SELECT userid FROM tc_game_session_members WHERE gamesessionid = ?"
-                        + " AND state = 'active' AND userid IS NOT NULL" + roles, rows -> rows.getLong(1),
+                result.addAll(transaction.list("SELECT openuserid FROM tc_game_session_members"
+                        + " WHERE gamesessionid = ? AND openuserid IS NOT NULL" + roles, rows -> rows.getLong(1),
                         invalidation.gameSessionId()));
             } else {
                 for (long memberId : invalidation.members()) {
-                    transaction.first("SELECT userid FROM tc_game_session_members WHERE gamesessionid = ? AND id = ?"
-                            + " AND state = 'active' AND userid IS NOT NULL", rows -> rows.getLong(1),
+                    transaction.first("SELECT openuserid FROM tc_game_session_members WHERE gamesessionid = ?"
+                            + " AND id = ? AND openuserid IS NOT NULL", rows -> rows.getLong(1),
                             invalidation.gameSessionId(), memberId).ifPresent(result::add);
                 }
             }
@@ -123,6 +130,20 @@ public class GameServerPublisher implements GamePublisher {
         }
     }
 
+    /** As {@link #geofences}: each link is told as it is stored now, one change after the other. */
+    @Override
+    public synchronized void access(List<AccessLink> changed) {
+        Map<AccessLink, Boolean> stored = new HashMap<>();
+        publish(() -> stored.putAll(transactions.read(transaction -> GameMemberAccess.stored(transaction, changed))));
+        Set<Long> accounts = new HashSet<>();
+        for (AccessLink link : changed) {
+            accounts.add(link.userId());
+            publish(() -> cacheManager.invalidatePermission(true, User.class, link.userId(), link.property(),
+                    link.propertyId(), stored.getOrDefault(link, link.added())));
+        }
+        publish(() -> connectionManager.updateGameAccess(true, accounts));
+    }
+
     @Override
     public void accounts(Set<Long> userIds, String topic) {
         try {
@@ -150,16 +171,16 @@ public class GameServerPublisher implements GamePublisher {
         }
     }
 
-    private interface GeofenceChange {
+    private interface Change {
         void run() throws Exception;
     }
 
-    /** Publishes one change of a geofence; a failed one does not keep the others from being published. */
-    private static void publish(GeofenceChange change) {
+    /** Publishes one change of a geofence or a link; a failed one does not keep the others from being published. */
+    private static void publish(Change change) {
         try {
             change.run();
         } catch (Exception error) {
-            LOGGER.warn("Game geofences could not be published", error);
+            LOGGER.warn("Game geofences or links could not be published", error);
         }
     }
 

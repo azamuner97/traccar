@@ -66,7 +66,7 @@ public class DrawingResource extends BaseResource {
     @Context
     private HttpServletRequest request;
 
-    /** The game membership of an account, from its member row (data model 2), or null. */
+    /** The game membership of an account in the open session it plays in, or null. */
     private DrawingUtil.Membership membership(long userId) throws StorageException {
         try {
             return members.find(userId)

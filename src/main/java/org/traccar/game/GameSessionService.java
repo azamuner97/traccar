@@ -15,7 +15,6 @@ import jakarta.inject.Singleton;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 /**
  * Game sessions of data model 2: identity, the aggregate revision, and versioned settings.
@@ -29,20 +28,22 @@ public class GameSessionService {
     public static final int MAX_SETTINGS_LENGTH = 8 * 1024 * 1024;
 
     /** The game-session API version; a Tool that expects another version stops at connection to this server. */
-    public static final int API_VERSION = 25;
+    public static final int API_VERSION = 26;
     /** The operators' WebSocket invalidation of the session list. */
     public static final String SESSIONS_INVALIDATION = "game-sessions";
 
     public record Settings(int schemaVersion, long revision, JsonNode settings, Instant updatedAt) {
     }
 
+    /** {@code phase} with its times is the one of {@link GamePhaseService}. */
     public record Session(long id, String name, int schemaVersion, long revision, Instant createdAt,
-                          Instant updatedAt, Settings settings) {
+                          Instant updatedAt, String phase, Instant openedAt, Instant closedAt, Settings settings) {
     }
 
     /** A listed session; {@code gameState} is {@code running} or {@code stopped}. */
     public record Summary(long id, String name, int schemaVersion, long revision, long settingsRevision,
-                          Instant createdAt, Instant updatedAt, String gameState) {
+                          Instant createdAt, Instant updatedAt, String phase, Instant openedAt, Instant closedAt,
+                          String gameState) {
     }
 
     private final GameTransactions transactions;
@@ -91,7 +92,8 @@ public class GameSessionService {
     private static Session session(ObjectMapper objectMapper, GameSessionRepository.Row row)
             throws JsonProcessingException {
         return new Session(row.id(), row.name(), row.schemaVersion(), row.revision(), row.createdAt(),
-                row.updatedAt(), new Settings(row.settingsSchemaVersion(), row.settingsRevision(),
+                row.updatedAt(), row.phase(), row.openedAt(), row.closedAt(),
+                new Settings(row.settingsSchemaVersion(), row.settingsRevision(),
                         objectMapper.readTree(row.settings()), row.settingsUpdatedAt()));
     }
 
@@ -117,7 +119,8 @@ public class GameSessionService {
             Long running = GameExecutionService.runningSession(transaction).orElse(null);
             for (GameSessionRepository.Row row : GameSessionRepository.list(transaction)) {
                 result.add(new Summary(row.id(), row.name(), row.schemaVersion(), row.revision(),
-                        row.settingsRevision(), row.createdAt(), row.updatedAt(),
+                        row.settingsRevision(), row.createdAt(), row.updatedAt(), row.phase(), row.openedAt(),
+                        row.closedAt(),
                         Long.valueOf(row.id()).equals(running) ? GameExecutionService.RUNNING
                                 : GameExecutionService.STOPPED));
             }
@@ -129,7 +132,7 @@ public class GameSessionService {
         return transactions.read(transaction -> read(transaction, id));
     }
 
-    /** Creates a session with a unique name, at revision 1, with its settings at revision 1. */
+    /** Creates a prepared session with a unique name, at revision 1, with its settings at revision 1. */
     public Session create(String name, int schemaVersion, int settingsSchemaVersion, JsonNode settings)
             throws Exception {
         String validName = name(name);
@@ -189,7 +192,7 @@ public class GameSessionService {
     /**
      * Deletes a session and every game record of it. Managed Traccar resources stay: cleaning them up is a
      * separate operation that comes first. The geofences of its playing fields stay too, hidden and without links to
-     * its members, so another session can use them.
+     * its members, so another session can use them. The members of an open session lose their access.
      */
     public void delete(long id) throws Exception {
         transactions.write(transaction -> {
@@ -198,14 +201,10 @@ public class GameSessionService {
                 throw GameErrors.conflict("The game of this session is running; stop it before deleting the session");
             }
             transaction.lockMemberStates(GameMemberRepository.memberIds(transaction, id));
-            // The accounts lose their membership; no member resolves to them after the commit.
-            Set<Long> accounts = Set.copyOf(transaction.list("SELECT userid FROM tc_game_session_members"
-                    + " WHERE gamesessionid = ? AND userid IS NOT NULL", rows -> rows.getLong(1), id));
+            // While the accounts still play, so that one notice names every link of the fields.
             new GamePlayingFields(transaction, publisher).release();
+            GamePhaseService.withdraw(transaction, publisher);
             GameSessionRepository.delete(transaction, id);
-            if (!accounts.isEmpty()) {
-                transaction.afterCommit(() -> publisher.accounts(accounts, GamePublisher.STATUS));
-            }
             transaction.afterCommit(() -> publisher.operators(SESSIONS_INVALIDATION));
             return null;
         });

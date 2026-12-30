@@ -114,8 +114,9 @@ public class GameExecutionService {
      * Starts or stops the game. With {@code epoch} the caller must hold the lease (the controller fence admitted
      * it). Without one only {@code stopped} is accepted, from an administrator, while no lease is active; the fence
      * is held exclusively meanwhile, so fenced requests admitted before the lease lapsed finish first and no Tool
-     * acquires control in between. Starting a running game changes nothing; stopping a stopped game ends what is
-     * left over (an active live upload, an open request, a waiting timetable entry) and changes nothing else.
+     * acquires control in between. Only the game of an open session starts (409). Starting a running
+     * game changes nothing; stopping a stopped game ends what is left over (an active live upload, an open request, a
+     * waiting timetable entry) and changes nothing else.
      */
     public State change(long sessionId, String requested, long userId, Long epoch) throws Exception {
         if (!RUNNING.equals(requested) && !STOPPED.equals(requested)) {
@@ -169,6 +170,9 @@ public class GameExecutionService {
                     : userLabel(transaction, userId);
             String label = epoch != null ? operatorLabel(transaction, lease, userId) : who;
             if (start) {
+                if (!GamePhaseService.open(transaction, sessionId)) {
+                    throw GameErrors.conflict("Open the session before starting its game");
+                }
                 Optional<Long> other = runningSession(transaction);
                 if (other.isPresent() && other.get() != sessionId) {
                     String name = transaction.first("SELECT name FROM tc_game_sessions WHERE id = ?",

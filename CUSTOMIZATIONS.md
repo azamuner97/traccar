@@ -7,7 +7,19 @@ web app pinned by the `traccar-web` submodule.
 
 - **Server-owned sessions.** Game data model 2 stores sessions, stable member
   identities, tracker and account bindings, managed resources, and game state in
-  Traccar. The matching Tool requires game-session API version 25.
+  Traccar. The matching Tool requires game-session API version 26.
+- **Session phases.** A session is prepared, open or closed. Members see and
+  hear nothing of a session that is not open. An account can be planned in
+  several sessions but takes part in one open session at a time, which the
+  database guarantees; who played which member and when is recorded. A game
+  starts only in an open session, and closing needs a stopped game. Closing
+  removes access only, so a session can be opened again. Fields and times that
+  fell due meanwhile take effect at the opening.
+- **Access follows the members.** The server derives which trackers, mirrors and
+  groups an account is linked to from its member, the session's resources and
+  its access switches, and changes the links with them (`GameMemberAccess`).
+  Nobody is linked to a mirror of themselves, because it would show which pings
+  about them were sent. Links to anything outside the session stay as they are.
 - **Game control.** One Tool instance holds the server-wide controller lease,
   and one session can be running at a time. The server runs timetables, live
   uploads, hunter relays, break timers, ride and building limits, and the
@@ -104,9 +116,10 @@ web app pinned by the `traccar-web` submodule.
   whose location has not arrived for a while can get a push about it. The server
   itself tells people with a push about jokers an operator grants them, and all
   hunters about new speedhunt jokers in their pool.
-- **Drawings.** Drawing access follows session membership. Players, supporters,
-  and hunters can opt into sharing within their role. Spectators have read-only
-  access to their session's drawings.
+- **Drawings.** A drawing belongs to the session its owner played in when making
+  it, and members see it only while that session is open, so the next game starts
+  with a clean map. Players, supporters, and hunters can opt into sharing within
+  their role. Spectators have read-only access to their session's drawings.
 
 ## Web app
 

@@ -131,7 +131,8 @@ public class GameApiFenceTest {
                 "POST " + base + "/transport/entries", "PUT " + base + "/transport/entries/4",
                 "DELETE " + base + "/transport/entries/4", "POST " + base + "/transport/preview",
                 "POST " + base + "/transport/violations/4/penalty", "POST " + base + "/transport/violations/4/ignore",
-                "POST " + base + "/reset", "PUT " + base + "/state");
+                "POST " + base + "/reset", "POST " + base + "/open", "POST " + base + "/close",
+                "PUT " + base + "/state");
     }
 
     @Test

@@ -251,13 +251,14 @@ public abstract class GameSchemaTest {
     }
 
     @Test
-    void aSessionHasOneSpectatorNumberedOne() throws Exception {
+    void spectatorsAreNumberedLikeEverybodyElse() throws Exception {
         try (Connection connection = source.getConnection()) {
             long session = session(connection);
             rejected(connection, "INSERT INTO tc_game_session_members"
                     + " (gamesessionid, role, number, displayname, state, createdat)"
-                    + " VALUES (?, 'spectator', 2, 'Spectator', 'active', ?)", session, T0);
+                    + " VALUES (?, 'spectator', 0, 'Spectator', 'active', ?)", session, T0);
             member(connection, session, "spectator", 1, null, null);
+            member(connection, session, "spectator", 2, null, null);
             rejected(connection, "INSERT INTO tc_game_session_members"
                     + " (gamesessionid, role, number, displayname, state, createdat)"
                     + " VALUES (?, 'spectator', 1, 'Spectator', 'active', ?)", session, T0);
@@ -265,7 +266,7 @@ public abstract class GameSchemaTest {
     }
 
     @Test
-    void anAccountJoinsOneSessionAndATrackerOncePerSession() throws Exception {
+    void anAccountPlaysOneMemberAndATrackerBelongsToOnePerSession() throws Exception {
         try (Connection connection = source.getConnection()) {
             long first = session(connection);
             long second = session(connection);
@@ -274,11 +275,15 @@ public abstract class GameSchemaTest {
             member(connection, first, "player", 1, account, tracker);
             rejected(connection, "INSERT INTO tc_game_session_members"
                     + " (gamesessionid, role, number, displayname, userid, state, createdat)"
-                    + " VALUES (?, 'player', 1, 'Player 1', ?, 'active', ?)", second, account, T0);
+                    + " VALUES (?, 'player', 2, 'Player 2', ?, 'active', ?)", first, account, T0);
             rejected(connection, "INSERT INTO tc_game_session_members"
                     + " (gamesessionid, role, number, displayname, trackerid, state, createdat)"
                     + " VALUES (?, 'player', 2, 'Player 2', ?, 'active', ?)", first, tracker, T0);
-            member(connection, second, "player", 1, null, tracker);
+            long elsewhere = member(connection, second, "player", 1, account, tracker);
+            // Planned in both sessions, it plays in one.
+            execute(connection, "UPDATE tc_game_session_members SET openuserid = userid WHERE gamesessionid = ?",
+                    first);
+            rejected(connection, "UPDATE tc_game_session_members SET openuserid = userid WHERE id = ?", elsewhere);
         }
     }
 
@@ -289,9 +294,15 @@ public abstract class GameSchemaTest {
             int account = user(connection);
             int tracker = device(connection);
             long member = member(connection, session, "player", 1, account, tracker);
+            execute(connection, "UPDATE tc_game_session_members SET openuserid = userid WHERE id = ?", member);
+            execute(connection, "INSERT INTO tc_game_member_accounts (gamesessionid, memberid, userid, accountname,"
+                    + " boundat) VALUES (?, ?, ?, 'Alice', ?)", session, member, account, T0);
             execute(connection, "DELETE FROM tc_users WHERE id = ?", account);
             execute(connection, "DELETE FROM tc_devices WHERE id = ?", tracker);
             assertEquals(-1, number(connection, "SELECT userid FROM tc_game_session_members WHERE id = ?", member));
+            assertEquals(-1, number(connection, "SELECT openuserid FROM tc_game_session_members WHERE id = ?", member));
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_member_accounts WHERE memberid = ?"
+                    + " AND userid IS NULL AND accountname = 'Alice'", member));
             assertEquals(-1, number(connection, "SELECT trackerid FROM tc_game_session_members WHERE id = ?", member));
         }
     }
@@ -568,6 +579,41 @@ public abstract class GameSchemaTest {
             rejected(connection, keyed, session, "tool", "a:1", T0);
             rejected(connection, keyed, session, "other", "a:2", T0);
             insert(connection, keyed, session(connection), "tool", "a:1", T0);
+        }
+    }
+
+    @Test
+    void existingSessionsBecomePreparedAndKeepTheirMembers() throws Exception {
+        DataSource database = emptyDatabase();
+        GameSchemaFixture.gameBefore(database, "tc_game_sessions-phase");
+        long session;
+        long member;
+        int account;
+        try (Connection connection = database.getConnection()) {
+            session = session(connection);
+            account = user(connection);
+            member = member(connection, session, "spectator", 1, account, null);
+        }
+        GameSchemaFixture.apply(database, GameSchemaFixture.MASTER);
+        try (Connection connection = database.getConnection()) {
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_sessions WHERE id = ?"
+                    + " AND phase = 'prepared' AND openedat IS NULL AND closedat IS NULL", session));
+            assertEquals(1, number(connection, "SELECT COUNT(*) FROM tc_game_session_members WHERE id = ?"
+                    + " AND userid = ? AND openuserid IS NULL", member, account));
+            // The times and the phase say the same.
+            String phase = "UPDATE tc_game_sessions SET phase = ?, openedat = ?, closedat = ? WHERE id = ?";
+            rejected(connection, phase, "open", null, null, session);
+            rejected(connection, phase, "closed", T0, null, session);
+            rejected(connection, phase, "open", T0, T0, session);
+            rejected(connection, phase, "later", T0, null, session);
+            execute(connection, phase, "open", T0, null, session);
+            execute(connection, phase, "closed", T0, T0, session);
+            String access = "INSERT INTO tc_game_session_access (gamesessionid, viewerrole, targetrole)"
+                    + " VALUES (?, ?, ?)";
+            execute(connection, access, session, "player", "hunter");
+            rejected(connection, access, session, "player", "hunter");
+            rejected(connection, access, session, "hunter", "hunter");
+            rejected(connection, access, session, "spectator", "hunter");
         }
     }
 

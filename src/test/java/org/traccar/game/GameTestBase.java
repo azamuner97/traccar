@@ -93,6 +93,7 @@ public abstract class GameTestBase {
         /** The events of each transaction, as published together after its commit. */
         final List<List<GameEvent>> eventBatches = new CopyOnWriteArrayList<>();
         final List<Geofences> geofences = new CopyOnWriteArrayList<>();
+        final List<List<AccessLink>> access = new CopyOnWriteArrayList<>();
 
         @Override
         public void positions(Collection<Long> received, List<Position> latest) {
@@ -113,6 +114,11 @@ public abstract class GameTestBase {
         @Override
         public void proximityAccess(long gameSessionId, Set<Long> userIds) {
             proximityAccess.add(userIds);
+        }
+
+        @Override
+        public void access(List<AccessLink> changed) {
+            access.add(changed);
         }
 
         @Override
@@ -143,6 +149,7 @@ public abstract class GameTestBase {
             devices.clear();
             pushes.clear();
             proximityAccess.clear();
+            access.clear();
             accounts.clear();
             accountTopics.clear();
             operatorTopics.clear();
@@ -434,10 +441,22 @@ public abstract class GameTestBase {
         return session("{}");
     }
 
-    /** A session whose settings document is {@code {"game_settings": gameSettings}}. */
+    /** An open session whose settings document is {@code {"game_settings": gameSettings}}. */
     protected long session(String gameSettings) throws Exception {
+        return opened(prepared(gameSettings));
+    }
+
+    /** A session that was never opened. */
+    protected long prepared(String gameSettings) throws Exception {
         return sessions.create("session-" + UUID.randomUUID(), 5, 1,
                 json("{\"game_settings\": " + gameSettings + "}")).id();
+    }
+
+    /** Opens a session that has no members yet, without the event of an opening. */
+    protected long opened(long session) throws SQLException {
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_session_members WHERE gamesessionid = ?", session));
+        execute("UPDATE tc_game_sessions SET phase = 'open', openedat = ? WHERE id = ?", clock.instant(), session);
+        return session;
     }
 
     protected long revision(long session) throws Exception {
@@ -452,7 +471,7 @@ public abstract class GameTestBase {
         return members.plan(session, role, null, displayName);
     }
 
-    /** A planned member bound to a new account and, except the spectator, a new tracker. */
+    /** A planned member bound to a new account and, except a spectator, a new tracker. */
     protected GameMember bound(long session, String role) throws Exception {
         GameMember member = plan(session, role);
         member = members.bindAccount(session, member.id(), user());

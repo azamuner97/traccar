@@ -25,11 +25,13 @@ import java.util.stream.Collectors;
  * Links playing fields to the accounts and trackers of their session's members: an account sees a field through its
  * link, and position processing evaluates a field only for the trackers linked to it.
  *
- * <p>An account is linked to each field that its member may see now ({@link GamePlayingField#visibleTo}), a tracker
- * to each active field that applies to its member. Only missing links are added and only surplus ones removed, and
- * never one of an account or tracker outside the session, such as the administrator who drew the geofence.
+ * <p>While the session is open, an account is linked to each field that its member may see now
+ * ({@link GamePlayingField#visibleTo}); a tracker is linked to each active field that applies to its member. Only
+ * missing links are added and only surplus ones removed, and never one of an account or tracker outside the session,
+ * such as the administrator who drew the geofence.
  *
- * <p>As a {@link GameBindingHook} it follows the changed accounts and trackers of a member, also when it retires.
+ * <p>As a {@link GameBindingHook} it follows the changed accounts and trackers of a member, also when it retires, and
+ * {@link GamePhaseService} calls it when the session opens or closes.
  */
 @Singleton
 public class GamePlayingFieldLinks implements GameBindingHook {
@@ -95,15 +97,15 @@ public class GamePlayingFieldLinks implements GameBindingHook {
         Set<Long> trackers = new HashSet<>();
         Set<Long> inside = new HashSet<>();
         for (GameMember member : members) {
-            if (member.userId() != null) {
-                accounts.add(member.userId());
+            if (member.openUserId() != null) {
+                accounts.add(member.openUserId());
                 if (field.visibleTo(member.role())) {
-                    viewers.add(member.userId());
+                    viewers.add(member.openUserId());
                 }
             }
             if (member.trackerId() != null) {
                 trackers.add(member.trackerId());
-                if (field.activeFor(member.role())) {
+                if (member.active() && field.activeFor(member.role())) {
                     inside.add(member.trackerId());
                 }
             }
@@ -129,26 +131,43 @@ public class GamePlayingFieldLinks implements GameBindingHook {
 
     @Override
     public void bindingChanged(GameTransaction transaction, GameMember before, GameMember after) throws Exception {
-        Set<Long> accounts = either(before.userId(), after.userId());
-        Set<Long> trackers = either(before.trackerId(), after.trackerId());
+        Set<Long> accounts = either(before.openUserId(), after.openUserId());
+        Set<Long> trackers = either(before.activeTrackerId(), after.activeTrackerId());
         if (accounts.isEmpty() && trackers.isEmpty()) {
             return;
         }
         List<GamePublisher.GeofenceLink> changed = new ArrayList<>();
-        List<GamePlayingField> fields = GamePlayingFieldRepository.list(transaction, after.gameSessionId());
-        // Before the links, as a deletion in Traccar does; one that was faster leaves nothing to link.
+        for (GamePlayingField field : lockedFields(transaction)) {
+            sync(transaction, Owner.ACCOUNT, field.geofenceId(), accounts, after.openUserId() != null
+                    && field.visibleTo(after.role()) ? Set.of(after.openUserId()) : Set.of(), changed);
+            sync(transaction, Owner.TRACKER, field.geofenceId(), trackers, after.activeTrackerId() != null
+                    && field.activeFor(after.role()) ? Set.of(after.activeTrackerId()) : Set.of(), changed);
+        }
+        publish(transaction, publisher, changed);
+    }
+
+    /** Accounts that no longer play in the locked session lose its fields. */
+    static void withdraw(GameTransaction transaction, GamePublisher publisher, Set<Long> accounts)
+            throws SQLException {
+        List<GamePublisher.GeofenceLink> changed = new ArrayList<>();
+        for (GamePlayingField field : lockedFields(transaction)) {
+            sync(transaction, Owner.ACCOUNT, field.geofenceId(), accounts, Set.of(), changed);
+        }
+        publish(transaction, publisher, changed);
+    }
+
+    /** The fields of the locked session; their geofences are locked before the links, as a deletion in Traccar does. */
+    private static List<GamePlayingField> lockedFields(GameTransaction transaction) throws SQLException {
+        List<GamePlayingField> fields = GamePlayingFieldRepository.list(transaction, transaction.session());
+        // A deletion that was faster leaves nothing to link.
         Set<Long> stored = GamePlayingFieldRepository.lockGeofences(transaction,
                 fields.stream().map(GamePlayingField::geofenceId).toList()).stream()
                 .map(GamePlayingFieldRepository.Geofence::id).collect(Collectors.toSet());
-        for (GamePlayingField field : fields) {
-            if (!stored.contains(field.geofenceId())) {
-                continue;
-            }
-            sync(transaction, Owner.ACCOUNT, field.geofenceId(), accounts, after.userId() != null
-                    && field.visibleTo(after.role()) ? Set.of(after.userId()) : Set.of(), changed);
-            sync(transaction, Owner.TRACKER, field.geofenceId(), trackers, after.trackerId() != null
-                    && field.activeFor(after.role()) ? Set.of(after.trackerId()) : Set.of(), changed);
-        }
+        return fields.stream().filter(field -> stored.contains(field.geofenceId())).toList();
+    }
+
+    static void publish(GameTransaction transaction, GamePublisher publisher,
+                        List<GamePublisher.GeofenceLink> changed) {
         if (!changed.isEmpty()) {
             transaction.afterCommit(() -> publisher.geofences(
                     new GamePublisher.Geofences(Set.of(), Set.of(), List.copyOf(changed))));

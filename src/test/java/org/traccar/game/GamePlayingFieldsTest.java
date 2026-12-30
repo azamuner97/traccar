@@ -110,8 +110,8 @@ public abstract class GamePlayingFieldsTest extends GameTestBase {
      * the spectator Sam, in Zurich, where it is 14:00 now.
      */
     private Game game(Running running) throws Exception {
-        long session = sessions.create("session-" + UUID.randomUUID(), 5, 1,
-                json("{\"local_tz\": \"Europe/Zurich\", \"game_settings\": {}}")).id();
+        long session = opened(sessions.create("session-" + UUID.randomUUID(), 5, 1,
+                json("{\"local_tz\": \"Europe/Zurich\", \"game_settings\": {}}")).id());
         for (var group : Map.of("player", "Anarchist:in", "supporter", "Unterstützer:in", "hunter", "Tschugger")
                 .entrySet()) {
             resources.addGroup(session, insert("INSERT INTO tc_groups (name) VALUES (?)", group.getValue()),

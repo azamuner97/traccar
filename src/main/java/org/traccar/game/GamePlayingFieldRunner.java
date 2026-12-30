@@ -16,8 +16,9 @@ import java.util.TreeSet;
 
 /**
  * Shows and activates playing fields at their planned times, reminds people of the next one, and cleans up after a
- * geofence that was deleted in Traccar. {@link TaskGameExecution} runs it every second for every session, whether or
- * not its game runs, so the fields are right before a game starts; only messages need a running game.
+ * geofence that was deleted in Traccar. {@link TaskGameExecution} runs it every second for every open session, whether
+ * or not its game runs, so the fields are right before a game starts; only messages need a running game. In a session
+ * that is not open nothing happens by itself: what fell due meanwhile takes effect when it opens.
  *
  * <p>Everything that is due in a session happens in one transaction, so two groups can change their fields in the
  * same moment.
@@ -51,6 +52,9 @@ public class GamePlayingFieldRunner {
     public void run(long sessionId) throws Exception {
         transactions.write(transaction -> {
             transaction.lockSession(sessionId);
+            if (!GamePhaseService.open(transaction, sessionId)) {
+                return null;
+            }
             GamePlayingFields fields = new GamePlayingFields(transaction, publisher);
             fields.apply();
             fields.finish(new GamePlayingFieldEvents.Cause(true, null));

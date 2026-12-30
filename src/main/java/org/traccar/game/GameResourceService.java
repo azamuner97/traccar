@@ -9,6 +9,7 @@ package org.traccar.game;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -23,6 +24,8 @@ import java.util.Set;
  * {@linkplain #remove removed} once cleanup has dealt with the Traccar resource. A retiring row keeps the resource
  * owned and keeps its place, so the same route or purpose can only {@linkplain #reactivate come back} until the row is
  * removed. {@link #rebind} replaces a Traccar resource that was deleted or recreated.
+ *
+ * <p>Every change of a row derives the links of the session's accounts again ({@link GameMemberAccess}).
  */
 @Singleton
 public class GameResourceService {
@@ -46,10 +49,24 @@ public class GameResourceService {
             GameMember.PLAYER, GameMember.SUPPORTER, GameMember.HUNTER);
 
     private final GameTransactions transactions;
+    private final GamePublisher publisher;
 
     @Inject
-    public GameResourceService(GameTransactions transactions) {
+    public GameResourceService(GameTransactions transactions, GamePublisher publisher) {
         this.transactions = transactions;
+        this.publisher = publisher;
+    }
+
+    public GameResourceService(GameTransactions transactions) {
+        this(transactions, GamePublisher.NONE);
+    }
+
+    /** The rows of the locked session changed: its accounts see what the rows say now, if the access rule allows it. */
+    private void changed(GameTransaction transaction, GameMemberAccess.Former former) throws SQLException {
+        if (GameMemberAccess.sync(transaction, publisher, former).stream().anyMatch(GamePublisher.AccessLink::added)) {
+            GameAccessRule.checkDerived(transaction, transaction.session(), "This resource cannot be used");
+        }
+        transaction.bumpSession();
     }
 
     private static GameMember referenced(GameTransaction transaction, long sessionId, long memberId, String label)
@@ -123,7 +140,7 @@ public class GameResourceService {
             mirrorDevice(transaction, deviceId);
             long id = GameResourceRepository.insertMirror(transaction, sessionId, deviceId, sourceMemberId,
                     destinationRole, destinationMemberId);
-            transaction.bumpSession();
+            changed(transaction, GameMemberAccess.Former.NONE);
             return (GameResource.Mirror) find(transaction, GameResource.Kind.MIRROR, sessionId, id);
         });
     }
@@ -175,7 +192,7 @@ public class GameResourceService {
             }
             unowned(transaction, GameResource.Kind.GROUP, groupId);
             long id = GameResourceRepository.insertGroup(transaction, sessionId, groupId, purpose, memberId);
-            transaction.bumpSession();
+            changed(transaction, GameMemberAccess.Former.NONE);
             return (GameResource.Group) find(transaction, GameResource.Kind.GROUP, sessionId, id);
         });
     }
@@ -191,7 +208,7 @@ public class GameResourceService {
                 return resource;
             }
             GameResourceRepository.setState(transaction, kind, sessionId, id, GameResource.RETIRING);
-            transaction.bumpSession();
+            changed(transaction, GameMemberAccess.Former.NONE);
             return find(transaction, kind, sessionId, id);
         });
     }
@@ -216,7 +233,7 @@ public class GameResourceService {
                 referenced(transaction, sessionId, group.memberId(), "Member");
             }
             GameResourceRepository.setState(transaction, kind, sessionId, id, GameResource.ACTIVE);
-            transaction.bumpSession();
+            changed(transaction, GameMemberAccess.Former.NONE);
             return find(transaction, kind, sessionId, id);
         });
     }
@@ -238,7 +255,7 @@ public class GameResourceService {
                 unowned(transaction, kind, resourceId);
             }
             GameResourceRepository.setResource(transaction, kind, sessionId, id, resourceId);
-            transaction.bumpSession();
+            changed(transaction, GameMemberAccess.Former.of(resource));
             return find(transaction, kind, sessionId, id);
         });
     }
@@ -255,6 +272,7 @@ public class GameResourceService {
                 throw GameErrors.conflict("Retire the resource row and clean up its Traccar resource first");
             }
             GameResourceRepository.delete(transaction, kind, sessionId, id);
+            // Its links went when it retired.
             transaction.bumpSession();
             return null;
         });

@@ -406,6 +406,18 @@ final class GamePlayingFields {
         }
     }
 
+    /** The session opens: what fell due while it was not open happens now, and its members see their fields. */
+    void open() throws SQLException {
+        apply();
+        finish(new GamePlayingFieldEvents.Cause(true, null));
+        List<GameMember> members = GameMemberRepository.list(transaction, sessionId);
+        List<GamePublisher.GeofenceLink> links = new ArrayList<>();
+        for (GamePlayingField field : fields.values()) {
+            links.addAll(GamePlayingFieldLinks.sync(transaction, members, field));
+        }
+        GamePlayingFieldLinks.publish(transaction, publisher, links);
+    }
+
     /**
      * Before the session is deleted: its geofences are hidden and nobody of its members keeps a link to them, so they
      * can be used by another session. The rows go with the session.

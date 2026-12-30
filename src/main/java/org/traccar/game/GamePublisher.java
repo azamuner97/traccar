@@ -7,6 +7,7 @@
 package org.traccar.game;
 
 import org.traccar.model.BaseModel;
+import org.traccar.model.GroupedModel;
 import org.traccar.model.Position;
 
 import java.util.Collection;
@@ -39,6 +40,8 @@ public interface GamePublisher {
      * never for a speedhunt ping or to hunters.
      */
     String SENT = "game-sent";
+    /** The map drawings, which follow the session an account plays in. */
+    String DRAWINGS = "drawings";
     /** The playing fields of a session or the geofences it could take ({@link #operators}). */
     String PLAYING_FIELDS = "game-playing-fields";
     /** Entries of the Tool were added to the session log ({@link #operators}). */
@@ -46,13 +49,17 @@ public interface GamePublisher {
 
     /**
      * A resource of a session changed. {@code members} are the member IDs to tell, or null for every member of the
-     * session; operators are always told.
+     * session; operators are always told. Members learn of it only while the session is open.
      */
     record Invalidation(long gameSessionId, String topic, Set<Long> members) {
     }
 
     /** A link of a geofence to an account or a tracker was added or removed. */
     record GeofenceLink(Class<? extends BaseModel> owner, long ownerId, long geofenceId, boolean added) {
+    }
+
+    /** A link of an account to a device or a group was added or removed ({@link GameMemberAccess}). */
+    record AccessLink(long userId, Class<? extends GroupedModel> property, long propertyId, boolean added) {
     }
 
     /** Traccar geofences that a game change stored or deleted, and links of geofences that it changed. */
@@ -75,6 +82,10 @@ public interface GamePublisher {
 
         @Override
         public void proximityAccess(long gameSessionId, Set<Long> userIds) {
+        }
+
+        @Override
+        public void access(List<AccessLink> changed) {
         }
 
         @Override
@@ -108,9 +119,13 @@ public interface GamePublisher {
     /** Temporary proximity access of these accounts changed: their device permissions are recomputed. */
     void proximityAccess(long gameSessionId, Set<Long> userIds);
 
+    /** Links of accounts to devices and groups changed: caches follow, and each account is told once. */
+    void access(List<AccessLink> changed);
+
     /**
      * A resource changed for these accounts, whether or not they are members now; operators are told too. A binding
-     * change names the account it removed, which no member resolves to after the commit (plan §5.10).
+     * change names the account it removed, and a closing everybody who played, because no member resolves to them
+     * after the commit (plan §5.10).
      */
     void accounts(Set<Long> userIds, String topic);
 

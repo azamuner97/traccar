@@ -177,6 +177,29 @@ public class DrawingResourceTest {
     }
 
     @Test
+    public void testDrawingsAreSeenOnlyInTheSessionTheyBelongTo() throws Exception {
+        User owner = user(10, "player", 901);
+        Drawing former = drawing(10);
+        DrawingResource resource = resource(owner, owner, former, mock(Storage.class));
+        assertTrue(resource.get().isEmpty());
+        assertThrows(SecurityException.class, () -> resource.getSingle(50));
+        assertThrows(SecurityException.class, () -> resource.update(50, drawing(10)));
+        assertThrows(SecurityException.class, () -> resource.remove(50));
+
+        // Without an open session only drawings made without one are left.
+        memberships.remove(10L);
+        assertTrue(resource.get().isEmpty());
+        former.setGameSessionId(null);
+        assertEquals(1, resource.get().size());
+        assertTrue(former.getCanEdit());
+
+        owner.setAdministrator(true);
+        former.setGameSessionId(900L);
+        assertEquals(1, resource.get().size());
+        assertTrue(former.getCanDelete());
+    }
+
+    @Test
     public void testCapabilitiesAreSerializedButCannotBeSuppliedByClients() throws Exception {
         Drawing drawing = drawing(11);
         drawing.setCanEdit(true);

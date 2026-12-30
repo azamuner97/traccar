@@ -8,10 +8,11 @@ package org.traccar.game;
 
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import org.traccar.model.Device;
+import org.traccar.model.Group;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -33,6 +34,8 @@ import java.util.TreeSet;
  * changes, permission grants and device and group moves (422, because 409 means a revision conflict there). Only
  * access a change adds is refused, so a change never fails for access that existed before it. A break does not start
  * while a hunter could see the participant's tracker (409), whatever gave that access.
+ *
+ * <p>It counts who plays now, so it holds in open sessions. The opening checks it against the links it derived (409).
  */
 @Singleton
 public class GameAccessRule implements GameBindingHook {
@@ -86,16 +89,7 @@ public class GameAccessRule implements GameBindingHook {
         return String.join(", ", Collections.nCopies(count, "?"));
     }
 
-    private static Map<Long, Set<Long>> links(GameTransaction transaction, String table, String column,
-                                              Collection<Long> users) throws SQLException {
-        Map<Long, Set<Long>> result = new HashMap<>();
-        transaction.list("SELECT userid, " + column + " FROM " + table + " WHERE userid IN ("
-                + placeholders(users.size()) + ")", rows -> result.computeIfAbsent(rows.getLong(1),
-                        key -> new HashSet<>()).add(rows.getLong(2)), users.toArray());
-        return result;
-    }
-
-    /** The hunters of a session that would access its participants' trackers after the change. */
+    /** The hunters who play in a session and would access its participants' trackers after the change. */
     static List<Violation> violations(GameTransaction transaction, long sessionId, Change change)
             throws SQLException {
         record Hunter(long memberId, String label) {
@@ -107,8 +101,8 @@ public class GameAccessRule implements GameBindingHook {
             if (!member.active()) {
                 continue;
             }
-            if (GameMember.HUNTER.equals(member.role()) && member.userId() != null) {
-                hunters.put(member.userId(),
+            if (GameMember.HUNTER.equals(member.role()) && member.openUserId() != null) {
+                hunters.put(member.openUserId(),
                         new Hunter(member.id(), GameMemberRepository.groupLabel(groupNames, member)));
             } else if (GameMember.hasState(member.role()) && member.trackerId() != null) {
                 trackers.put(member.trackerId(), member.id());
@@ -117,8 +111,10 @@ public class GameAccessRule implements GameBindingHook {
         if (hunters.isEmpty() || trackers.isEmpty()) {
             return List.of();
         }
-        Map<Long, Set<Long>> devices = links(transaction, "tc_user_device", "deviceid", hunters.keySet());
-        Map<Long, Set<Long>> groups = links(transaction, "tc_user_group", "groupid", hunters.keySet());
+        Map<Long, Set<Long>> devices = GameMemberAccess.links(transaction, Device.class,
+                hunters.keySet());
+        Map<Long, Set<Long>> groups = GameMemberAccess.links(transaction, Group.class,
+                hunters.keySet());
         for (long[] grant : change.userDevices()) {
             devices.computeIfAbsent(grant[0], key -> new HashSet<>()).add(grant[1]);
         }
@@ -197,6 +193,37 @@ public class GameAccessRule implements GameBindingHook {
         }
     }
 
+    /**
+     * Refuses a change after which the links the server derived itself would break the rule (409): the opening of a
+     * session, and a group that is added to an open one. In a session that is not open a joker grant always passes, so
+     * this is where a switch for real trackers and those jokers meet; the text names the switches.
+     */
+    static void checkDerived(GameTransaction transaction, long sessionId, String action) throws SQLException {
+        if (!required(transaction, sessionId)) {
+            return;
+        }
+        List<Violation> found = violations(transaction, sessionId, Change.NONE);
+        if (found.isEmpty()) {
+            return;
+        }
+        Map<String, String> groups = GameMemberRepository.groupNames(transaction, sessionId);
+        Set<GameSessionAccess.Switch> switches = GameSessionAccess.read(transaction, sessionId);
+        List<String> open = new ArrayList<>();
+        for (String role : List.of(GameMember.PLAYER, GameMember.SUPPORTER)) {
+            if (switches.contains(new GameSessionAccess.Switch(GameMember.HUNTER, role))) {
+                open.add(groups.getOrDefault(role, role + "s"));
+            }
+        }
+        if (open.isEmpty()) {
+            throw GameErrors.conflict(message(transaction, sessionId, found, action));
+        }
+        String hunters = groups.getOrDefault(GameMember.HUNTER, "hunters");
+        throw GameErrors.conflict(action + ": the access of " + hunters + " to the real trackers of "
+                + String.join(" and ", open) + " is switched on, but while break or fake jokers are allocated or"
+                + " active " + hunters + " must see them only through mirrors. Switch that access off or take the"
+                + " jokers back.");
+    }
+
     private static jakarta.ws.rs.WebApplicationException refused(String message) {
         return new jakarta.ws.rs.WebApplicationException(message, REFUSED);
     }
@@ -207,7 +234,7 @@ public class GameAccessRule implements GameBindingHook {
      */
     @Override
     public void bindingChanged(GameTransaction transaction, GameMember before, GameMember after) throws Exception {
-        if (!after.active() || Objects.equals(before.userId(), after.userId())
+        if (!after.active() || Objects.equals(before.openUserId(), after.openUserId())
                 && Objects.equals(before.trackerId(), after.trackerId())) {
             return;
         }
@@ -217,7 +244,8 @@ public class GameAccessRule implements GameBindingHook {
         }
         List<Violation> added = new ArrayList<>();
         for (Violation violation : violations(transaction, sessionId, Change.NONE)) {
-            if (violation.hunterMemberId() == after.id() && !Objects.equals(before.userId(), after.userId())
+            if (violation.hunterMemberId() == after.id()
+                    && !Objects.equals(before.openUserId(), after.openUserId())
                     || violation.participantMemberId() == after.id()
                             && !Objects.equals(before.trackerId(), after.trackerId())) {
                 added.add(violation);

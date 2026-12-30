@@ -101,11 +101,13 @@ public final class GamePlayingFieldRepository {
                 APPLIES);
     }
 
-    /** The sessions with a field whose planned time has come, or whose geofence was deleted. */
+    /** The open sessions with a field whose planned time has come, or whose geofence was deleted. */
     static List<Long> due(GameTransaction transaction, Instant now) throws SQLException {
-        return transaction.list("SELECT DISTINCT gamesessionid FROM tc_game_playing_fields WHERE geofenceid IS NULL"
-                + " OR (state = ? AND showat <= ?) OR (state IN (?, ?) AND activeat <= ?) ORDER BY gamesessionid",
-                rows -> rows.getLong(1), GamePlayingField.HIDDEN, now, GamePlayingField.HIDDEN,
+        return transaction.list("SELECT DISTINCT f.gamesessionid FROM tc_game_playing_fields f"
+                + " JOIN tc_game_sessions s ON s.id = f.gamesessionid WHERE s.phase = ? AND (f.geofenceid IS NULL"
+                + " OR (f.state = ? AND f.showat <= ?) OR (f.state IN (?, ?) AND f.activeat <= ?))"
+                + " ORDER BY f.gamesessionid",
+                rows -> rows.getLong(1), GamePhaseService.OPEN, GamePlayingField.HIDDEN, now, GamePlayingField.HIDDEN,
                 GamePlayingField.SHOWN, now);
     }
 

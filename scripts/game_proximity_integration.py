@@ -1,4 +1,4 @@
-"""Local MySQL/HTTP proximity audit of game data model 2 (game-session API version 25) with isolated fixtures.
+"""Local MySQL/HTTP proximity audit of game data model 2 (game-session API version 26) with isolated fixtures.
 
 Grants are temporary read-only access between members of one session (by member, resolved to the recipient's
 account and the target's tracker), each with its episode's phase and deadline; circles are anonymous for hunters and

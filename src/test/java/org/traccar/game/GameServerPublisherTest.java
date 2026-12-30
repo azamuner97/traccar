@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.traccar.model.Device;
 import org.traccar.model.Geofence;
+import org.traccar.model.Group;
 import org.traccar.model.ObjectOperation;
 import org.traccar.model.Position;
 import org.traccar.model.User;
@@ -26,11 +27,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
  * Who hears of a committed game change: {@link GameServerPublisher} resolves member invalidations to accounts from
- * member rows, keeps proximity circles to hunters and the spectator, and never throws after a commit.
+ * member rows, keeps proximity circles to hunters and spectators, and never throws after a commit.
  */
 public class GameServerPublisherTest {
 
@@ -71,6 +73,10 @@ public class GameServerPublisherTest {
         var members = new GameMemberService(transactions);
         session = sessions.create("Publisher", 5, 5, JsonNodeFactory.instance.objectNode()).id();
         long other = sessions.create("Other", 5, 5, JsonNodeFactory.instance.objectNode()).id();
+        for (long id : List.of(session, other)) {
+            transactions.write(transaction -> transaction.update("UPDATE tc_game_sessions SET phase = 'open',"
+                    + " openedat = createdat WHERE id = ?", id));
+        }
         player = account("player");
         hunter = account("hunter");
         spectator = account("spectator");
@@ -172,6 +178,34 @@ public class GameServerPublisherTest {
 
     private long geofence(String name) throws Exception {
         return insert("INSERT INTO tc_geofences (name, area) VALUES (?, ?)", name, "POLYGON ((0 0, 0 1, 1 1, 0 0))");
+    }
+
+    @Test
+    void nobodyIsToldOfASessionThatIsNotOpen() throws Exception {
+        GameTransactions transactions = new GameTransactions(source);
+        var members = new GameMemberService(transactions);
+        long prepared = new GameSessionService(transactions, new ObjectMapper()).create("Prepared", 5, 5,
+                JsonNodeFactory.instance.objectNode()).id();
+        long member = members.plan(prepared, GameMember.PLAYER, null, "Player").id();
+        members.bindAccount(prepared, member, account("planned"));
+        publisher.invalidate(new GamePublisher.Invalidation(prepared, GamePublisher.STATUS, null));
+        publisher.invalidate(new GamePublisher.Invalidation(prepared, GamePublisher.STATUS, Set.of(member)));
+        verify(connections, times(2)).updateGameUsers(true, Set.of(), GamePublisher.STATUS);
+    }
+
+    @Test
+    void changedLinksReachTheCacheAndEachAccountOnce() throws Exception {
+        long device = insert("INSERT INTO tc_devices (name, uniqueid) VALUES ('Copy', 'copy')");
+        long group = insert("INSERT INTO tc_groups (name) VALUES ('Copies')");
+        insert("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", player, device);
+        // The notice of a removal that a later change has overtaken says what is stored.
+        publisher.access(List.of(new GamePublisher.AccessLink(player, Device.class, device, false),
+                new GamePublisher.AccessLink(hunter, Group.class, group, false),
+                new GamePublisher.AccessLink(player, Group.class, group, false)));
+        verify(cache).invalidatePermission(true, User.class, player, Device.class, device, true);
+        verify(cache).invalidatePermission(true, User.class, hunter, Group.class, group, false);
+        verify(cache).invalidatePermission(true, User.class, player, Group.class, group, false);
+        verify(connections).updateGameAccess(true, Set.of(player, hunter));
     }
 
 }

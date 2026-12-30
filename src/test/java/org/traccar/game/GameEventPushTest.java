@@ -48,6 +48,10 @@ public class GameEventPushTest {
         }
 
         @Override
+        public void access(List<AccessLink> changed) {
+        }
+
+        @Override
         public void accounts(Set<Long> userIds, String topic) {
         }
 

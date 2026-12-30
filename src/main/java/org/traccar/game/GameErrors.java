@@ -6,6 +6,7 @@
  */
 package org.traccar.game;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
@@ -14,6 +15,9 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 import java.sql.SQLException;
+import java.time.Instant;
+import java.util.List;
+import java.util.stream.Collectors;
 
 /** Errors of the game services of data model 2, as the HTTP status that the REST layer answers with. */
 public final class GameErrors {
@@ -30,9 +34,25 @@ public final class GameErrors {
     public record Refusal(String message, String messageDe) {
     }
 
+    /** A person who takes part in another open session. */
+    public record PersonElsewhere(String name, String sessionName) {
+    }
+
+    /** Why people cannot join an open session; {@code people} is empty when another session was faster. */
+    public record PeopleElsewhere(String message, String messageDe, String code, List<PersonElsewhere> people) {
+    }
+
+    /** Why an account has no game status; {@code sessionName} and {@code closedAt} only with {@code closed}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record NoGame(String message, String messageDe, String code, String sessionName, String closedAt) {
+    }
+
+    private static Response response(int status, Object entity) {
+        return Response.status(status).type(MediaType.APPLICATION_JSON).entity(entity).build();
+    }
+
     private static Response refusal(int status, GameText text) {
-        return Response.status(status).type(MediaType.APPLICATION_JSON)
-                .entity(new Refusal(text.english(), text.german())).build();
+        return response(status, new Refusal(text.english(), text.german()));
     }
 
     /** What a refusal says, in both languages where it has them. */
@@ -54,6 +74,31 @@ public final class GameErrors {
     /** A call the member may not make. */
     public static ForbiddenException forbidden(GameText text) {
         return new ForbiddenException(text.english(), refusal(403, text));
+    }
+
+    /** People of a session take part in another open one (409); without names when that is all the database tells. */
+    static WebApplicationException peopleInOtherSession(List<PersonElsewhere> people) {
+        String names = people.stream().map(person -> person.name() + " (" + person.sessionName() + ")")
+                .collect(Collectors.joining(", "));
+        String message = "An account takes part in one open session at a time. Already in another one: "
+                + (names.isEmpty() ? "somebody of this session" : names);
+        String german = "Ein Konto nimmt nur an einem offenen Spiel gleichzeitig teil. Schon in einem anderen: "
+                + (names.isEmpty() ? "jemand aus diesem Spiel" : names);
+        return new WebApplicationException(message, response(CONFLICT,
+                new PeopleElsewhere(message, german, "peopleInOtherSession", people)));
+    }
+
+    /** The account takes part in no open session (403, {@code noGame}). */
+    static ForbiddenException noGame(GameText text) {
+        return new ForbiddenException(text.english(), response(403,
+                new NoGame(text.english(), text.german(), "noGame", null, null)));
+    }
+
+    /** The last session the account played in is closed (403, {@code closed}). */
+    static ForbiddenException closed(String sessionName, Instant closedAt) {
+        GameText text = new GameText(sessionName + " is over", sessionName + " ist vorbei");
+        return new ForbiddenException(text.english(), response(403,
+                new NoGame(text.english(), text.german(), "closed", sessionName, GameTime.text(closedAt))));
     }
 
     /** A write based on an outdated revision of a revisioned record. */

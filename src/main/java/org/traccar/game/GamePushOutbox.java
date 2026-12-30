@@ -204,16 +204,16 @@ public class GamePushOutbox {
     }
 
     /**
-     * Queues a push to a member with an account in the caller's transaction and returns its ID; the caller sends it
-     * after the commit ({@link GamePublisher#pushes}). {@code deliveryRowId} is the delivery that contains it, null for
-     * a notice of the server; without a {@code notificator} it goes to the account's phones.
+     * Queues a push to the account that plays a member, in the caller's transaction, and returns its ID; the caller
+     * sends it after the commit ({@link GamePublisher#pushes}). {@code deliveryRowId} is the delivery that
+     * contains it, null for a notice of the server; without a {@code notificator} it goes to the account's phones.
      */
     static long queue(GameTransaction transaction, long sessionId, Long deliveryRowId, GameMember recipient,
                       String notificator, GameText subject, GameText message, String alertId) throws SQLException {
         return transaction.insert("INSERT INTO tc_game_push_outbox (deliveryrowid, gamesessionid, recipientmemberid,"
                 + " userid, recipientlabel, notificator, subject, message, subjectde, messagede, alertid, status,"
                 + " createdat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", deliveryRowId, sessionId,
-                recipient.id(), recipient.userId(), recipient.displayName(),
+                recipient.id(), recipient.openUserId(), recipient.displayName(),
                 notificator == null ? "traccar" : notificator, subject.english(), message.english(),
                 subject.german(), message.german(), alertId, QUEUED, transaction.now());
     }

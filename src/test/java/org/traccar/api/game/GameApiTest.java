@@ -23,6 +23,7 @@ import org.traccar.game.GameLogService;
 import org.traccar.game.GameMember;
 import org.traccar.game.GameNotificationService;
 import org.traccar.game.GameOperation;
+import org.traccar.game.GamePhaseService;
 import org.traccar.game.GamePingEngine;
 import org.traccar.game.GamePlanInvalidation;
 import org.traccar.game.GamePlayingFieldLinks;
@@ -122,6 +123,8 @@ public abstract class GameApiTest extends GameTestBase {
                 new GameDocumentService(transactions, mapper, cipher()), new GameLogService(transactions, publisher),
                 new GameDeviceListService(transactions, mapper),
                 new GamePlayingFieldService(transactions, publisher),
+                new GamePhaseService(transactions, mapper, new GameProximityService(transactions, publisher),
+                        publisher),
                 effectsService(), outbox, languages,
                 new GameNotificationService(transactions, publisher), new GameProximityService(transactions, publisher),
                 new GameTransportService(transactions, publisher),
@@ -290,8 +293,8 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Test
     void operatorsManageSessionsMembersAndResources() throws Exception {
-        assertEquals(new GameSessionResource.Capabilities(25), sessionsApi.capabilities());
-        assertEquals(25, GameSessionService.API_VERSION);
+        assertEquals(new GameSessionResource.Capabilities(26), sessionsApi.capabilities());
+        assertEquals(26, GameSessionService.API_VERSION);
         String name = "api-" + UUID.randomUUID();
         JsonNode created = sessionsApi.create(new GameSessionResource.CreateRequest(name, 5,
                 json("{\"game_settings\": " + SETTINGS + "}")));
@@ -301,6 +304,8 @@ public abstract class GameApiTest extends GameTestBase {
         assertEquals(5, created.path("settings").path("schemaVersion").asInt());
         assertEquals(3, created.path("settings").path("settings").path("game_settings")
                 .path("pings_per_speedhunt").asInt());
+        assertEquals("prepared", created.get("phase").asText());
+        assertTrue(created.get("openedAt").isNull() && created.get("closedAt").isNull());
         assertTrue(sessionsApi.list().findValues("name").stream().anyMatch(value -> value.asText().equals(name)));
 
         clock.advance(Duration.ofMinutes(1));
@@ -733,6 +738,51 @@ public abstract class GameApiTest extends GameTestBase {
                 () -> notificationsApi.shown(new GameNotificationResource.ShownRequest("alert", "phone")))) {
             assertCode(403, call);
         }
+    }
+
+    @Test
+    void openingAndClosingHaveTheApi26Shapes() throws Exception {
+        long session = prepared(SETTINGS);
+        GameMember anna = bound(session, "player");
+        long stranger = user();
+        List<Executable> calls = List.of(statusApi::status, statusApi::speedhunt, () -> statusApi.sent(null, null),
+                () -> statusApi.sentPositions(null, null), statusApi::speedhuntHistory, () -> requestsApi.list(0),
+                jokersApi::own, timetableApi::timetable, transportApi::own,
+                () -> notificationsApi.list(null, null, null, 0), proximityApi::circles, proximityApi::access);
+        // An account of a prepared session gets the answers of one that is in none.
+        for (Executable call : calls) {
+            caller = stranger;
+            var expected = assertThrows(WebApplicationException.class, call);
+            assertEquals(403, expected.getResponse().getStatus());
+            as(anna);
+            var actual = assertThrows(WebApplicationException.class, call);
+            assertEquals(403, actual.getResponse().getStatus());
+            assertEquals(expected.getMessage(), actual.getMessage());
+            assertEquals(expected.getResponse().getEntity(), actual.getResponse().getEntity());
+        }
+        assertCode(403, () -> sessionsApi.open(session));
+        assertCode(403, () -> sessionsApi.close(session));
+
+        asOperator();
+        JsonNode opened = sessionsApi.open(session);
+        assertEquals("open", opened.get("phase").asText());
+        assertEquals(T0.toString(), opened.get("openedAt").asText());
+        assertTrue(opened.get("closedAt").isNull());
+        as(anna);
+        assertEquals(session, statusApi.status().get("gameSessionId").asLong());
+        asOperator();
+        clock.advance(Duration.ofMinutes(5));
+        JsonNode closed = sessionsApi.close(session);
+        assertEquals("closed", closed.get("phase").asText());
+        assertEquals(T0.toString(), closed.get("openedAt").asText());
+        assertEquals(clock.instant().toString(), closed.get("closedAt").asText());
+        as(anna);
+        JsonNode over = mapper.valueToTree(assertThrows(WebApplicationException.class, statusApi::status)
+                .getResponse().getEntity());
+        String name = closed.get("name").asText();
+        assertEquals(json("{\"message\": \"" + name + " is over\", \"messageDe\": \"" + name + " ist vorbei\","
+                + " \"code\": \"closed\", \"sessionName\": \"" + name + "\", \"closedAt\": \""
+                + clock.instant() + "\"}"), over);
     }
 
     @Test

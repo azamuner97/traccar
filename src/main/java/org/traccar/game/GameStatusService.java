@@ -157,9 +157,21 @@ public class GameStatusService {
 
     // Reads -------------------------------------------------------------------------------------------------
 
-    /** The status of the account's member, in one transaction; 403 when the account takes part in no game. */
+    /**
+     * The status of the account's member, in one transaction. Without an open session 403 with a reason: the last game
+     * is closed, or there is none. An account of a prepared session gets the answer of one without any.
+     */
     public GameStatus.Status status(long userId) throws Exception {
-        return transactions.read(transaction -> status(transaction, caller(transaction, userId)));
+        return transactions.read(transaction -> {
+            Optional<GameMember> member = GameMemberRepository.byUser(transaction, userId);
+            if (member.isEmpty()) {
+                throw GameMemberAccounts.lastSession(transaction, userId)
+                        .filter(session -> GamePhaseService.CLOSED.equals(session.phase()))
+                        .map(session -> GameErrors.closed(session.name(), session.closedAt()))
+                        .orElseGet(() -> GameErrors.noGame(GameMemberRepository.NO_MEMBER));
+            }
+            return status(transaction, member.get());
+        });
     }
 
     /** The session's speedhunt history for a member of it: the same anonymous projection for every member. */

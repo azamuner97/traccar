@@ -102,8 +102,9 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
      * mirrors to the hunters and the players, and the positions of everyone's own tracker.
      */
     private Game game(Object... changes) throws Exception {
-        long session = sessions.create("session-" + UUID.randomUUID(), 5, 1, json("{\"local_tz\": \"Europe/Zurich\","
-                + " \"game_settings\": {\"transport\": " + rules(changes) + "}}")).id();
+        long session = opened(sessions.create("session-" + UUID.randomUUID(), 5, 1,
+                json("{\"local_tz\": \"Europe/Zurich\", \"game_settings\": {\"transport\": " + rules(changes)
+                        + "}}")).id());
         lease(session, EPOCH);
         clock.advance(Duration.ofHours(1));
         long group = insert("INSERT INTO tc_groups (name) VALUES ('Tschugger')");

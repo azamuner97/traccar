@@ -21,17 +21,20 @@ import java.util.Set;
  * <ul>
  * <li>A member's role never changes: another role is another member, planned and bound after the old one is
  * retired.</li>
- * <li>Numbers are never reused in a session, also after retirement. The spectator is number 1, so a session has
- * at most one spectator; it has no tracker and is never retired, because it could not be replaced.</li>
- * <li>An account is bound to at most one member of all sessions; a tracker to at most one member per session, and
- * never while it is a mirror.</li>
- * <li>Changing a binding, and retiring, revokes the member's proximity grants, runs the {@link GameBindingHook}s,
- * and advances the member state and session revisions, all in one transaction.</li>
+ * <li>Numbers are never reused in a session, also after retirement. Spectators have no tracker.</li>
+ * <li>An account is bound to at most one member of a session. It can be bound in several sessions, but plays in one
+ * open session at a time ({@link GameMemberAccounts}).</li>
+ * <li>A tracker belongs to at most one member per session, and is never a mirror. A retired member keeps it with its
+ * track.</li>
+ * <li>Changing a binding, and retiring, revokes the member's proximity grants, derives the links of the session's
+ * accounts again ({@link GameMemberAccess}), runs the {@link GameBindingHook}s, and advances the member state and
+ * session revisions, all in one transaction.</li>
  * </ul>
  *
- * <p>After commit, a binding change tells the session's members and both accounts, the one it bound and the one it
- * removed, to read their status again: an account learns that it gained or lost its membership without waiting for
- * its next periodic read. Revoked proximity grants refresh their recipients' device access.
+ * <p>After commit, a binding change of an open session tells its members and both accounts, the one it bound and the
+ * one it removed, to read their status again: an account learns that it gained or lost its membership without waiting
+ * for its next periodic read. In another phase nobody but the operators hears of it. Revoked proximity grants
+ * refresh their recipients' device access.
  */
 @Singleton
 public class GameMemberService {
@@ -114,14 +117,14 @@ public class GameMemberService {
         return transactions.read(transaction -> member(transaction, sessionId, memberId));
     }
 
-    /** The membership of an account, if it is bound to a member. */
+    /** The membership of an account in the open session it plays in, if any. */
     public Optional<Membership> find(long userId) throws Exception {
         return transactions.read(transaction -> GameMemberRepository.byUser(transaction, userId).map(
                 member -> new Membership(member.gameSessionId(), member.id(), member.role(), member.number(),
                         member.trackerId(), member.displayName())));
     }
 
-    /** The member an account is bound to; 403 when the account takes part in no game. */
+    /** The member an account plays now; 403 when the account takes part in no game. */
     public GameMember caller(long userId) throws Exception {
         return transactions.read(transaction -> GameMemberRepository.byUser(transaction, userId))
                 .orElseThrow(() -> GameErrors.forbidden(GameMemberRepository.NO_MEMBER));
@@ -137,15 +140,7 @@ public class GameMemberService {
     private static GameMember plan(GameTransaction transaction, long sessionId, String role, Integer number,
                                    String displayName) throws Exception {
         int value;
-        if (GameMember.SPECTATOR.equals(role)) {
-            if (number != null && number != 1) {
-                throw GameErrors.invalid("The spectator is number 1");
-            }
-            if (GameMemberRepository.numberUsed(transaction, sessionId, role, 1)) {
-                throw GameErrors.conflict("This game session already has a spectator");
-            }
-            value = 1;
-        } else if (number == null) {
+        if (number == null) {
             value = GameMemberRepository.nextNumber(transaction, sessionId, role);
         } else {
             if (number < 1) {
@@ -204,30 +199,26 @@ public class GameMemberService {
         if (!GameMemberRepository.userExists(transaction, userId)) {
             throw GameErrors.invalid("Account not found");
         }
-        Optional<GameMember> bound = GameMemberRepository.byUser(transaction, userId);
+        Optional<GameMember> bound = GameMemberRepository.bound(transaction, member.gameSessionId(), userId);
         if (bound.isPresent() && bound.get().id() != member.id()) {
-            GameMember other = bound.get();
-            throw GameErrors.conflict(other.gameSessionId() == member.gameSessionId()
-                    ? "The account is already bound to " + GameMemberRepository.groupLabel(transaction, other)
-                            + " of this game session"
-                    : "The account is already bound to a member of game session " + other.gameSessionId()
-                            + "; an account takes part in one game session");
+            throw GameErrors.conflict("The account is already bound to "
+                    + GameMemberRepository.groupLabel(transaction, bound.get()) + " of this game session");
         }
     }
 
     private static void checkTracker(GameTransaction transaction, GameMember member, long trackerId)
             throws Exception {
         if (GameMember.SPECTATOR.equals(member.role())) {
-            throw GameErrors.conflict("The spectator has no tracker");
+            throw GameErrors.conflict("A spectator has no tracker");
         }
         if (!GameMemberRepository.deviceExists(transaction, trackerId)) {
             throw GameErrors.invalid("Tracker not found");
         }
         Optional<GameMember> bound = GameMemberRepository.byTracker(transaction, member.gameSessionId(), trackerId);
         if (bound.isPresent() && bound.get().id() != member.id()) {
-            throw GameErrors.conflict("The tracker is already bound to "
-                    + GameMemberRepository.groupLabel(transaction, bound.get())
-                    + " of this game session");
+            throw GameErrors.conflict("The tracker already belongs to "
+                    + GameMemberRepository.groupLabel(transaction, bound.get()) + " of this game session"
+                    + (bound.get().active() ? "" : ", who was retired and keeps it"));
         }
         if (GameResourceRepository.mirrorByDevice(transaction, trackerId).isPresent()) {
             throw GameErrors.conflict("The device is a game mirror and cannot be a tracker");
@@ -235,8 +226,8 @@ public class GameMemberService {
     }
 
     /**
-     * Applies the consequences of a changed binding to a locked member: revokes its proximity grants, runs the
-     * hooks, and advances the member state and session revisions.
+     * Applies the consequences of a changed binding to a locked member: revokes its proximity grants, derives the
+     * links again, runs the hooks, which judge the new links, and advances the member state and session revisions.
      */
     private GameMember bindingChanged(GameTransaction transaction, GameMember before) throws Exception {
         long sessionId = before.gameSessionId();
@@ -249,6 +240,7 @@ public class GameMemberService {
             transaction.afterCommit(() -> publisher.invalidate(
                     new GamePublisher.Invalidation(sessionId, GamePublisher.PROXIMITY, null)));
         }
+        GameMemberAccess.sync(transaction, publisher, GameMemberAccess.Former.of(before, after));
         for (GameBindingHook hook : hooks) {
             hook.bindingChanged(transaction, before, after);
         }
@@ -256,16 +248,13 @@ public class GameMemberService {
         transaction.bumpSession();
         publishStatus(transaction, sessionId);
         Set<Long> accounts = new java.util.HashSet<>();
-        if (before.userId() != null) {
-            accounts.add(before.userId());
+        if (before.openUserId() != null) {
+            accounts.add(before.openUserId());
         }
-        if (after.userId() != null) {
-            accounts.add(after.userId());
+        if (after.openUserId() != null) {
+            accounts.add(after.openUserId());
         }
-        if (!accounts.isEmpty()) {
-            Set<Long> affected = Set.copyOf(accounts);
-            transaction.afterCommit(() -> publisher.accounts(affected, GamePublisher.STATUS));
-        }
+        GamePhaseService.tell(transaction, publisher, accounts);
         return member(transaction, sessionId, before.id());
     }
 
@@ -276,7 +265,16 @@ public class GameMemberService {
         if (Objects.equals(member.userId(), userId)) {
             return member;
         }
-        GameMemberRepository.setUser(transaction, member.gameSessionId(), member.id(), userId);
+        long sessionId = member.gameSessionId();
+        boolean open = GamePhaseService.open(transaction, sessionId);
+        if (open && userId != null) {
+            GameMemberAccounts.checkFree(transaction, sessionId, List.of(userId));
+        }
+        GameMemberAccounts.end(transaction, sessionId, member.id());
+        GameMemberRepository.setUser(transaction, sessionId, member.id(), userId);
+        if (open && userId != null) {
+            GameMemberAccounts.begin(transaction, sessionId, member.id(), userId);
+        }
         if (GameChangeEvents.started(transaction, member.gameSessionId())) {
             GameChangeEvents.memberAccount(transaction, publisher, member, userId != null);
         }
@@ -297,7 +295,10 @@ public class GameMemberService {
         return bindingChanged(transaction, member);
     }
 
-    /** Binds an account to an active member, replacing its current account. Binding the same account is a no-op. */
+    /**
+     * Binds an account to an active member, replacing its current account. Binding the same account is a no-op. In an
+     * open session the account plays the member at once, so 409 while it plays in another open session.
+     */
     public GameMember bindAccount(long sessionId, long memberId, long userId) throws Exception {
         return transactions.write(transaction -> bindAccount(
                 transaction, active(transaction, lock(transaction, sessionId, memberId)), userId));
@@ -328,10 +329,6 @@ public class GameMemberService {
         if (!member.active()) {
             return member;
         }
-        if (GameMember.SPECTATOR.equals(member.role())) {
-            throw GameErrors.conflict("The spectator cannot be retired, because number 1 is never reused;"
-                    + " unbind its account instead");
-        }
         if (GameChangeEvents.started(transaction, member.gameSessionId())) {
             GameChangeEvents.memberRetired(transaction, publisher, member);
         }
@@ -339,6 +336,7 @@ public class GameMemberService {
         if (GameMember.hasState(member.role())) {
             GameTimetableService.memberRetired(transaction, publisher, member.gameSessionId(), member.id());
         }
+        GameMemberAccounts.end(transaction, member.gameSessionId(), member.id());
         GameMemberRepository.retire(transaction, member.gameSessionId(), member.id());
         return bindingChanged(transaction, member);
     }
@@ -414,8 +412,8 @@ public class GameMemberService {
     }
 
     /**
-     * Retires a member: clears its account and tracker and keeps its state and history. Retiring a retired member
-     * is a no-op.
+     * Retires a member: clears its account and keeps its tracker, state and history. Retiring a retired member is a
+     * no-op.
      */
     public GameMember retire(long sessionId, long memberId) throws Exception {
         return transactions.write(transaction -> retire(transaction, lock(transaction, sessionId, memberId)));
