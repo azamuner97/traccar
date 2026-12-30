@@ -78,13 +78,29 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
     }
 
     /**
-     * Whether a key counts for a position. Only then does its tracker get a session on this connection, so a discarded
-     * upload leaves nothing behind.
+     * Answers an upload with a key that cannot be stored; null when it can. Its tracker gets a session on this
+     * connection only if the key counts for the position, so a discarded upload leaves nothing behind.
      */
-    private boolean accepted(
+    private Object refuse(
             Channel channel, SocketAddress remoteAddress, GameTrackerKeys.Tracker tracker, Position position) {
-        return tracker.covers(position.getFixTime().toInstant())
-                && getDeviceSession(channel, remoteAddress, tracker.uniqueId()) != null;
+        if (!tracker.covers(position.getFixTime().toInstant())) {
+            return discard(channel);
+        }
+        if (getDeviceSession(channel, remoteAddress, tracker.uniqueId()) == null) {
+            // The lookup failed, so the phone has to repeat the upload.
+            sendResponse(channel, HttpResponseStatus.BAD_REQUEST);
+            return DISCARDED;
+        }
+        return null;
+    }
+
+    /** The parameters, or an error that does not quote them, because they can contain a key. */
+    private static Map<String, List<String>> parameters(QueryStringDecoder decoder) {
+        try {
+            return decoder.parameters();
+        } catch (IllegalArgumentException error) {
+            throw new IllegalArgumentException("Malformed request parameters");
+        }
     }
 
     @Override
@@ -103,10 +119,10 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
             Channel channel, SocketAddress remoteAddress, FullHttpRequest request) throws Exception {
 
         QueryStringDecoder decoder = new QueryStringDecoder(request.uri());
-        Map<String, List<String>> params = decoder.parameters();
+        Map<String, List<String>> params = parameters(decoder);
         if (params.isEmpty()) {
             decoder = new QueryStringDecoder(request.content().toString(StandardCharsets.US_ASCII), false);
-            params = decoder.parameters();
+            params = parameters(decoder);
         }
 
         Position position = new Position(getProtocolName());
@@ -208,8 +224,11 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
             position.setTime(new Date());
         }
 
-        if (tracker != null && !accepted(channel, remoteAddress, tracker, position)) {
-            return discard(channel);
+        if (tracker != null) {
+            Object refusal = refuse(channel, remoteAddress, tracker, position);
+            if (refusal != null) {
+                return refusal;
+            }
         }
 
         if (network.getCellTowers() != null || network.getWifiAccessPoints() != null) {
@@ -267,8 +286,11 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
         JsonObject location = root.getJsonObject("location");
 
         position.setTime(DateUtil.parseDate(location.getString("timestamp")));
-        if (tracker != null && !accepted(channel, remoteAddress, tracker, position)) {
-            return discard(channel);
+        if (tracker != null) {
+            Object refusal = refuse(channel, remoteAddress, tracker, position);
+            if (refusal != null) {
+                return refusal;
+            }
         }
 
         if (location.containsKey("coords")) {

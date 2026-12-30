@@ -54,6 +54,14 @@ abstract class GameAppTest extends GameCastTestBase {
         return new GameApp.Phone(id, "Phone of " + id, "android", "1.0", checks, null);
     }
 
+    /** A report with these checks and nothing wrong otherwise. */
+    private static GameApp.Phone phone(Map<String, Boolean> other, Integer batteryLevel) {
+        Map<String, Boolean> checks = new HashMap<>();
+        GameApp.REQUIRED.forEach(check -> checks.put(check, true));
+        checks.putAll(other);
+        return new GameApp.Phone("a", null, "ios", null, checks, batteryLevel);
+    }
+
     private JsonNode refused(int status, org.junit.jupiter.api.function.Executable call) {
         var response = assertThrows(WebApplicationException.class, call).getResponse();
         assertEquals(status, response.getStatus());
@@ -79,28 +87,28 @@ abstract class GameAppTest extends GameCastTestBase {
     @Test
     void theConfigurationFollowsThePhaseAndSaysNothingOfAPreparedSession() throws Exception {
         Cast cast = cast();
-        GameApp.Config stranger = app.config(user());
+        GameApp.Config stranger = app.config(user(), null);
         assertEquals(new GameApp.Config(stranger.revision(), "none", null, null, Map.of(), false, URL, false),
                 stranger);
-        assertEquals(stranger, app.config(cast.account("Anna")));
+        assertEquals(stranger, app.config(cast.account("Anna"), null));
 
         phases.open(cast.session, operator);
-        GameApp.Config anna = app.config(cast.account("Anna"));
+        GameApp.Config anna = app.config(cast.account("Anna"), null);
         assertEquals("open", anna.phase());
         assertEquals(cast.session, anna.session().id());
         assertEquals(new GameApp.Member(cast.members.get("Anna"), "player", 1, "Anna"), anna.member());
         assertEquals(Set.of("player", "supporter", "hunter"), anna.groups().keySet());
         assertTrue(anna.sends());
         assertFalse(anna.phoneReady());
-        assertEquals(anna, app.config(cast.account("Anna")));
-        assertFalse(app.config(cast.account("Sam")).sends());
+        assertEquals(anna, app.config(cast.account("Anna"), null));
+        assertFalse(app.config(cast.account("Sam"), null).sends());
 
         app.ready(cast.account("Anna"), phone("a"));
-        assertTrue(app.config(cast.account("Anna")).phoneReady());
-        assertNotEquals(anna.revision(), app.config(cast.account("Anna")).revision());
+        assertTrue(app.config(cast.account("Anna"), null).phoneReady());
+        assertNotEquals(anna.revision(), app.config(cast.account("Anna"), null).revision());
 
         phases.close(cast.session, operator);
-        GameApp.Config closed = app.config(cast.account("Anna"));
+        GameApp.Config closed = app.config(cast.account("Anna"), null);
         assertEquals("closed", closed.phase());
         assertEquals(cast.session, closed.session().id());
         assertNull(closed.member());
@@ -228,12 +236,12 @@ abstract class GameAppTest extends GameCastTestBase {
     void hintsAndTheBatteryKeepNobodyFromBeingReady() throws Exception {
         Cast cast = openCast();
         long anna = cast.account("Anna");
-        Map<String, Boolean> checks = new HashMap<>(Map.of("locationAlways", true, "wifiOff", false,
-                "dataSaverOff", false, "activity", false));
+        Map<String, Boolean> checks = new HashMap<>(Map.of("wifiOff", false, "dataSaverOff", false, "activity",
+                false));
         checks.put("backgroundRefresh", null);
-        app.ready(anna, new GameApp.Phone("a", null, "ios", null, checks, 49));
-        app.ready(cast.account("Sam"), new GameApp.Phone("s", null, null, null, Map.of("wifiOff", false,
-                "powerSavingOff", false), 1));
+        checks.put("push", null);
+        app.ready(anna, phone(checks, 49));
+        app.ready(cast.account("Sam"), phone(Map.of("wifiOff", false, "powerSavingOff", false), 1));
         GameApp.Ready ready = ready(cast, "Anna");
         assertEquals("ready", ready.state());
         assertEquals(List.of("activity", "wifiOff", "dataSaverOff", "batteryLow"), ready.hints());
@@ -246,23 +254,59 @@ abstract class GameAppTest extends GameCastTestBase {
                 + " VALUES (?, 'running', 1, ?)", cast.session, T0);
         assertFalse(ready(cast, "Anna").hints().contains("batteryLow"));
         clock.advance(Duration.ofSeconds(30));
-        app.status(anna, new GameApp.Phone("a", null, "ios", null, Map.of("powerSavingOff", false,
-                "backgroundRefresh", false), 24));
+        app.status(anna, phone(Map.of("powerSavingOff", false, "backgroundRefresh", false), 24));
         assertEquals("incomplete", ready(cast, "Anna").state());
         assertEquals(List.of("backgroundRefresh", "powerSavingOff"), ready(cast, "Anna").missing());
         assertEquals(List.of("batteryLow"), ready(cast, "Anna").hints());
         clock.advance(Duration.ofSeconds(30));
-        app.status(anna, new GameApp.Phone("a", null, "ios", null, Map.of(), 25));
+        app.status(anna, phone(Map.of(), 25));
         assertEquals(List.of(), ready(cast, "Anna").hints());
         execute("DELETE FROM tc_game_session_state WHERE gamesessionid = ?", cast.session);
         assertEquals(List.of("batteryLow"), ready(cast, "Anna").hints());
-        app.ready(anna, new GameApp.Phone("a", null, "ios", null, Map.of(), 50));
+        app.ready(anna, phone(Map.of(), 50));
         assertEquals(List.of(), ready(cast, "Anna").hints());
 
         for (int level : List.of(-1, 101)) {
             assertStatus(400, () -> app.ready(anna, new GameApp.Phone("a", null, null, null, Map.of(), level)));
         }
         assertStatus(400, () -> app.ready(anna, new GameApp.Phone("a", null, null, null, Map.of("x", true), null)));
+    }
+
+    @Test
+    void aRequiredCheckThatIsLeftOutHasFailed() throws Exception {
+        Cast cast = openCast();
+        app.ready(cast.account("Anna"), new GameApp.Phone("a", null, null, null, Map.of("push", true), null));
+        GameApp.Ready ready = ready(cast, "Anna");
+        assertEquals("incomplete", ready.state());
+        assertEquals(List.of("locationAlways", "locationPrecise", "notifications", "battery", "backgroundRefresh",
+                "powerSavingOff"), ready.missing());
+        assertEquals(List.of(), ready.hints());
+        assertNull(ready.checks().get("wifiOff"));
+    }
+
+    @Test
+    void aPhoneLearnsWhetherItIsTheOneThatIsReady() throws Exception {
+        Cast cast = openCast();
+        long anna = cast.account("Anna");
+        long sam = cast.account("Sam");
+        app.status(anna, phone("a"));
+        app.status(sam, phone("s"));
+        for (long account : List.of(anna, sam)) {
+            assertFalse(app.config(account, "a").phoneReady() || app.config(account, "s").phoneReady());
+            assertFalse(app.config(account, null).phoneReady());
+        }
+        app.ready(anna, phone("a"));
+        assertTrue(app.config(anna, "a").phoneReady());
+        app.ready(anna, phone("b"));
+        assertFalse(app.config(anna, "a").phoneReady());
+        assertTrue(app.config(anna, "b").phoneReady() && app.config(anna, null).phoneReady());
+        app.ready(sam, phone("s"));
+        assertTrue(app.config(sam, "s").phoneReady() && app.config(sam, null).phoneReady());
+        assertFalse(app.config(sam, "other").phoneReady());
+
+        clock.advance(Duration.ofMinutes(10));
+        app.simulate(cast.session, List.of(cast.members.get("Anna")));
+        assertFalse(app.config(anna, "b").phoneReady() || app.config(anna, null).phoneReady());
     }
 
     @Test
@@ -289,7 +333,7 @@ abstract class GameAppTest extends GameCastTestBase {
         assertEquals(List.of(Set.of(cast.account("Anna"))), publisher.accounts);
         assertEquals(List.of("game-ready"), publisher.operatorTopics);
         assertEquals(clock.instant(), keys.find(phone.key()).orElseThrow().validUntil());
-        assertFalse(app.config(cast.account("Anna")).phoneReady());
+        assertFalse(app.config(cast.account("Anna"), null).phoneReady());
         assertTrue(ready(cast, "Anna").simulated());
         assertEquals("lost", ready(cast, "Anna").state());
 

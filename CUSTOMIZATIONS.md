@@ -56,9 +56,11 @@ web app pinned by the `traccar-web` submodule.
   delete a mirror or its positions.
 - **Tracker keys.** The own phone app uploads positions with a secret key in place
   of a device ID (`mhk_…`, OsmAnd protocol, stored as SHA-256, `GameTrackerKeys`).
-  A position counts if it was recorded while the key was the member's current one
-  and between the first opening and the closing of the session, even if it arrives
-  later. Every other upload with such an ID is answered with 200 and discarded, so
+  A position counts if it was recorded between the key's start and end and between
+  the first opening and the closing of the session, even if it arrives later. A new
+  key of the same phone starts with its old one, so stored positions still count;
+  the first key of a member starts when the person became this member; any other key
+  starts when it is made. Every other upload with such an ID is answered with 200 and discarded, so
   that no phone repeats it forever. Keys are masked in the protocol log and in
   forwarded raw data. Each member has one current key: another phone, the
   simulation, a retirement or a new person ends it. Only administrators receive the

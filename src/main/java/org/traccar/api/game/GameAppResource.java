@@ -12,6 +12,7 @@ import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.traccar.game.GameApp;
@@ -28,8 +29,8 @@ public class GameAppResource extends GameApiResource {
 
     @GET
     @Path("config")
-    public Response config() throws Exception {
-        return noStore(app.config(getUserId()));
+    public Response config(@QueryParam("phoneId") String phoneId) throws Exception {
+        return noStore(app.config(getUserId(), phoneId));
     }
 
     /** Makes this phone the one that sends for the member, and returns its key once. */

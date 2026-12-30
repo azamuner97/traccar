@@ -66,8 +66,11 @@ public class GameAppService {
 
     // The app -----------------------------------------------------------------------------------------------
 
-    /** What the account's app has to know. A prepared session looks like none. */
-    public GameApp.Config config(long userId) throws Exception {
+    /**
+     * What the account's app has to know. A prepared session looks like none. {@code phoneReady} is about the phone
+     * that asks, or without {@code phoneId} about any.
+     */
+    public GameApp.Config config(long userId, String phoneId) throws Exception {
         return transactions.read(transaction -> {
             Optional<GameMember> found = GameMemberRepository.byUser(transaction, userId);
             if (found.isEmpty()) {
@@ -82,8 +85,19 @@ public class GameAppService {
             return config(GamePhaseService.OPEN, new GameApp.Session(member.gameSessionId(), name),
                     new GameApp.Member(member.id(), member.role(), member.number(), member.displayName()),
                     GameMemberRepository.groupNames(transaction, member.gameSessionId()), member.trackerId() != null,
-                    GameTrackerKeys.PHONE.equals(keyKinds(transaction, member.gameSessionId()).get(member.id())));
+                    phoneReady(transaction, member, phoneId));
         });
+    }
+
+    private static boolean phoneReady(GameTransaction transaction, GameMember member, String phoneId)
+            throws SQLException {
+        Optional<String> last = stored(transaction, member).filter(stored -> stored.readyAt() != null)
+                .map(stored -> stored.phone().phoneId());
+        if (phoneId != null && !last.equals(Optional.of(phoneId))) {
+            return false;
+        }
+        return member.trackerId() == null ? last.isPresent()
+                : GameTrackerKeys.PHONE.equals(keyKinds(transaction, member.gameSessionId()).get(member.id()));
     }
 
     private GameApp.Config config(String phase, GameApp.Session session, GameApp.Member member,
@@ -106,13 +120,13 @@ public class GameAppService {
         return value == null ? null : GameErrors.text(value, limit, label);
     }
 
-    /** A valid report, with every check. */
+    /** A valid report, with every check. A required one that the app forgot has failed. */
     private static GameApp.Phone valid(GameApp.Phone phone) {
         if (phone.checks() == null) {
             throw GameErrors.invalid("checks is required");
         }
         Map<String, Boolean> checks = new LinkedHashMap<>();
-        GameApp.REQUIRED.forEach(check -> checks.put(check, phone.checks().get(check)));
+        GameApp.REQUIRED.forEach(check -> checks.put(check, phone.checks().getOrDefault(check, false)));
         GameApp.HINTS.forEach(check -> checks.put(check, phone.checks().get(check)));
         if (!checks.keySet().containsAll(phone.checks().keySet())) {
             throw GameErrors.invalid("Unknown check");

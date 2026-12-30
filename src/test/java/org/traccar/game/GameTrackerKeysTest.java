@@ -59,6 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -102,6 +103,8 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
     private Channel server;
     private HttpClient client;
     private Cast cast;
+    private volatile boolean lookupFails;
+    private final List<Throwable> failures = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void listen() throws Exception {
@@ -113,7 +116,12 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
         storage = new DatabaseStorage(config, source, MainModule.provideObjectMapper());
         var cache = new CacheManager(config, storage, mock(BroadcastService.class));
         connections = new ConnectionManager(config, cache, storage, mock(NotificationManager.class),
-                mock(BroadcastService.class), new DeviceLookupService(config, storage, timer),
+                mock(BroadcastService.class), new DeviceLookupService(config, storage, timer) {
+                    @Override
+                    public org.traccar.model.Device lookup(String[] uniqueIds) {
+                        return lookupFails ? null : super.lookup(uniqueIds);
+                    }
+                },
                 new GameMirrorDevices(source, MainModule.provideObjectMapper()));
         keys = new GameTrackerKeys(source);
         var forwarder = mock(NetworkForwarder.class);
@@ -149,11 +157,19 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
                                             received.add(position);
                                         }
                                     }
+
+                                    @Override
+                                    public void exceptionCaught(ChannelHandlerContext context, Throwable error) {
+                                        failures.add(error);
+                                        context.close();
+                                    }
                                 });
                     }
                 }).bind(new InetSocketAddress("127.0.0.1", 0)).sync().channel();
         client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         clearInvocations(commands);
+        received.clear();
+        lookupFails = false;
         output.clear();
         Logger.getLogger("").addHandler(logs);
         Logger.getLogger("org.traccar").setLevel(Level.ALL);
@@ -247,9 +263,9 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
     void theLimitsOfTheKeyAndOfTheSessionCount() throws Exception {
         clock.set(T0.plusMillis(60_700));
         String first = key("Anna", "phone-1");
-        Instant made = T0.plusSeconds(60);
-        assertFalse(counts("Anna", first, made.minusSeconds(1)));
-        assertTrue(counts("Anna", first, made));
+        // The first key counts from the opening, because the clocks of phones differ.
+        assertFalse(counts("Anna", first, T0.minusSeconds(1)));
+        assertTrue(counts("Anna", first, T0));
         // No rule of its own for clocks that are ahead.
         assertTrue(counts("Anna", first, T0.plus(Duration.ofDays(1))));
 
@@ -269,6 +285,102 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
         phases.open(cast.session, operator);
         assertTrue(counts("Anna", second, T0.plusSeconds(240)));
         assertSecret(first, second);
+    }
+
+    @Test
+    void aNewKeyOfTheSamePhoneTakesWhatThePhoneHasStored() throws Exception {
+        clock.set(T0.plusSeconds(60));
+        String other = key("Anna", "phone-1");
+        clock.set(T0.plusSeconds(120));
+        String old = key("Anna", "phone-2");
+        clock.set(T0.plusSeconds(180));
+        key("Anna", "phone-2");
+        clock.set(T0.plusSeconds(240));
+        String newest = key("Anna", "phone-2");
+        assertTrue(counts("Anna", newest, T0.plusSeconds(120)));
+        assertFalse(counts("Anna", newest, T0.plusSeconds(119)));
+        assertTrue(counts("Anna", old, T0.plusSeconds(180)));
+        assertFalse(counts("Anna", old, T0.plusSeconds(181)));
+        assertTrue(counts("Anna", other, T0.plusSeconds(120)));
+
+        // After a simulation the start is strict again.
+        clock.set(T0.plusSeconds(300));
+        String simulation = key("Anna", null);
+        assertFalse(counts("Anna", simulation, T0.plusSeconds(299)));
+        clock.set(T0.plusSeconds(360));
+        assertFalse(counts("Anna", key("Anna", "phone-2"), T0.plusSeconds(359)));
+    }
+
+    /** The phone keeps its stored positions when its person becomes another member. */
+    @Test
+    void positionsOfTheFormerMemberNeverReachTheNewOne() throws Exception {
+        String former = key("Ben", "phone-1");
+        clock.set(T0.plusMillis(60_700));
+        long account = cast.account("Ben");
+        members.retire(cast.session, cast.members.get("Ben"));
+        long hunter = plan(cast.session, "hunter", "New Ben").id();
+        members.bindTracker(cast.session, hunter, device());
+        members.bindAccount(cast.session, hunter, account);
+        cast.members.put("New Ben", hunter);
+        cast.devices.put("New Ben", number("SELECT trackerid FROM tc_game_session_members WHERE id = ?", hunter));
+        clock.set(T0.plusSeconds(120));
+        String key = key("New Ben", "phone-1");
+        for (int second : List.of(0, 30, 59, 60)) {
+            assertFalse(counts("New Ben", key, T0.plusSeconds(second)), second + " s");
+            assertTrue(counts("Ben", former, T0.plusSeconds(second)), second + " s");
+        }
+        // Before the key was made, but as the new member.
+        assertTrue(counts("New Ben", key, T0.plusSeconds(61)));
+
+        // Somebody else on a member that had a key: strict.
+        key("Anna", "phone-2");
+        members.bindAccount(cast.session, cast.members.get("Anna"), user());
+        clock.set(T0.plusSeconds(180));
+        assertFalse(counts("Anna", key("Anna", "phone-3"), T0.plusSeconds(179)));
+    }
+
+    @Test
+    void theFirstSimulationOfAPlaceholderStartsWithIt() throws Exception {
+        clock.set(T0.plusSeconds(60));
+        long place = plan(cast.session, "player", "Place").id();
+        members.bindTracker(cast.session, place, device());
+        cast.members.put("Place", place);
+        cast.devices.put("Place", number("SELECT trackerid FROM tc_game_session_members WHERE id = ?", place));
+        members.unbindAccount(cast.session, cast.members.get("Carl"));
+        clock.set(T0.plusSeconds(120));
+        String key = key("Place", null);
+        assertTrue(counts("Place", key, T0.plusSeconds(60)));
+        assertFalse(counts("Place", key, T0.plusSeconds(59)));
+        // Nothing tells since when nobody plays Carl.
+        assertFalse(counts("Carl", key("Carl", null), T0.plusSeconds(119)));
+    }
+
+    @Test
+    void anUploadIsRepeatedWhenTheTrackerCannotBeLookedUp() throws Exception {
+        String key = key("Anna", "phone-1");
+        lookupFails = true;
+        assertEquals(400, form(key, T0));
+        assertEquals(400, json(key, T0));
+        assertEquals(200, form(key, T0.minusSeconds(1)));
+        assertTrue(received.isEmpty());
+        assertNull(online("Anna"));
+        lookupFails = false;
+        assertTrue(counts("Anna", key, T0));
+    }
+
+    @Test
+    void aMalformedFormDoesNotShowItsKey() throws Exception {
+        String key = key("Anna", "phone-1");
+        failures.clear();
+        for (String body : List.of("id=" + key + "&lat=47.1%zz", "id=" + key + "&lat=47.1%")) {
+            assertThrows(java.io.IOException.class, () -> post("application/x-www-form-urlencoded", body));
+        }
+        assertEquals(2, failures.size());
+        for (Throwable failure : failures) {
+            assertEquals("Malformed request parameters", failure.getMessage());
+            assertNull(failure.getCause());
+        }
+        assertSecret(key);
     }
 
     @Test

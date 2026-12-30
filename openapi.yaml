@@ -115,9 +115,12 @@ tags:
     description: >-
       The own phone app of the signed-in member (API 26). Its account is told with the topic game-status over
       /api/socket whenever the configuration may have changed. The phone sends positions to positionUrl with its key
-      as the device ID (OsmAnd protocol, form or JSON). A position counts if it was recorded while the key was the
-      member's current one and between the first opening and the closing of the session, whenever it arrives. Every
-      other upload with an ID that starts with mhk_ is answered with 200 and discarded.
+      as the device ID (OsmAnd protocol, form or JSON). A position counts if it was recorded between the start and the
+      end of the key and between the first opening and the closing of the session, whenever it arrives. A key starts
+      with the one it replaces if that belongs to the same phone, as the member's first key when the person became
+      this member in the open session, and otherwise when it is made. Every other upload with an ID that starts with
+      mhk_ is answered with 200 and discarded. After a change to another member or session, the app has to send what
+      it stored before with the old key.
   - name: Game Controller
     description: >-
       Server-wide controller lease for Traccar Tool (administrators only). Fenced requests carry the current
@@ -6054,6 +6057,12 @@ paths:
         An account that takes part in no open session gets the phase closed if the last session it played in is closed,
         and none otherwise, also while it is planned in a prepared session.
       tags: [Game App]
+      parameters:
+        - name: phoneId
+          in: query
+          description: The phone that asks, for phoneReady
+          schema:
+            type: string
       responses:
         '200':
           description: OK
@@ -6067,7 +6076,7 @@ paths:
       summary: Makes this phone the one that sends for the member, and returns its key once (API 26)
       description: >-
         The member's current key, of any phone or of the simulation, ends; what was recorded before still counts.
-        The same phone gets a new key too.
+        The same phone gets a new key too, which also counts for what the old one did.
       tags: [Game App]
       requestBody:
         required: true
@@ -8607,7 +8616,8 @@ components:
         phoneReady:
           type: boolean
           description: >-
-            Whether a phone holds the member's current key. It can be another phone than the one that asks.
+            With phoneId, whether this phone was the last one made ready and still holds the member's current key.
+            Without it, whether any phone does. For a member without a tracker, whether the phone was made ready.
     GameAppPhone:
       type: object
       required: [phoneId, checks]
@@ -8626,7 +8636,9 @@ components:
           type: [string, 'null']
           maxLength: 64
         checks:
-          description: True is good; null or absent for what this phone does not have or does not know; other names are refused (400)
+          description: >-
+            True is good; null for what this phone does not have or does not know. An absent required check counts as
+            false, an absent hint (activity, wifiOff, dataSaverOff) as null. Other names are refused (400).
           type: object
           properties:
             locationAlways:

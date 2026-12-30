@@ -27,9 +27,9 @@ import java.util.Optional;
  * The keys that phones and the simulation upload positions of a member with, in place of a device ID. A key is a
  * secret: it is shown once, stored as SHA-256 and written to no log.
  *
- * <p>A key counts for what was recorded while it was the member's current key and between the first opening and the
- * closing of the session, whenever that arrives. Everything else is discarded, but answered like an accepted upload,
- * because a phone would otherwise repeat it forever.
+ * <p>A key counts for what was recorded from its start ({@link #start}) until it ended, and between the first opening
+ * and the closing of the session, whenever that arrives. Everything else is discarded, but answered like an accepted
+ * upload, because a phone would otherwise repeat it forever.
  *
  * <p>A member has one current key. It ends when the member gets another one or is retired, and a phone's key also when
  * somebody else plays the member, whose phone has yet to report. A deletion of the session removes the keys with its
@@ -51,7 +51,7 @@ public class GameTrackerKeys implements GameBindingHook {
 
         /**
          * Whether a position recorded at this time counts; the limits themselves do. Phones send whole seconds, so the
-         * second in which the session opened or the key was made counts from its start.
+         * second in which the session opened or the key started counts from its beginning.
          */
         public boolean covers(Instant fixTime) {
             return openedAt != null && !fixTime.isBefore(openedAt.truncatedTo(ChronoUnit.SECONDS))
@@ -103,14 +103,55 @@ public class GameTrackerKeys implements GameBindingHook {
 
     /** Makes the member's new current key, of a phone or, without a phone, of the simulation, and returns it. */
     static String create(GameTransaction transaction, long memberId, String phoneId) throws SQLException {
+        Instant start = start(transaction, memberId, phoneId);
         end(transaction, memberId, false);
         byte[] secret = new byte[KEY_BYTES];
         RANDOM.nextBytes(secret);
         String key = PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         transaction.insert("INSERT INTO tc_game_tracker_keys (gamesessionid, memberid, keyhash, kind, phoneid,"
                 + " validfrom, activememberid) VALUES (?, ?, ?, ?, ?, ?, ?)", transaction.session(), memberId,
-                hash(key), phoneId == null ? SIMULATION : PHONE, phoneId, transaction.now(), memberId);
+                hash(key), phoneId == null ? SIMULATION : PHONE, phoneId, start, memberId);
         return key;
+    }
+
+    /**
+     * From when a new key of a member counts. A phone uploads what it has stored with its newest key, so a key that
+     * replaces one of the same phone starts with that one. The member's first key starts with the member, because the
+     * clocks of phones differ. After any other key it starts now, so that nothing is taken from two sources.
+     */
+    private static Instant start(GameTransaction transaction, long memberId, String phoneId) throws SQLException {
+        if (phoneId != null) {
+            Optional<Instant> same = transaction.first("SELECT validfrom FROM tc_game_tracker_keys"
+                    + " WHERE activememberid = ? AND phoneid = ?", rows -> GameTime.get(rows, "validfrom"), memberId,
+                    phoneId);
+            if (same.isPresent()) {
+                return same.get();
+            }
+        }
+        boolean replaces = transaction.exists("SELECT 1 FROM tc_game_tracker_keys WHERE gamesessionid = ?"
+                + " AND memberid = ?", transaction.session(), memberId);
+        return replaces ? transaction.now() : memberSince(transaction, memberId).orElse(transaction.now());
+    }
+
+    /**
+     * Since when the member is played by who plays it now, or exists if nobody ever played it. Empty when somebody
+     * played it before and nobody does now.
+     */
+    private static Optional<Instant> memberSince(GameTransaction transaction, long memberId) throws SQLException {
+        Optional<Instant> bound = transaction.first("SELECT a.boundat, s.openedat FROM tc_game_member_accounts a"
+                + " JOIN tc_game_sessions s ON s.id = a.gamesessionid WHERE a.gamesessionid = ? AND a.memberid = ?"
+                + " AND a.unboundat IS NULL", rows -> {
+                    Instant since = GameTime.get(rows, "boundat");
+                    // A phone may still hold what it recorded as another member, also in the second of the change.
+                    return since.equals(GameTime.get(rows, "openedat")) ? since
+                            : since.plusSeconds(1).minusMillis(1).truncatedTo(ChronoUnit.SECONDS);
+                }, transaction.session(), memberId);
+        if (bound.isPresent()) {
+            return bound;
+        }
+        return transaction.first("SELECT createdat FROM tc_game_session_members m WHERE id = ? AND NOT EXISTS"
+                + " (SELECT 1 FROM tc_game_member_accounts a WHERE a.memberid = m.id)",
+                rows -> GameTime.get(rows, "createdat"), memberId);
     }
 
     /** Ends the member's current key, or only one of a phone. */

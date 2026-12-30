@@ -775,10 +775,11 @@ public abstract class GameApiTest extends GameTestBase {
     void theAppAndItsPhonesHaveTheDocumentedShapes() throws Exception {
         long session = session(SETTINGS);
         GameMember anna = bound(session, "player");
-        GameApp.Phone phone = new GameApp.Phone("phone-1", "Pixel", "android", "1.0", Map.of("push", false),
-                80);
+        GameApp.Phone phone = new GameApp.Phone("phone-1", "Pixel", "android", "1.0", Map.of("locationAlways", true,
+                "locationPrecise", true, "notifications", true, "push", false, "battery", true, "backgroundRefresh", true,
+                "powerSavingOff", true), 80);
         as(anna);
-        JsonNode config = (JsonNode) appApi.config().getEntity();
+        JsonNode config = (JsonNode) appApi.config(null).getEntity();
         assertEquals("open", config.get("phase").asText());
         assertEquals(session, config.at("/session/id").asLong());
         assertEquals(anna.id(), config.at("/member/id").asLong());
@@ -805,7 +806,7 @@ public abstract class GameApiTest extends GameTestBase {
                 new GameSessionResource.SimulationRequest(List.of(anna.id()))).getEntity()).get(0);
         assertEquals(anna.id(), key.get("memberId").asLong());
         caller = user();
-        assertEquals("none", ((JsonNode) appApi.config().getEntity()).get("phase").asText());
+        assertEquals("none", ((JsonNode) appApi.config(null).getEntity()).get("phase").asText());
         assertCode(403, () -> appApi.ready(phone));
         assertCode(403, () -> appApi.status(phone));
     }

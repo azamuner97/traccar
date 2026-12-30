@@ -106,7 +106,7 @@ final class GameSessionDeletion {
             transaction.bumpSession();
             transaction.afterCommit(() -> publisher.operators(GameSessionService.SESSIONS_INVALIDATION));
         }
-        // Their uploads are discarded from now on, so that no position is written to a track that is being deleted.
+        // Discards the uploads that arrive from now on; one that was accepted just before can still be stored.
         transaction.update("DELETE FROM tc_game_tracker_keys WHERE gamesessionid = ?", sessionId);
         return devices(transaction);
     }
