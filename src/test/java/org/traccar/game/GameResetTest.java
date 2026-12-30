@@ -184,7 +184,7 @@ abstract class GameResetTest extends GameCastTestBase {
         track(foreign, 2);
         execute("UPDATE tc_devices SET motionstreak = TRUE, motionstate = TRUE, motionpositionid = ?, motiontime = ?,"
                 + " motiondistance = 700 WHERE id = ?", last(anna), T0, anna);
-        members.retire(cast.session, cast.members.get("Ben"));
+        setup.retire(cast.session, cast.members.get("Ben"));
         publisher.clear();
         String reset = id();
 

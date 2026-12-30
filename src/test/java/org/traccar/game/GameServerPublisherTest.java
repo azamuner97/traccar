@@ -70,7 +70,7 @@ public class GameServerPublisherTest {
         source = GameSchemaFixture.model2();
         GameTransactions transactions = new GameTransactions(source);
         var sessions = new GameSessionService(transactions, new ObjectMapper());
-        var members = new GameMemberService(transactions);
+        var members = new GameSetupFixture(transactions, new GameMemberService(transactions), GamePublisher.NONE);
         session = sessions.create("Publisher", 5, 5, JsonNodeFactory.instance.objectNode()).id();
         long other = sessions.create("Other", 5, 5, JsonNodeFactory.instance.objectNode()).id();
         for (long id : List.of(session, other)) {
@@ -81,17 +81,15 @@ public class GameServerPublisherTest {
         hunter = account("hunter");
         spectator = account("spectator");
         retired = account("retired");
-        playerMember = members.plan(session, GameMember.PLAYER, null, "Player").id();
-        members.bindAccount(session, playerMember, player);
-        members.bindAccount(session, members.plan(session, GameMember.HUNTER, null, "Hunter").id(), hunter);
-        members.bindAccount(session, members.plan(session, GameMember.SPECTATOR, null, "Spectator").id(),
-                spectator);
-        long leaving = members.plan(session, GameMember.SUPPORTER, null, "Leaving").id();
-        members.bindAccount(session, leaving, retired);
+        playerMember = members.plan(session, GameMember.PLAYER, "Player").id();
+        members.account(session, playerMember, player);
+        members.account(session, members.plan(session, GameMember.HUNTER, "Hunter").id(), hunter);
+        members.account(session, members.plan(session, GameMember.SPECTATOR, "Spectator").id(), spectator);
+        long leaving = members.plan(session, GameMember.SUPPORTER, "Leaving").id();
+        members.account(session, leaving, retired);
         members.retire(session, leaving);
-        members.plan(session, GameMember.PLAYER, null, "Without account");
-        members.bindAccount(other, members.plan(other, GameMember.PLAYER, null, "Elsewhere").id(),
-                account("elsewhere"));
+        members.plan(session, GameMember.PLAYER, "Without account");
+        members.account(other, members.plan(other, GameMember.PLAYER, "Elsewhere").id(), account("elsewhere"));
         publisher = new GameServerPublisher(transactions, cache, connections, outbox);
     }
 
@@ -183,11 +181,11 @@ public class GameServerPublisherTest {
     @Test
     void nobodyIsToldOfASessionThatIsNotOpen() throws Exception {
         GameTransactions transactions = new GameTransactions(source);
-        var members = new GameMemberService(transactions);
+        var members = new GameSetupFixture(transactions, new GameMemberService(transactions), GamePublisher.NONE);
         long prepared = new GameSessionService(transactions, new ObjectMapper()).create("Prepared", 5, 5,
                 JsonNodeFactory.instance.objectNode()).id();
-        long member = members.plan(prepared, GameMember.PLAYER, null, "Player").id();
-        members.bindAccount(prepared, member, account("planned"));
+        long member = members.plan(prepared, GameMember.PLAYER, "Player").id();
+        members.account(prepared, member, account("planned"));
         publisher.invalidate(new GamePublisher.Invalidation(prepared, GamePublisher.STATUS, null));
         publisher.invalidate(new GamePublisher.Invalidation(prepared, GamePublisher.STATUS, Set.of(member)));
         verify(connections, times(2)).updateGameUsers(true, Set.of(), GamePublisher.STATUS);

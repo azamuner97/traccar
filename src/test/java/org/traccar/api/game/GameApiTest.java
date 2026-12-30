@@ -16,7 +16,6 @@ import org.traccar.game.GameApp;
 import org.traccar.game.GameAppService;
 import org.traccar.game.GameBindingHook;
 import org.traccar.game.GameControllerService;
-import org.traccar.game.GameDeviceListService;
 import org.traccar.game.GameDocumentService;
 import org.traccar.game.GameEffectsService;
 import org.traccar.game.GameExecutionService;
@@ -115,8 +114,7 @@ public abstract class GameApiTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions),
-                new GamePlayingFieldLinks(publisher));
+        return Set.of(new GamePlanInvalidation(publisher), new GamePlayingFieldLinks(publisher));
     }
 
     @Override
@@ -126,8 +124,7 @@ public abstract class GameApiTest extends GameTestBase {
                 new GameSnapshotService(transactions, mapper),
                 new GameRequestService(transactions, mapper, publisher), new GameJokerService(transactions, publisher),
                 timetables = new GameTimetableService(transactions, mapper, publisher),
-                new GameDocumentService(transactions, mapper, cipher()), new GameLogService(transactions, publisher),
-                new GameDeviceListService(transactions, mapper),
+                new GameDocumentService(transactions, mapper), new GameLogService(transactions, publisher),
                 new GameSetupService(transactions, members, publisher),
                 new GameAppService(transactions, publisher, new Config()),
                 new GamePlayingFieldService(transactions, publisher),
@@ -332,93 +329,42 @@ public abstract class GameApiTest extends GameTestBase {
         assertEquals(2, updated.path("settings").path("revision").asLong());
         assertEquals(6, updated.path("settings").path("schemaVersion").asInt());
 
-        JsonNode anna = sessionsApi.plan(session, new GameSessionResource.MemberInput("player", null, "Anna"));
-        long annaId = anna.get("id").asLong();
-        assertEquals(1, anna.get("number").asInt());
-        assertEquals(1, anna.get("stateRevision").asLong());
-        int annaUser = user();
-        int annaTracker = device();
-        sessionsApi.bindAccount(session, annaId, new GameSessionResource.AccountInput((long) annaUser));
-        JsonNode bound = sessionsApi.bindTracker(session, annaId, new GameSessionResource.TrackerInput(
-                (long) annaTracker));
-        assertEquals(annaUser, bound.get("userId").asLong());
-        assertEquals(annaTracker, bound.get("trackerId").asLong());
-        assertEquals("Anna B", sessionsApi.renameMember(session, annaId,
-                new GameSessionResource.NameInput("Anna B")).get("displayName").asText());
-        JsonNode hunter = sessionsApi.plan(session, new GameSessionResource.MemberInput("hunter", null, "Hugo"));
-        assertEquals(2, sessionsApi.members(session).size());
-        assertEquals(annaId, sessionsApi.members(session).get(0).get("id").asLong());
-
-        // Resource rows, with their lifecycle.
-        long mirrorDevice = device();
-        JsonNode mirror = sessionsApi.addMirror(session, new GameSessionResource.MirrorInput(mirrorDevice, annaId,
-                "hunter", null));
-        long mirrorId = mirror.get("id").asLong();
-        sessionsApi.addGroup(session, new GameSessionResource.GroupInput((long) group(), "player", null));
-        JsonNode rows = sessionsApi.resources(session);
-        assertEquals(1, rows.get("mirrors").size());
-        assertEquals(1, rows.get("groups").size());
-        assertEquals("retiring", sessionsApi.retireResource(session, "mirrors", mirrorId).get("state").asText());
-        assertEquals("active", sessionsApi.reactivateResource(session, "mirrors", mirrorId).get("state").asText());
-        long replacement = device();
-        assertEquals(replacement, sessionsApi.rebindResource(session, "mirrors", mirrorId,
-                new GameSessionResource.RebindInput(replacement)).get("deviceId").asLong());
-        sessionsApi.retireResource(session, "mirrors", mirrorId);
-        assertEquals(204, sessionsApi.removeResource(session, "mirrors", mirrorId).getStatus());
-        assertCode(404, () -> sessionsApi.retireResource(session, "geofences", 1));
-
         // The setup: a dry run changes nothing, 422 lists the broken rules, incomplete requests answer 400.
-        JsonNode setup = sessionsApi.setup(session);
-        var place = new GameSetup.Place(null, "player", 90, " ", null);
-        var update = new GameSetup.Update(setup.get("revision").asLong(),
-                Map.of("player", "Reds", "supporter", "Greens", "hunter", "Blues"), List.of(), List.of(place));
-        Response unnamed = sessionsApi.updateSetup(session, false, update);
+        JsonNode empty = sessionsApi.setup(session);
+        assertEquals(0, empty.get("revision").asLong());
+        Map<String, String> groups = Map.of("player", "Reds", "supporter", "Greens", "hunter", "Blues");
+        Response unnamed = sessionsApi.updateSetup(session, false, new GameSetup.Update(0L, groups, List.of(),
+                List.of(new GameSetup.Place(null, "player", 1, " ", null))));
         assertEquals(422, unnamed.getStatus());
         assertEquals("missingName", ((JsonNode) unnamed.getEntity()).get("errors").get(0).get("code").asText());
-        Response rehearsed = sessionsApi.updateSetup(session, true, new GameSetup.Update(update.expectedRevision(),
-                update.groups(), List.of(), List.of(new GameSetup.Place(null, "player", 90, "Zoe", null))));
+        long annaUser = user();
+        setup.enrol(annaUser);
+        var update = new GameSetup.Update(0L, groups, List.of(), List.of(
+                new GameSetup.Place(null, "player", 1, "Anna", annaUser),
+                new GameSetup.Place(null, "hunter", 1, "Hugo", null)));
+        Response rehearsed = sessionsApi.updateSetup(session, true, update);
         assertEquals(200, rehearsed.getStatus());
         assertEquals("Reds", ((JsonNode) rehearsed.getEntity()).get("groups").get("player").asText());
-        assertEquals(setup, sessionsApi.setup(session));
+        assertEquals(empty, sessionsApi.setup(session));
+        assertEquals(200, sessionsApi.updateSetup(session, false, update).getStatus());
+        JsonNode anna = sessionsApi.members(session).get(0);
+        long annaId = anna.get("id").asLong();
+        assertEquals(2, sessionsApi.members(session).size());
+        assertEquals(1, anna.get("number").asInt());
+        assertEquals("Anna", anna.get("displayName").asText());
+        assertEquals(annaUser, anna.get("userId").asLong());
+        assertTrue(anna.get("trackerId").asLong() > 0);
+        JsonNode rows = sessionsApi.resources(session);
+        assertEquals(3, rows.get("mirrors").size());
+        assertEquals("active", rows.get("mirrors").get(0).get("state").asText());
+        assertEquals(annaId, rows.get("mirrors").get(0).get("sourceMemberId").asLong());
+        assertTrue(rows.get("groups").findValuesAsText("purpose").contains("player"));
         assertCode(400, () -> sessionsApi.updateSetup(session, false, null));
         assertCode(400, () -> sessionsApi.updateSetup(session, false,
-                new GameSetup.Update(null, update.groups(), List.of(), List.of(place))));
+                new GameSetup.Update(null, groups, List.of(), update.members())));
+        assertCode(409, () -> sessionsApi.updateSetup(session, false, update));
 
-        // Documents, checkpoints, timetable and logs.
-        // The device list: revision 0 without one, 422 with every failing row, the stored (trimmed) list.
-        JsonNode emptyList = sessionsApi.deviceList(session);
-        assertEquals(0, emptyList.get("revision").asLong());
-        assertTrue(emptyList.get("updatedAt").isNull());
-        assertEquals(0, emptyList.get("document").get("devices").size());
-        Response refused = sessionsApi.updateDeviceList(session, new GameSessionResource.DocumentUpdate(0L, null,
-                json("{\"devices\": [{\"name\": \"Hugo\", \"deviceIdentifier\": \"h-1\", \"role\": \"hunter\","
-                        + " \"roleNumber\": 0}]}")));
-        assertEquals(422, refused.getStatus());
-        JsonNode refusal = (JsonNode) refused.getEntity();
-        assertEquals("The device list was rejected", refusal.get("message").asText());
-        assertEquals(List.of("invalidRoleNumber", "noPlayer"), refusal.get("errors").findValuesAsText("code"));
-        assertEquals(0, refusal.get("errors").get(0).get("index").asInt());
-        assertTrue(refusal.get("errors").get(1).get("index").isNull());
-        JsonNode devices = json("{\"devices\": [{\"name\": \" Anna \", \"deviceIdentifier\": \"a-1\","
-                + " \"role\": \"player\", \"roleNumber\": 1}]}");
-        Response stored = sessionsApi.updateDeviceList(session, new GameSessionResource.DocumentUpdate(0L, null,
-                devices));
-        assertEquals(200, stored.getStatus());
-        assertEquals(1, ((JsonNode) stored.getEntity()).get("revision").asLong());
-        assertEquals("Anna", sessionsApi.deviceList(session).get("document").get("devices").get(0).get("name")
-                .asText());
-        assertEquals(clock.instant().toString(), sessionsApi.deviceList(session).get("updatedAt").asText());
-        assertCode(400, () -> sessionsApi.updateDeviceList(session, new GameSessionResource.DocumentUpdate(null,
-                null, devices)));
-        assertCode(400, () -> sessionsApi.updateDeviceList(session, new GameSessionResource.DocumentUpdate(1L,
-                null, json("{\"rows\": []}"))));
-        assertCode(409, () -> sessionsApi.updateDeviceList(session, new GameSessionResource.DocumentUpdate(0L,
-                null, json("{\"devices\": [{\"name\": \"Ben\", \"deviceIdentifier\": \"b-1\","
-                        + " \"role\": \"player\", \"roleNumber\": 2}]}"))));
-        assertEquals(1, sessionsApi.updateCredentials(session, new GameSessionResource.DocumentUpdate(0L, 1,
-                json("{\"base\": \"secret\"}"))).revision());
-        assertEquals("secret", ((JsonNode) sessionsApi.credentials(session).getEntity()).path("document")
-                .path("base").asText());
+        // Checkpoints, timetable and logs.
         JsonNode checkpoint = sessionsApi.putCheckpoint(session, "monitoring",
                 new GameSessionResource.DocumentUpdate(0L, 1, json("{\"cursor\": 1}")));
         assertEquals(T0.plus(Duration.ofMinutes(1)).toString(), checkpoint.get("updatedAt").asText());
@@ -484,16 +430,15 @@ public abstract class GameApiTest extends GameTestBase {
         assertEquals(2, snapshot.get("members").size());
         assertEquals("no-store", sessionsApi.snapshot(session).getHeaderString("Cache-Control"));
 
-        // Retirement: another role is another member, which takes over the account.
-        sessionsApi.retire(session, annaId);
-        JsonNode supporter = sessionsApi.plan(session, new GameSessionResource.MemberInput("supporter", null,
-                "Anna S"));
-        assertEquals(annaUser, sessionsApi.bindAccount(session, supporter.get("id").asLong(),
-                new GameSessionResource.AccountInput((long) annaUser)).get("userId").asLong());
+        // Another role is another member, which takes over the account.
+        assertEquals(200, sessionsApi.updateSetup(session, false, new GameSetup.Update(1L, groups, List.of(), List.of(
+                new GameSetup.Place(null, "player", 2, "Ben", null),
+                new GameSetup.Place(null, "supporter", 1, "Anna S", annaUser)))).getStatus());
         JsonNode retired = sessionsApi.members(session).get(0);
         assertEquals(annaId, retired.get("id").asLong());
         assertEquals("retired", retired.get("state").asText());
-        sessionsApi.retire(session, hunter.get("id").asLong());
+        assertTrue(retired.get("userId").isNull());
+        assertEquals(annaUser, sessionsApi.members(session).get(3).get("userId").asLong());
         assertEquals(204, sessionsApi.delete(session).getStatus());
         assertCode(404, () -> sessionsApi.get(session));
     }
@@ -575,7 +520,7 @@ public abstract class GameApiTest extends GameTestBase {
                 () -> sessionsApi.members(session), () -> sessionsApi.jokerOverview(session),
                 () -> sessionsApi.listRequests(session, null, 0), () -> sessionsApi.timetable(session),
                 () -> sessionsApi.reset(session, new GameSessionResource.GameReset(UUID.randomUUID().toString())),
-                () -> sessionsApi.credentials(session), () -> sessionsApi.logs(session, null, 0, null, false),
+                () -> sessionsApi.setup(session), () -> sessionsApi.logs(session, null, 0, null, false),
                 () -> grant(session, game.anna(), GameJokerRepository.FAKE_PING, 1),
                 () -> deliver(session, List.of(), ping(game.anna(), 1)),
                 () -> notificationsApi.initialize(session),
@@ -626,7 +571,7 @@ public abstract class GameApiTest extends GameTestBase {
         assertEquals("executing", sessionsApi.claimRequest(session, requestId, HEADER).get("status").asText());
         // The request's ping is an intent: its completion commits with the positions the server writes.
         trackerPosition(game.carl().trackerId(), 47.0, 8.0, T0.minusSeconds(5));
-        resources.addMirror(session, device(), game.carl().id(), "hunter", null);
+        setup.mirror(session, device(), game.carl().id(), "hunter", null);
         JsonNode pinged = sessionsApi.applyEffects(session, HEADER, new GameEffectsService.Delivery("api-delivery-"
                 + ++deliveries, List.of(), List.of(new GamePingEngine.Intent(GamePingEngine.SPEEDHUNT,
                         game.carl().id(), null, List.of("hunters"), null, null, null,
@@ -670,7 +615,7 @@ public abstract class GameApiTest extends GameTestBase {
         long session = game.session();
         grant(session, null, GameJokerRepository.SPEEDHUNT, 2);
         for (GameMember member : List.of(game.anna(), game.ben(), game.carl())) {
-            resources.addMirror(session, device(), member.id(), "hunter", null);
+            setup.mirror(session, device(), member.id(), "hunter", null);
             trackerPosition(member.trackerId(), 47.1, 8.5, T0.minusSeconds(2));
         }
         List<GamePingEngine.Intent> intents = new ArrayList<>();
@@ -1572,9 +1517,9 @@ public abstract class GameApiTest extends GameTestBase {
                 + " \"player_amount\": 30, \"player_visit_amount\": 15, \"on_exceeded\": \"automatic\"}}}");
         lease(session, EPOCH);
         clock.advance(Duration.ofMinutes(10));
-        GameMember anna = members.bindTracker(session, members.bindAccount(session,
+        GameMember anna = setup.tracker(session, setup.account(session,
                 plan(session, "player", "Anna").id(), user()).id(), device());
-        GameMember carl = members.bindAccount(session, plan(session, "supporter", "Carl").id(), user());
+        GameMember carl = setup.account(session, plan(session, "supporter", "Carl").id(), user());
         GameMember hunter = bound(session, "hunter");
         GameMember spectator = bound(session, "spectator");
         publisher.clear();

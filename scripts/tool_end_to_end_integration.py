@@ -6,18 +6,19 @@ Run against the full Docker profile with Traccar Tool's virtual environment:
         --tool-source ../../Traccar-Tool/src
 
 It drives the Tool's own composition, not HTTP calls of its own: the server connection with the controller lease,
-the session repository, the device-list editor's document (Excel import, server rejections and conflicts, member
-states) and device setup on the saved list with member planning, the timetable editor's
+the session repository, the device-list editor's document (Excel import, a member who gets another group) with the
+session's setup (preview, server rejections and conflicts), the phase of the session, the timetable editor's
 document (changesets, server rejections, conflicts, Excel round trip, the execution toggle), the Traccar client with
 the session's effects and game state, and the game services that need no window. See ``game_notification_integration``
-for the environment and the temporary administrator. Pushes reach only fixture accounts without push tokens.
+for the environment, the temporary administrator and the invited people. Pushes reach only accounts without push
+tokens.
 """
 
 import argparse
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
-import secrets
 import sys
 import tempfile
 import time
@@ -34,31 +35,28 @@ class Progress:
         self.lines.append(str(message))
 
 
+GROUPS = {"player": "Players", "supporter": "Supporters", "hunter": "Hunters"}
+
+
 def write_device_list(path, rows):
-    """A device-list workbook with the template's headers, written by the Tool's exporter."""
-    from traccar_game_manager.application.ports.device_list import DeviceListExport
+    """A device-list workbook, written by the Tool's exporter."""
+    from traccar_game_manager.application.ports.session_setup import DeviceListExport
     from traccar_game_manager.infrastructure.files.device_list import ExcelDeviceListWorkbooks
-    ExcelDeviceListWorkbooks().write(path, DeviceListExport(tuple(
-        ((display, unique_id, str(number), role), ("", "", "", "")) for display, unique_id, role, number in rows)))
+    ExcelDeviceListWorkbooks().write(path, DeviceListExport(tuple(rows), tuple(GROUPS.values())))
 
 
 def main(tool_source):
     sys.path.insert(0, tool_source)
     from traccar_game_manager.app.connection import (
         ConnectionHolder, connect_to_server, effects_factory, fenced_transport_factory, game_state_factory)
-    from traccar_game_manager.app.device_setup import SavedDeviceListSource, create_device_list_document
-    from traccar_game_manager.application.device_setup.models import DeviceSetupPlanningRequest
-    from traccar_game_manager.application.ports.device_list import DeviceListConflict, DeviceListRejected
     from traccar_game_manager.domain.server_profiles import ServerProfile
     from traccar_game_manager.domain.session.document import validate_session_document
     from traccar_game_manager.domain.session.factory import default_session_template
-    from traccar_game_manager.infrastructure.traccar.device_setup import create_device_setup_service
     from traccar_game_manager.infrastructure.traccar.factory import TraccarClientFactory
     from traccar_game_manager.infrastructure.traccar.transport import RequestsTransport
 
     api.wait_for_server()
     admin_id = api.create_admin()
-    api.ADMIN_ID = [admin_id]
     fixtures = api.Fixtures()
     connection = None
     session_id = None
@@ -79,206 +77,129 @@ def main(tool_source):
         session = default_session_template(name)
         session["local_tz"] = "UTC"
         session["game_settings"].update({"pings_per_speedhunt": 4, "break_duration_minutes": 10})
-        session["user_passwords"] = {role: role + "-" + secrets.token_hex(8)
-                                     for role in ("player", "supporter", "hunter", "spectator")}
         session = connection.sessions.create(name, validate_session_document(session, name))
         session_id = connection.sessions.session_id(name)
         api.GAME_SESSION_IDS.append(session_id)
         session["traccar-server"] = profile.server_mapping(api.PASSWORD)
 
-        # The device list: a server document edited in the Tool's grid document, imported from Excel here.
-        prefix = api.PREFIX[-12:]
-        rows = [("Anna", prefix + "-anna", "player", 1), ("Ben", prefix + "-ben", "player", 2),
-                ("Sue", prefix + "-sue", "supporter", 1), ("Hugo", prefix + "-hugo", "hunter", 1),
-                ("Hanna", prefix + "-hanna", "hunter", 2)]
-        device_list = Path(tmp.name) / "devices.xlsx"
-        write_device_list(device_list, rows)
-        gateway = connection.device_list_for(name)
-        document = create_device_list_document(gateway, session_name=name, server_url=api.BASE,
-                                               applied_roster=lambda: dict(session.get("device_roster") or {}))
-
-        def reload_document():
-            document.apply_load(document.load_task()())
-            return document
-
-        reload_document()
-        assert document.base.revision == 0 and not document.seeded and not document.status().dirty
-        imported = document.apply_import(document.import_task(device_list)())
-        assert imported.warnings == (), imported
-        assert document.status().dirty and not document.problems()
-        # The real server refuses a list that breaks its rules (422, every failing row) and stores nothing.
-        devices_json = document.devices()
-        try:
-            gateway.save(0, devices_json + [dict(devices_json[0], name="anna", roleNumber=7)])
-            raise AssertionError("A duplicate name and identifier were stored")
-        except DeviceListRejected as refused:
-            assert [(item["index"], item["code"]) for item in refused.errors] == [
-                (5, "duplicateName"), (5, "duplicateDeviceIdentifier")], refused.errors
-        saved = document.apply_save(document.save_task()())
-        assert "revision 1" in saved.message, saved
-        try:
-            gateway.save(0, devices_json[:1])
-            raise AssertionError("A stale device list was stored")
-        except DeviceListConflict:
-            pass
-        reload_document()
-        assert [document.view().cell(item.key, "member").value for item in document.rows] == ["not applied"] * 5
-        groups = {"players": api.PREFIX + "-Players", "supporters": api.PREFIX + "-Supporters",
-                  "hunters": api.PREFIX + "-Hunters"}
-
-        def setup(current):
-            """Device setup on the saved device list, as Apply… runs it."""
-            request = DeviceSetupPlanningRequest(
-                session_name=name, session=current, players_group_name=groups["players"],
-                supporters_group_name=groups["supporters"], hunters_group_name=groups["hunters"],
-                supporter_password="supporter-" + secrets.token_hex(6))
-            client = clients.from_session(current)
-            service = create_device_setup_service(
-                client=client, request=request, device_list_source=SavedDeviceListSource(gateway),
-                session_saver=lambda session_name, document: connection.sessions.save(session_name, document),
-                mirror_only_jokers_in_use=lambda: False,
-                member_planner=lambda roster: connection.sessions.plan_members(name, roster))
-            plan = service.prepare(request)
-            progress = Progress()
-            result = service.apply(plan, progress)
-            connection.sessions.save(name, result.session)
-            assert connection.jobs.flush(30)
-            return result.session, progress, plan
-
-        def edit_and_save(values):
-            reload_document()
-            keys = {item.cells["deviceIdentifier"]: item.key for item in document.rows}
-            document.apply_edits({(keys[identifier], field): value for (identifier, field), value in values.items()})
-            return document.apply_save(document.save_task()())
-
-        session, progress, plan = setup(session)
-        assert plan.device_list_revision == 1 and [change.action for change in plan.member_changes] == ["create"] * 5
-        session["traccar-server"] = profile.server_mapping(api.PASSWORD)
-        reload_document()
-        assert [document.view().cell(item.key, "member").value for item in document.rows] == ["bound"] * 5
-        listed = api.request("GET", f"/game-sessions/{session_id}/members")
-        if any(item["state"] != "active" for item in listed):
-            print("MEMBERS", json.dumps(listed, indent=0))
-            print("PROGRESS", "\n".join(progress.lines))
-        members = {(item["role"], item["number"]): item for item in listed if item["state"] == "active"}
-        assert {key: item["displayName"] for key, item in members.items() if key[0] != "spectator"} == {
-            ("player", 1): "Anna", ("player", 2): "Ben", ("supporter", 1): "Sue", ("hunter", 1): "Hugo",
-            ("hunter", 2): "Hanna"}, members
-        devices = {device["uniqueId"]: device for device in api.request("GET", "/devices")}
-        for display, unique_id, role, number in rows:
-            member = members[(role, number)]
-            assert member["trackerId"] == devices[unique_id]["id"] and member["userId"], member
-            attributes = devices[unique_id]["attributes"]
-            assert attributes.get("traccarToolRole") == role and attributes.get("traccarToolRoleNumber") == number
-            # Role and number identify a member only within its session: the marker names the session.
-            assert attributes.get("traccarToolGameSessionId") == session_id, attributes
-        resources = api.request("GET", f"/game-sessions/{session_id}/resources")
-        mirror_ids = {row["deviceId"] for row in resources["mirrors"] if row["state"] == "active"}
-        assert mirror_ids and all(devices_by_id.get("attributes", {}).get("traccarToolMirror")
-                                  for devices_by_id in api.request("GET", "/devices")
-                                  if devices_by_id["id"] in mirror_ids)
-        assert {row["purpose"] for row in resources["groups"]} >= {"player", "supporter", "hunter"}, resources
-        assert all(device["attributes"].get("traccarToolGameSessionId") == session_id
-                   for device in api.request("GET", "/devices") if device["id"] in mirror_ids)
-        # Every generated account signs in and reads its own member's status; none is an administrator.
-        logins = session["login_credentials"]
-        assert logins, session.keys()
-        accounts = {}
-        for login, credential in logins.items():
-            credentials = (login, credential["password"])
-            status = api.request("GET", "/game-status", credentials=credentials)
-            assert status["role"] == credential["role"], (login, status)
-            if credential["role"] != "spectator":
-                assert status["number"] == credential["number"], (login, status)
-            accounts[(credential["role"], credential.get("number"))] = credentials
-            user = api.request("GET", f"/users/{session['users'][login]}", credentials=credentials)
-            assert not user["administrator"], (login, user)
-        # Hunters see the players and supporters through mirrors only; players see their own tracker.
-        real = {devices[unique_id]["id"] for _, unique_id, role, _ in rows if role in ("player", "supporter")}
-        for key, credentials in accounts.items():
-            if key[0] == "hunter":
-                visible = {device["id"] for device in api.request("GET", "/devices", credentials=credentials)}
-                assert not visible & real, (key, visible & real)
-                assert visible & mirror_ids, key
-        anna = accounts[("player", 1)]
-        assert devices[prefix + "-anna"]["id"] in {device["id"] for device in api.request(
-            "GET", "/devices", credentials=anna)}
-
-        # A second setup with the same device list changes nothing.
-        session, progress, plan = setup(session)
-        assert plan.member_changes == (), plan.member_changes
-        session["traccar-server"] = profile.server_mapping(api.PASSWORD)
-        again = {(item["role"], item["number"]): item
-                 for item in api.request("GET", f"/game-sessions/{session_id}/members")}
-        assert {key: (item["id"], item["userId"], item["trackerId"]) for key, item in again.items()} == {
-            key: (item["id"], item["userId"], item["trackerId"]) for key, item in members.items()}
-        # A replaced tracker in the device list: Ben keeps his member (and its history); the tracker rebinds.
-        edit_and_save({(prefix + "-ben", "deviceIdentifier"): prefix + "-ben2"})
-        session, progress, plan = setup(session)
-        assert plan.member_changes == (), plan.member_changes
-        session["traccar-server"] = profile.server_mapping(api.PASSWORD)
-        after = {(item["role"], item["number"]): item
-                 for item in api.request("GET", f"/game-sessions/{session_id}/members")}
-        new_ben = next(device for device in api.request("GET", "/devices") if device["uniqueId"] == prefix + "-ben2")
-        assert after[("player", 2)]["id"] == members[("player", 2)]["id"]
-        assert after[("player", 2)]["trackerId"] == new_ben["id"], after[("player", 2)]
-        assert api.request("GET", "/game-status", credentials=accounts[("player", 2)])["memberId"] \
-            == members[("player", 2)]["id"]
-        # A group change: Hanna's tracker moves from hunter 2 to player 3. A member's role never changes, so the
-        # preview retires hunter 2 and creates player 3, and applying it does exactly that.
-        hanna = members[("hunter", 2)]
-        edit_and_save({(prefix + "-hanna", "role"): "player", (prefix + "-hanna", "roleNumber"): "3"})
-        assert document.view().cell(document.rows[-1].key, "member").value == "not applied"
-        session, progress, plan = setup(session)
-        assert [(change.action, change.role, change.number) for change in plan.member_changes] == [
-            ("retire", "hunter", 2), ("create", "player", 3)], plan.member_changes
-        # Members are named by the session's group names ("<prefix>-Players 3"), not by role words.
-        assert f"becomes {api.PREFIX}-Players 3" in plan.member_changes[0].detail, plan.member_changes[0]
-        assert plan.member_changes[0].label == f"{api.PREFIX}-Hunters 2", plan.member_changes[0]
-        session["traccar-server"] = profile.server_mapping(api.PASSWORD)
-        moved = {(item["role"], item["number"]): item
-                 for item in api.request("GET", f"/game-sessions/{session_id}/members")}
-        assert moved[("hunter", 2)]["state"] == "retired" and moved[("hunter", 2)]["id"] == hanna["id"]
-        assert moved[("player", 3)]["state"] == "active" and moved[("player", 3)]["id"] != hanna["id"]
-        hanna_device = next(device for device in api.request("GET", "/devices")
-                            if device["uniqueId"] == prefix + "-hanna")
-        assert moved[("player", 3)]["trackerId"] == hanna_device["id"], moved[("player", 3)]
-        assert hanna_device["attributes"].get("traccarToolRole") == "player"
-        assert hanna_device["attributes"].get("traccarToolRoleNumber") == 3
-        reload_document()
-        assert [document.view().cell(item.key, "member").value for item in document.rows] == ["bound"] * 5
-        # Names are unique within a group only: a hunter may share a player's name. The list is the desired one, so
-        # saving it creates no device; the applied list is saved back right away and setup never sees the row.
-        applied_revision, applied = document.base.revision, document.devices()
-        shared = gateway.save(applied_revision, applied + [dict(
-            applied[0], name="anna", role="hunter", roleNumber=9, deviceIdentifier=prefix + "-anna-h")])
-        assert shared["revision"] == applied_revision + 1, shared
-        assert [(row["name"], row["role"]) for row in shared["document"]["devices"]][-1] == ("anna", "hunter")
-        assert applied[0]["name"] == "Anna" and applied[0]["role"] == "player", applied[0]
-        assert gateway.save(applied_revision + 1, applied)["revision"] == applied_revision + 2
-        reload_document()
-        assert [document.view().cell(item.key, "member").value for item in document.rows] == ["bound"] * 5
-        print("Tool device setup passed: controller lease at connection, session creation, the device list edited "
-              "in the Tool's document (Excel import, a real 422 listing every failing row, a real 409) and saved, "
-              "member planning from the saved list (member states not applied → bound), generated accounts bound "
-              "to members (no administrators), trackers and mirrors with role and session "
-              "markers, mirror and group rows, mirror-only hunter access, an idempotent second run, a replaced "
-              "tracker rebinding to the same member, and a group change retiring hunter 2 and creating player 3.")
+        accounts = setup_flow(connection, fixtures, name, session_id, Path(tmp.name) / "devices.xlsx")
         timetable_flow(connection, name, session_id, tmp.name)
         game_flow(connection, clients, session, name, session_id, accounts, profile)
-        return connection, clients, session, name, session_id, accounts, members
+        cleanup_session(connection, clients, session, name, session_id)
     finally:
         try:
-            if connection is not None and session_id is not None:
-                cleanup_session(connection, clients, session, name)
-        finally:
-            fixtures.remove()
             api.delete_game_sessions()
+            fixtures.remove()
+        finally:
             if connection is not None:
                 connection.close(5)
             api.CONTROLLER["epoch"] = None
             api.delete_admin(admin_id)
             tmp.cleanup()
+
+
+def setup_flow(connection, fixtures, name, session_id, path):
+    """The device list in the Tool's grid document, previewed and applied with the session's setup; returns how each
+    member's person signs in, by role and number."""
+    from traccar_game_manager.app.device_list import create_device_list_document
+    from traccar_game_manager.application.ports.session_setup import SetupConflict, SetupRejected
+    from traccar_game_manager.application.session_management.setup import APPLIED
+    from traccar_game_manager.domain.session.setup import SetupRequest
+
+    prefix = api.PREFIX[-12:]
+    roster = [("Anna", "player", 1), ("Ben", "player", 2), ("Sue", "supporter", 1), ("Hugo", "hunter", 1),
+              ("Hanna", "hunter", 2)]
+    sign_in = {display: fixtures.person(f"{prefix} {display}")[1] for display, _role, _number in roster}
+    write_device_list(path, [(display, f"{prefix} {display}", str(number), GROUPS[role])
+                             for display, role, number in roster])
+    service = connection.setup_for(name)
+    document = create_device_list_document(service, session_name=name, server_url=api.BASE, groups=lambda: GROUPS,
+                                           closed_reason=str)
+
+    def reload_document():
+        document.apply_load(document.load_task()())
+
+    def request():
+        assert not document.problems(), document.problems()
+        return SetupRequest(document.base.revision, GROUPS, {}, document.places())
+
+    reload_document()
+    assert document.base.revision == 0 and not document.dirty()
+    imported = document.apply_import(document.import_task(path)())
+    assert imported.warnings == () and document.dirty(), imported
+    # The preview names what would happen and changes nothing.
+    first = request()
+    previewed = service.preview(first)
+    assert [change.action for change in previewed.changes] == ["create"] * 5, previewed
+    assert api.request("GET", f"/game-sessions/{session_id}/members") == []
+    # The real server refuses a list that breaks its rules (422, every broken rule) and stores nothing.
+    twice = replace(first.places[0], name="anna", number=7)
+    try:
+        service.apply(replace(first, places=(*first.places, twice)))
+        raise AssertionError("A duplicate name and person were stored")
+    except SetupRejected as refused:
+        assert [(item["index"], item["code"]) for item in refused.errors] == [
+            (5, "duplicateName"), (5, "duplicatePerson")], refused.errors
+    applied = service.apply(first)
+    assert applied.state == APPLIED and applied.setup.revision == 1, applied
+    try:
+        service.apply(first)
+        raise AssertionError("A stale setup was applied")
+    except SetupConflict:
+        pass
+    reload_document()
+    assert not document.dirty() and len(document.rows) == 5
+    assert service.preview(request()).changes == ()
+    connection.phases().open(session_id)
+
+    def active():
+        return {(item["role"], item["number"]): item for item in api.request(
+            "GET", f"/game-sessions/{session_id}/members") if item["state"] == "active"}
+
+    members = active()
+    assert {key: item["displayName"] for key, item in members.items()} == {
+        (role, number): display for display, role, number in roster}, members
+    devices = {device["id"]: device for device in api.request("GET", "/devices")}
+    for (role, number), member in members.items():
+        device = devices[member["trackerId"]]
+        assert member["userId"] and device["name"] == f"{GROUPS[role]} {number} ({member['displayName']})", device
+        assert device["attributes"]["traccarToolRole"] == role, device
+        assert device["attributes"]["traccarToolRoleNumber"] == number, device
+        # Role and number identify a member only within its session: the marker names the session.
+        assert device["attributes"]["traccarToolGameSessionId"] == session_id, device
+    resources = api.request("GET", f"/game-sessions/{session_id}/resources")
+    copies = {row["deviceId"] for row in resources["mirrors"]}
+    assert copies and all(devices[device_id]["attributes"]["traccarToolMirror"] for device_id in copies)
+    # Everybody signs in and reads their own member's status; hunters see players and supporters as copies only.
+    real = {member["trackerId"] for (role, _number), member in members.items() if role != "hunter"}
+    for (role, number), member in members.items():
+        credentials = sign_in[member["displayName"]]
+        status = api.request("GET", "/game-status", credentials=credentials)
+        assert (status["role"], status["number"]) == (role, number), status
+        visible = {device["id"] for device in api.request("GET", "/devices", credentials=credentials)}
+        assert member["trackerId"] in visible, (role, visible)
+        assert visible & copies and (role != "hunter" or not visible & real), (role, visible)
+
+    # Another group: Hanna, hunter 2, becomes player 3. A member's role never changes, so hunter 2 is retired and a new
+    # member is created with the same person.
+    hanna = members[("hunter", 2)]
+    row = next(item for item in document.rows if item.member == hanna["id"])
+    document.apply_edits({(row.key, "role"): GROUPS["player"], (row.key, "number"): "3"})
+    moved = service.preview(request())
+    assert [(change.action, change.role, change.number) for change in moved.changes] == [
+        ("retire", "hunter", 2), ("create", "player", 3)], moved
+    assert service.apply(request()).state == APPLIED
+    after = active()
+    assert ("hunter", 2) not in after and after[("player", 3)]["id"] != hanna["id"]
+    assert after[("player", 3)]["userId"] == hanna["userId"] and after[("player", 3)]["trackerId"] != hanna["trackerId"]
+    assert api.request("GET", "/game-status", credentials=sign_in["Hanna"])["memberId"] == after[("player", 3)]["id"]
+    assert {key: item["id"] for key, item in members.items() if key != ("hunter", 2)} \
+        == {key: item["id"] for key, item in after.items() if key != ("player", 3)}, "somebody else became a new member"
+    print("Tool setup passed: controller lease at connection, session creation, the device list edited in the Tool's "
+          "document (Excel import), its preview, a real 422 naming every broken rule, a real 409, applying and opening, "
+          "trackers and copies with role and session markers, everybody's sign-in, copies only for hunters, a second "
+          "run without changes, and a group change retiring hunter 2 and creating player 3.")
+    return {key: sign_in[item["displayName"]] for key, item in after.items()}
 
 
 def timetable_flow(connection, name, session_id, tmp):
@@ -313,7 +234,7 @@ def timetable_flow(connection, name, session_id, tmp):
     editor = document()
     _participants, candidates = editor.roster()
     names = {label.split(" (")[0]: member_id for member_id, label in candidates}
-    # Hanna became player 3 when the device list moved her tracker from hunter 2 (device setup above).
+    # Hanna is player 3 since the setup above.
     assert set(names) == {"Anna", "Ben", "Hanna", "Sue"}, candidates
     editor.set_participants([names["Anna"], names["Ben"], names["Sue"]])
     soon = editor.server_now().replace(microsecond=0) + timedelta(seconds=40)
@@ -405,14 +326,13 @@ def game_flow(connection, clients, session, name, session_id, accounts, profile)
     client = clients.from_session(session)
     requests = connection.requests_for(name)
     state = client.load_game_state()
-    real = session["devices"]["real"]
-    trackers = {key: int(device_id) for key, device_id in real.items()}
-    prefix = api.PREFIX[-12:]
-    anna_tracker, ben_tracker = trackers[prefix + "-anna"], trackers[prefix + "-ben2"]
+    members = {item["displayName"]: item for item in api.request("GET", f"/game-sessions/{session_id}/members")
+               if item["state"] == "active"}
+    trackers = {display: item["trackerId"] for display, item in members.items()}
+    api.new_keys(session_id, *(item["id"] for item in members.values()))
+    anna_tracker = trackers["Anna"]
     anna = state.member_for_tracker(anna_tracker)
     assert anna is not None and anna.role == "player" and anna.number == 1, anna
-    mirrors = {key: api.request("GET", f"/devices?id={device_id}")[0]["uniqueId"]
-               for key, device_id in session["devices"]["mirroring"].items()}
     ben_view = accounts[("player", 2)]
     hunter_view = accounts[("hunter", 1)]
 
@@ -441,9 +361,7 @@ def game_flow(connection, clients, session, name, session_id, accounts, profile)
         "speedhuntPing", member_id=anna.id, audiences=("hunters",), interval_seconds=2,
         deadline=datetime.now(timezone.utc) + timedelta(minutes=2))])
     upload = next(item for item in started["operations"] if item["operation"] == "liveUploadStarted")["id"]
-    hunters_mirror = mirrors["player_1_to_hunters"]
-    anna_unique = api.request("GET", f"/devices?id={anna_tracker}")[0]["uniqueId"]
-    api.upload(anna_unique, 47.37, 8.54)
+    api.upload(anna.id, 47.37, 8.54)
     deadline = time.time() + 30
     target = {}
     while time.time() < deadline:
@@ -453,7 +371,7 @@ def game_flow(connection, clients, session, name, session_id, accounts, profile)
             break
         time.sleep(1)
     assert target["speedhunt"]["running"] and target["speedhunt"]["live"] and target["speedhunt"]["pings"] == 1, target
-    shared = api.request("GET", f"/devices?uniqueId={hunters_mirror}")[0]
+    shared = api.request("GET", f"/devices/{api.copy_of(session_id, anna.id, role='hunter')}")
     assert api.request("GET", f"/positions?id={shared['positionId']}")[0]["latitude"] == 47.37, shared
     zone = ZoneInfo(session.get("local_tz") or "UTC")
     shown = [entry_from_row(item, WordingContext(time_zone=zone))
@@ -484,16 +402,16 @@ def game_flow(connection, clients, session, name, session_id, accounts, profile)
     from traccar_game_manager.application.game_actions.relay import relay_intent
     from traccar_game_manager.application.tracking.pings import ping_outcomes
     requests.change_jokers(anna.id, "hunterPositions", 1, "audit")
-    relay_key = next(key for key in mirrors if key.startswith("hunter_1_to_player_1"))
-    hugo = trackers[prefix + "-hugo"]
-    api.upload(api.request("GET", f"/devices?id={hugo}")[0]["uniqueId"], 47.2, 8.4)
+    hugo = trackers["Hugo"]
+    api.upload(members["Hugo"]["id"], 47.2, 8.4)
     deadline = time.monotonic() + 15
     while (api.request("GET", f"/positions?deviceId={hugo}") or [{}])[-1].get("latitude") != 47.2:
         assert time.monotonic() < deadline, "Hugo's position was not stored"
         time.sleep(0.2)
     relayed = ping_outcomes(client.deliver_effects(pings=[relay_intent(anna.id)]))[0]
     assert relayed.delivered == ("hunters",) and relayed.jokers[0]["overAllocated"] is False, relayed
-    shown = api.request("GET", f"/devices?uniqueId={mirrors[relay_key]}")[0]
+    shown = api.request(
+        "GET", f"/devices/{api.copy_of(session_id, members['Hugo']['id'], member_id=anna.id)}")
     assert api.request("GET", f"/positions?id={shown['positionId']}")[0]["latitude"] == 47.2, shown
     own = api.request("GET", "/game-jokers", credentials=accounts[("player", 1)])
     assert next(item for item in own["inventories"] if item["type"] == "hunterPositions")["used"] == 1
@@ -557,38 +475,31 @@ def game_flow(connection, clients, session, name, session_id, accounts, profile)
 
 
 
-def cleanup_session(connection, clients, session, name):
-    """The Tool's own whole-session cleanup (accounts, mirrors, groups, trackers), then its saved data."""
+def cleanup_session(connection, clients, session, name, session_id):
+    """The Tool's "Delete session": the server deletes it with its trackers, copies and groups. The people stay."""
     from traccar_game_manager.app.maintenance import create_session_deletion_service
+    members = api.request("GET", f"/game-sessions/{session_id}/members")
+    resources = api.request("GET", f"/game-sessions/{session_id}/resources")
+    api.stop_game(session_id)
     progress = Progress()
-
-    def service():
-        # A new service per action, as the cleanup tab does: each one loads the current session.
-        return create_session_deletion_service(clients.from_session(session), name, progress.write,
-                                               session_repository=connection.sessions)
-
     try:
-        # One "Delete session": stops the game, deletes the Traccar resources, then the stored session.
-        service().delete_session()
+        create_session_deletion_service(clients.from_session(session), name, progress.write,
+                                        session_repository=connection.sessions).delete_session()
         assert connection.jobs.flush(30)
     except Exception:
-        print("CLEANUP PROGRESS", len(progress.lines),
-              "\n".join(line for line in progress.lines if "assword" not in line)[-3000:])
+        print("CLEANUP PROGRESS", "\n".join(progress.lines)[-3000:])
         raise
-    session_id = api.GAME_SESSION_IDS.pop() if api.GAME_SESSION_IDS else None
-    leftovers = [device["uniqueId"] for device in api.request("GET", "/devices")
-                 if api.PREFIX[-12:] in device["uniqueId"] or api.PREFIX in device["name"]]
-    assert not leftovers, ("The Tool's cleanup left devices", leftovers, progress.lines[-20:])
-    groups = [group["name"] for group in api.request("GET", "/groups") if api.PREFIX in group["name"]]
-    assert not groups, ("The Tool's cleanup left groups", groups)
-    # Only fixture accounts are inspected (their logins carry the audit prefix); nothing else is listed.
-    users = [user["id"] for user in api.request("GET", "/users")
-             if user["id"] != api.ADMIN_ID[0] and api.PREFIX[-12:] in (user.get("email") or "")]
-    assert not users, ("The Tool's cleanup left fixture accounts", users)
-    if session_id is not None:
-        api.request("GET", f"/game-sessions/{session_id}", expected=404)
-    print("Tool whole-session cleanup passed: generated accounts, mirrors, groups and trackers removed, then the "
-          "saved session.")
+    api.GAME_SESSION_IDS.remove(session_id)
+    api.request("GET", f"/game-sessions/{session_id}", expected=404)
+    left = {device["id"] for device in api.request("GET", "/devices")} & {
+        *(item["trackerId"] for item in members), *(row["deviceId"] for row in resources["mirrors"])}
+    assert not left, ("The deletion left devices", left)
+    left = {group["id"] for group in api.request("GET", "/groups")} & {row["groupId"] for row in resources["groups"]}
+    assert not left, ("The deletion left groups", left)
+    people = {item["id"] for item in api.request("GET", "/game-people")}
+    taking_part = {item["userId"] for item in members if item["state"] == "active"}
+    assert len(taking_part) == 5 and taking_part <= people, "The deletion took somebody's account"
+    print("Tool session deletion passed: the session with its trackers, copies and groups is gone, the people stay.")
 
 
 if __name__ == "__main__":

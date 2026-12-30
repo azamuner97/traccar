@@ -78,26 +78,6 @@ public final class GameMemberRepository {
         return transaction.first(SELECT + " WHERE m.openuserid = ?", GameMemberRepository::row, userId);
     }
 
-    /** The member of a session a tracker belongs to, also a retired one; at most one exists. */
-    public static Optional<GameMember> byTracker(GameTransaction transaction, long sessionId, long trackerId)
-            throws SQLException {
-        return transaction.first(SELECT + " WHERE m.gamesessionid = ? AND m.trackerid = ?",
-                GameMemberRepository::row, sessionId, trackerId);
-    }
-
-    /** Whether a role number was ever used in a session, by an active or a retired member. */
-    public static boolean numberUsed(GameTransaction transaction, long sessionId, String role, int number)
-            throws SQLException {
-        return transaction.exists("SELECT 1 FROM tc_game_session_members"
-                + " WHERE gamesessionid = ? AND role = ? AND number = ?", sessionId, role, number);
-    }
-
-    /** The next number of a role that was never used in a session. */
-    public static int nextNumber(GameTransaction transaction, long sessionId, String role) throws SQLException {
-        return transaction.first("SELECT MAX(number) FROM tc_game_session_members WHERE gamesessionid = ? AND role = ?",
-                rows -> rows.getInt(1), sessionId, role).orElse(0) + 1;
-    }
-
     /** Inserts an active member without bindings, with a member state row for players and supporters. */
     public static long insert(GameTransaction transaction, long sessionId, String role, int number, String displayName)
             throws SQLException {
@@ -130,13 +110,6 @@ public final class GameMemberRepository {
             throws SQLException {
         transaction.update("UPDATE tc_game_session_members SET displayname = ? WHERE gamesessionid = ? AND id = ?",
                 displayName, sessionId, memberId);
-    }
-
-    /** The active member of a session an account is bound to, in every phase; at most one exists. */
-    public static Optional<GameMember> bound(GameTransaction transaction, long sessionId, long userId)
-            throws SQLException {
-        return transaction.first(SELECT + " WHERE m.gamesessionid = ? AND m.userid = ?", GameMemberRepository::row,
-                sessionId, userId);
     }
 
     /** Retires a member: its account is cleared; its tracker, state and history stay for the review. */
@@ -189,17 +162,9 @@ public final class GameMemberRepository {
         }, userId);
     }
 
-    public static boolean userExists(GameTransaction transaction, long userId) throws SQLException {
-        return transaction.exists("SELECT 1 FROM tc_users WHERE id = ?", userId);
-    }
-
     /** Locks an account until the transaction ends, and says whether it exists. Lock several in ascending order. */
     static boolean lockUser(GameTransaction transaction, long userId) throws SQLException {
         return transaction.exists("SELECT id FROM tc_users WHERE id = ? FOR UPDATE", userId);
-    }
-
-    public static boolean deviceExists(GameTransaction transaction, long deviceId) throws SQLException {
-        return transaction.exists("SELECT 1 FROM tc_devices WHERE id = ?", deviceId);
     }
 
 }

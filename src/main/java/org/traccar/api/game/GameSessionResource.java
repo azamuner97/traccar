@@ -13,7 +13,6 @@ import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
-import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
@@ -24,7 +23,6 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.traccar.game.GameAppService;
 import org.traccar.game.GameControllerService;
-import org.traccar.game.GameDeviceListService;
 import org.traccar.game.GameDocumentService;
 import org.traccar.game.GameEffectsService;
 import org.traccar.game.GameExecutionService;
@@ -34,7 +32,6 @@ import org.traccar.game.GamePhaseService;
 import org.traccar.game.GamePlayingFieldService;
 import org.traccar.game.GameRequestService;
 import org.traccar.game.GameResetService;
-import org.traccar.game.GameResource;
 import org.traccar.game.GameResourceService;
 import org.traccar.game.GameSessionService;
 import org.traccar.game.GameSetup;
@@ -49,16 +46,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Game sessions of data model 2 for operators (administrators): sessions and their settings, members and their
- * bindings, resource rows, playing fields, documents (credentials, the device list) and checkpoints, the timetable,
- * logs, requests, jokers, rides and building visits, effects deliveries and the operator snapshot.
+ * Game sessions of data model 2 for operators (administrators): sessions and their settings, who plays what, the
+ * trackers, mirrors and groups, playing fields, checkpoints, the timetable, logs, requests, jokers, rides and building
+ * visits, effects deliveries and the operator snapshot.
  *
  * <p>{@code GameControllerFilter} fences writes by path: effects, the game reset, {@code open}, {@code close},
- * {@code simulation-keys}, {@code members/*}, {@code resources/*}, {@code checkpoints/*}, {@code requests/*} and
- * {@code jokers/*} always, and
- * every write of the running session, such as {@code transport/*}. The setup needs the lease in every open session,
- * except a dry run. The game state ({@code state}) is fenced too,
- * except a stop without an epoch while no lease is active; a test event ({@code events/test}) is never fenced.
+ * {@code simulation-keys}, {@code checkpoints/*}, {@code requests/*} and {@code jokers/*} always, and every write of
+ * the running session, such as {@code transport/*}. The setup needs the lease in every open session, except a dry run.
+ * The game state ({@code state}) is fenced too, except a stop without an epoch while no lease is active; a test event
+ * ({@code events/test}) is never fenced.
  */
 @Path("game-sessions")
 @Produces(MediaType.APPLICATION_JSON)
@@ -75,36 +71,8 @@ public class GameSessionResource extends GameApiResource {
     public record DocumentUpdate(Long expectedRevision, Integer schemaVersion, JsonNode document) {
     }
 
-    public record Revision(long revision) {
-    }
-
-    public record MemberInput(String role, Integer number, String displayName) {
-    }
-
-    public record NameInput(String displayName) {
-    }
-
-    public record AccountInput(Long userId) {
-    }
-
-    public record TrackerInput(Long deviceId) {
-    }
-
-    public record MirrorInput(Long deviceId, Long sourceMemberId, String destinationRole, Long destinationMemberId) {
-    }
-
-    public record GroupInput(Long groupId, String purpose, Long memberId) {
-    }
-
-    public record RebindInput(Long resourceId) {
-    }
-
     /** The timetable execution toggle. */
     public record TimetableExecution(Boolean enabled) {
-    }
-
-    /** A rejected device list (422): every failing row. */
-    public record DeviceListRejection(String message, List<GameDeviceListService.RowError> errors) {
     }
 
     /** What an unfinished deletion or reset has left. */
@@ -179,9 +147,6 @@ public class GameSessionResource extends GameApiResource {
     private GameTimetableService timetables;
 
     @Inject
-    private GameDeviceListService deviceLists;
-
-    @Inject
     private GameSetupService setups;
 
     @Inject
@@ -213,14 +178,6 @@ public class GameSessionResource extends GameApiResource {
             throw new BadRequestException("expectedRevision is required");
         }
         return value;
-    }
-
-    private static GameResource.Kind kind(String value) {
-        return switch (value) {
-            case "mirrors" -> GameResource.Kind.MIRROR;
-            case "groups" -> GameResource.Kind.GROUP;
-            default -> throw new NotFoundException("Unknown game resource kind");
-        };
     }
 
     // Sessions and settings ---------------------------------------------------------------------------------
@@ -376,65 +333,6 @@ public class GameSessionResource extends GameApiResource {
         return json(members().list(id));
     }
 
-    /** Plans a member without account or tracker; without a number it gets the next one never used. */
-    @POST
-    @Path("{id}/members")
-    public JsonNode plan(@PathParam("id") long id, MemberInput input) throws Exception {
-        checkOperator();
-        required(input, "Member required");
-        return json(members().plan(id, input.role(), input.number(), input.displayName()));
-    }
-
-    @PUT
-    @Path("{id}/members/{memberId}/name")
-    public JsonNode renameMember(@PathParam("id") long id, @PathParam("memberId") long memberId, NameInput input)
-            throws Exception {
-        checkOperator();
-        required(input, "Display name required");
-        return json(members().rename(id, memberId, input.displayName()));
-    }
-
-    @PUT
-    @Path("{id}/members/{memberId}/account")
-    public JsonNode bindAccount(@PathParam("id") long id, @PathParam("memberId") long memberId,
-                                AccountInput input) throws Exception {
-        checkOperator();
-        required(input, "Account required");
-        return json(members().bindAccount(id, memberId, required(input.userId(), "userId is required")));
-    }
-
-    @DELETE
-    @Path("{id}/members/{memberId}/account")
-    public JsonNode unbindAccount(@PathParam("id") long id, @PathParam("memberId") long memberId)
-            throws Exception {
-        checkOperator();
-        return json(members().unbindAccount(id, memberId));
-    }
-
-    @PUT
-    @Path("{id}/members/{memberId}/tracker")
-    public JsonNode bindTracker(@PathParam("id") long id, @PathParam("memberId") long memberId,
-                                TrackerInput input) throws Exception {
-        checkOperator();
-        required(input, "Tracker required");
-        return json(members().bindTracker(id, memberId, required(input.deviceId(), "deviceId is required")));
-    }
-
-    @DELETE
-    @Path("{id}/members/{memberId}/tracker")
-    public JsonNode unbindTracker(@PathParam("id") long id, @PathParam("memberId") long memberId)
-            throws Exception {
-        checkOperator();
-        return json(members().unbindTracker(id, memberId));
-    }
-
-    @POST
-    @Path("{id}/members/{memberId}/retire")
-    public JsonNode retire(@PathParam("id") long id, @PathParam("memberId") long memberId) throws Exception {
-        checkOperator();
-        return json(members().retire(id, memberId));
-    }
-
     // Resource rows -----------------------------------------------------------------------------------------
 
     @GET
@@ -446,62 +344,6 @@ public class GameSessionResource extends GameApiResource {
         result.put("mirrors", resources.mirrors(id));
         result.put("groups", resources.groups(id));
         return json(result);
-    }
-
-    @POST
-    @Path("{id}/resources/mirrors")
-    public JsonNode addMirror(@PathParam("id") long id, MirrorInput input) throws Exception {
-        checkOperator();
-        required(input, "Mirror required");
-        return json(resources.addMirror(id, required(input.deviceId(), "deviceId is required"),
-                required(input.sourceMemberId(), "sourceMemberId is required"), input.destinationRole(),
-                input.destinationMemberId()));
-    }
-
-    @POST
-    @Path("{id}/resources/groups")
-    public JsonNode addGroup(@PathParam("id") long id, GroupInput input) throws Exception {
-        checkOperator();
-        required(input, "Group required");
-        return json(resources.addGroup(id, required(input.groupId(), "groupId is required"), input.purpose(),
-                input.memberId()));
-    }
-
-    /** Moves an active row to retiring: it stays owned until cleanup removes it. */
-    @POST
-    @Path("{id}/resources/{kind}/{rowId}/retire")
-    public JsonNode retireResource(@PathParam("id") long id, @PathParam("kind") String kind,
-                                   @PathParam("rowId") long rowId) throws Exception {
-        checkOperator();
-        return json(resources.retire(kind(kind), id, rowId));
-    }
-
-    @POST
-    @Path("{id}/resources/{kind}/{rowId}/reactivate")
-    public JsonNode reactivateResource(@PathParam("id") long id, @PathParam("kind") String kind,
-                                       @PathParam("rowId") long rowId) throws Exception {
-        checkOperator();
-        return json(resources.reactivate(kind(kind), id, rowId));
-    }
-
-    /** Replaces the Traccar device or group of an active row. */
-    @PUT
-    @Path("{id}/resources/{kind}/{rowId}")
-    public JsonNode rebindResource(@PathParam("id") long id, @PathParam("kind") String kind,
-                                   @PathParam("rowId") long rowId, RebindInput input) throws Exception {
-        checkOperator();
-        required(input, "Resource required");
-        return json(resources.rebind(kind(kind), id, rowId, required(input.resourceId(), "resourceId is required")));
-    }
-
-    /** Removes a retiring row once cleanup is done. */
-    @DELETE
-    @Path("{id}/resources/{kind}/{rowId}")
-    public Response removeResource(@PathParam("id") long id, @PathParam("kind") String kind,
-                                   @PathParam("rowId") long rowId) throws Exception {
-        checkOperator();
-        resources.remove(kind(kind), id, rowId);
-        return Response.noContent().build();
     }
 
     // Playing fields ----------------------------------------------------------------------------------------
@@ -544,24 +386,7 @@ public class GameSessionResource extends GameApiResource {
         return Response.noContent().build();
     }
 
-    // Documents and checkpoints -----------------------------------------------------------------------------
-
-    /** The decrypted generated credentials; 503 when the server's key is missing or wrong. */
-    @GET
-    @Path("{id}/credentials")
-    public Response credentials(@PathParam("id") long id) throws Exception {
-        checkOperator();
-        return noStore(documents.credentials(id));
-    }
-
-    @PUT
-    @Path("{id}/credentials")
-    public Revision updateCredentials(@PathParam("id") long id, DocumentUpdate request) throws Exception {
-        checkOperator();
-        required(request, "Credentials required");
-        return new Revision(documents.updateCredentials(id, expected(request.expectedRevision()),
-                request.document()));
-    }
+    // Setup and checkpoints ---------------------------------------------------------------------------------
 
     /** Who plays what, the group names, and who sees whose real trackers. */
     @GET
@@ -587,33 +412,6 @@ public class GameSessionResource extends GameApiResource {
         } catch (GameSetup.Rejected rejected) {
             return Response.status(422).entity(json(new SetupRejection(rejected.getMessage(), rejected.errors())))
                     .type(MediaType.APPLICATION_JSON).build();
-        }
-    }
-
-    /** The device list (the desired list of trackers); revision 0 with no devices when none was saved. */
-    @GET
-    @Path("{id}/device-list")
-    public JsonNode deviceList(@PathParam("id") long id) throws Exception {
-        checkOperator();
-        return json(deviceLists.get(id));
-    }
-
-    /**
-     * Stores the device list based on {@code expectedRevision}: 409 for a stale revision, 422 listing every failing
-     * row. Saving applies nothing; device setup applies the stored list.
-     */
-    @PUT
-    @Path("{id}/device-list")
-    public Response updateDeviceList(@PathParam("id") long id, DocumentUpdate request) throws Exception {
-        checkOperator();
-        required(request, "Device list required");
-        long expected = expected(request.expectedRevision());
-        try {
-            return Response.ok(json(deviceLists.update(id, expected, request.document())))
-                    .type(MediaType.APPLICATION_JSON).build();
-        } catch (GameDeviceListService.Rejected rejected) {
-            return Response.status(422).entity(json(new DeviceListRejection(rejected.getMessage(),
-                    rejected.errors()))).type(MediaType.APPLICATION_JSON).build();
         }
     }
 

@@ -113,16 +113,8 @@ public class GameApiFenceTest {
     private static List<String> sessionWrites(long id) {
         String base = "game-sessions/" + id;
         return List.of("DELETE " + base, "PUT " + base + "/config", "PUT " + base + "/setup",
-                "POST " + base + "/members", "PUT " + base + "/members/3/name", "PUT " + base + "/members/3/account",
-                "DELETE " + base + "/members/3/account", "PUT " + base + "/members/3/tracker",
-                "DELETE " + base + "/members/3/tracker", "POST " + base + "/members/3/retire",
-                "POST " + base + "/resources/mirrors",
-                "POST " + base + "/resources/groups",
-                "POST " + base + "/resources/mirrors/2/retire", "POST " + base + "/resources/mirrors/2/reactivate",
-                "PUT " + base + "/resources/mirrors/2", "DELETE " + base + "/resources/mirrors/2",
-                "PUT " + base + "/credentials", "PUT " + base + "/playing-fields/8",
-                "POST " + base + "/playing-fields/8/state", "DELETE " + base + "/playing-fields/8",
-                "PUT " + base + "/device-list",
+                "PUT " + base + "/playing-fields/8", "POST " + base + "/playing-fields/8/state",
+                "DELETE " + base + "/playing-fields/8",
                 "PUT " + base + "/checkpoints/monitoring", "DELETE " + base + "/checkpoints/monitoring",
                 "POST " + base + "/timetable/changes", "PUT " + base + "/timetable/execution",
                 "POST " + base + "/logs",
@@ -170,13 +162,12 @@ public class GameApiFenceTest {
 
     @Test
     void executionWritesOfAStoredSessionAreFencedAndConfigurationIsNot() throws Exception {
-        // Configuration of a session that is not running needs only its revision check; members, resource rows,
-        // checkpoints and the game state are written by the controlling Tool and always fenced.
+        // Configuration of a session that is not running needs only its revision check; checkpoints and the game state
+        // are written by the controlling Tool and always fenced.
         Set<String> configuration = Set.of("DELETE game-sessions/6", "PUT game-sessions/6/config",
-                "PUT game-sessions/6/setup",
-                "PUT game-sessions/6/credentials", "PUT game-sessions/6/playing-fields/8",
+                "PUT game-sessions/6/setup", "PUT game-sessions/6/playing-fields/8",
                 "POST game-sessions/6/playing-fields/8/state", "DELETE game-sessions/6/playing-fields/8",
-                "PUT game-sessions/6/device-list", "POST game-sessions/6/timetable/changes",
+                "POST game-sessions/6/timetable/changes",
                 "PUT game-sessions/6/timetable/execution", "POST game-sessions/6/logs",
                 "POST game-sessions/6/transport/entries", "PUT game-sessions/6/transport/entries/4",
                 "DELETE game-sessions/6/transport/entries/4", "POST game-sessions/6/transport/preview",

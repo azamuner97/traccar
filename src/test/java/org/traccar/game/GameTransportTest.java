@@ -684,7 +684,7 @@ public abstract class GameTransportTest extends GameTestBase {
         transport.edit(game.session(), ride, edit(2, TAXI, ago(31), ago(20), null), OPERATOR);
         assertEquals(ago(31), entry(game, ride).enteredAt());
         // Entries of someone who left the session can be corrected too.
-        members.retire(game.session(), game.anna().id());
+        setup.retire(game.session(), game.anna().id());
         transport.edit(game.session(), ride, edit(3, TAXI, ago(32), ago(20), null), OPERATOR);
         assertEquals(1, transport.overview(game.session()).entries().size());
         assertTrue(transport.overview(game.session()).totals().stream()
@@ -1073,7 +1073,7 @@ public abstract class GameTransportTest extends GameTestBase {
         assertEquals("minutes", total(game, game.anna(), TAXI).unit());
         // Jokers of someone who left the session do not matter.
         assertRefused("limitInUse", () -> settings(game.session(), both));
-        members.retire(game.session(), game.anna().id());
+        setup.retire(game.session(), game.anna().id());
         settings(game.session(), both);
     }
 
@@ -1158,7 +1158,7 @@ public abstract class GameTransportTest extends GameTestBase {
     void someoneWhoLeftWithLimitJokersOnlyDoesNotShowInTheJokerLists() throws Exception {
         Game game = game();
         grant(game, game.ben(), TAXI, 2);
-        members.retire(game.session(), game.ben().id());
+        setup.retire(game.session(), game.ben().id());
         var overview = jokers.overview(game.session());
         assertTrue(overview.inventories().stream().noneMatch(item -> Objects.equals(item.memberId(),
                 game.ben().id())));

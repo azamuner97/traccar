@@ -29,7 +29,7 @@ public abstract class GameScheduleTest extends GameTestBase {
 
     @Override
     protected void createServices() {
-        documents = new GameDocumentService(transactions, mapper, cipher());
+        documents = new GameDocumentService(transactions, mapper);
         logs = new GameLogService(transactions, publisher);
         timetables = new GameTimetableService(transactions, mapper, publisher);
         notifications = new GameNotificationService(transactions, publisher);
@@ -37,35 +37,6 @@ public abstract class GameScheduleTest extends GameTestBase {
     }
 
     // Documents ---------------------------------------------------------------------------------------------
-
-    @Test
-    void credentialsAreEncryptedAtRestRevisionCheckedAndNeedTheKey() throws Exception {
-        long session = session();
-        assertEquals(new GameDocumentService.Document(0, json("{}")), documents.credentials(session));
-        long before = revision(session);
-        JsonNode secret = json("{\"base\":\"top-secret-password\"}");
-        assertEquals(1, documents.updateCredentials(session, 0, secret));
-        assertEquals(before + 1, revision(session));
-        assertFalse(text("SELECT ciphertext FROM tc_game_session_credentials WHERE gamesessionid = ?", session)
-                .contains("top-secret"));
-        assertEquals(new GameDocumentService.Document(1, secret), documents.credentials(session));
-
-        assertEquals(1, documents.updateCredentials(session, 0, secret));
-        assertStatus(409, () -> documents.updateCredentials(session, 0, json("{\"base\":\"other\"}")));
-        assertEquals(2, documents.updateCredentials(session, 1, json("{\"base\":\"other\"}")));
-        assertStatus(400, () -> documents.updateCredentials(session, 2, json("[]")));
-        assertStatus(404, () -> documents.credentials(-1));
-
-        var withoutKey = new GameDocumentService(transactions, mapper, new GameCredentialCipher((String) null));
-        assertStatus(503, () -> withoutKey.credentials(session));
-        assertStatus(503, () -> withoutKey.updateCredentials(session, 2, secret));
-        var wrongKey = new GameDocumentService(transactions, mapper, new GameCredentialCipher(
-                java.util.Base64.getEncoder().encodeToString(new byte[] {
-                    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-                    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16})));
-        assertStatus(503, () -> wrongKey.credentials(session));
-        assertEquals(2, documents.credentials(session).revision());
-    }
 
     @Test
     void checkpointsAreRevisionChecked() throws Exception {
@@ -163,7 +134,7 @@ public abstract class GameScheduleTest extends GameTestBase {
             assertStatus(403, () -> timetables.pings(hunter));
 
             // A retired member's pings are no longer shown.
-            members.retire(session, anna.id());
+            setup.retire(session, anna.id());
             assertEquals(List.of(now.plusSeconds(600)), timetables.hunterSlots(session));
         } finally {
             clock.set(start);
@@ -303,7 +274,7 @@ public abstract class GameScheduleTest extends GameTestBase {
         assertEquals(7, notifications.list(session, null, null, 100, null).items().size());
 
         // Labels are snapshots: renaming a member never rewrites history.
-        members.rename(session, anna.id(), "Anna Renamed");
+        setup.rename(session, anna.id(), "Anna Renamed");
         var stored = notifications.list(session, null, null, 100, null).items().get(5);
         assertEquals("Ben", stored.recipientLabel());
         assertEquals("Anna", stored.sourceLabel());
@@ -324,7 +295,7 @@ public abstract class GameScheduleTest extends GameTestBase {
             assertStatus(400, () -> notifications.create(session, generation, item));
         }
         GameMember retired = plan(session, "player");
-        members.retire(session, retired.id());
+        setup.retire(session, retired.id());
         assertStatus(409, () -> notifications.create(session, generation,
                 alert("l", "geofenceExit", "user", retired.id(), retired.id())));
         GameMember foreign = plan(session(), "player");
@@ -333,7 +304,7 @@ public abstract class GameScheduleTest extends GameTestBase {
         assertEquals(7, notifications.list(session, null, null, 100, null).items().size());
 
         // Another role is another member, which does not see the old member's personal history.
-        members.retire(session, anna.id());
+        setup.retire(session, anna.id());
         GameMember changed = plan(session, "supporter", "Anna");
         assertEquals(List.of("session", "toOthers"), notifications.list(session, null, null, 100, changed).items()
                 .stream().map(GameNotificationService.Entry::id).toList());
@@ -555,7 +526,7 @@ public abstract class GameScheduleTest extends GameTestBase {
         content.addAll(pair("bc", ben, carla, expires));
         replace(session, 0, content, List.of());
 
-        members.bindTracker(session, anna.id(), device());
+        setup.tracker(session, anna.id(), device());
         var snapshot = proximity.snapshot(session);
         assertEquals(2, snapshot.revision());
         assertEquals(Set.of("bc"), Set.copyOf(snapshot.grants().stream()
@@ -582,7 +553,7 @@ public abstract class GameScheduleTest extends GameTestBase {
                         null, null, null));
         proximity.replace(session, 0, List.of(), List.of(), rows);
 
-        members.bindTracker(session, anna.id(), device());
+        setup.tracker(session, anna.id(), device());
         var snapshot = proximity.snapshot(session);
         assertEquals(2, snapshot.revision());
         assertEquals(List.of(ben.id()), snapshot.members().stream().map(GameProximityService.Member::memberId)
@@ -592,7 +563,7 @@ public abstract class GameScheduleTest extends GameTestBase {
         assertEquals(3, proximity.replace(session, 2, List.of(), List.of(), rows).revision());
 
         // A retirement deletes the row too; a retired member is no longer published.
-        members.retire(session, ben.id());
+        setup.retire(session, ben.id());
         assertEquals(List.of(anna.id()), proximity.snapshot(session).members().stream()
                 .map(GameProximityService.Member::memberId).toList());
         assertEquals(4, proximity.snapshot(session).revision());

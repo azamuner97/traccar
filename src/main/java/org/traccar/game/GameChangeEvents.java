@@ -495,14 +495,13 @@ public final class GameChangeEvents {
                 previous + " is now called " + name + ".");
     }
 
-    static void memberTracker(GameTransaction transaction, GamePublisher publisher, GameMember before, Long tracker)
+    static void memberTracker(GameTransaction transaction, GamePublisher publisher, GameMember before, long tracker)
             throws SQLException {
         GameEventData data = new GameEventData(TRACKER);
         String name = data.person(transaction, before.gameSessionId(), before.id());
         data.put("before", before.trackerId()).put("after", tracker);
         data.write(transaction, publisher, before.gameSessionId(), GameEvent.MEMBER, name
-                + (tracker == null ? " no longer has a tracker."
-                        : before.trackerId() == null ? " now has a tracker." : " now has another tracker."));
+                + " now has another tracker.");
     }
 
     static void memberAccount(GameTransaction transaction, GamePublisher publisher, GameMember before, boolean bound)

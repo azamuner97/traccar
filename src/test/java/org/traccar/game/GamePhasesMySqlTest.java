@@ -54,7 +54,7 @@ public class GamePhasesMySqlTest extends GamePhasesTest {
         }
         assertEquals("prepared", sessions.get(second.session).phase());
         // Make the first session what its marker says, for the check after every test.
-        members.unbindAccount(first.session, first.members.get("Anna"));
+        setup.person(first.session, first.members.get("Anna"), null);
         sessions.delete(first.session);
     }
 

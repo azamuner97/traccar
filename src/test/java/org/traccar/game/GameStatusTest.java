@@ -47,7 +47,7 @@ public abstract class GameStatusTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override
@@ -238,10 +238,10 @@ public abstract class GameStatusTest extends GameTestBase {
             assertEquals(member.trackerId(), mapper.valueToTree(statusOf(member)).path("trackerId").asLong());
         }
         assertFalse(mapper.valueToTree(statusOf(game.spectator())).has("trackerId"));
-        GameMember untracked = members.bindAccount(game.session(), plan(game.session(), "player").id(), user());
+        GameMember untracked = setup.account(game.session(), plan(game.session(), "player").id(), user());
         assertFalse(mapper.valueToTree(statusOf(untracked)).has("trackerId"));
         String before = statusOf(untracked).hash();
-        members.bindTracker(game.session(), untracked.id(), device());
+        setup.tracker(game.session(), untracked.id(), device());
         assertNotEquals(before, statusOf(untracked).hash());
     }
 
@@ -858,12 +858,12 @@ public abstract class GameStatusTest extends GameTestBase {
         grant(session, null, GameJokerRepository.SPEEDHUNT, 3);
         grant(session, game.ben(), GameJokerRepository.FAKE_PING, 1);
         fake(session, game.ben(), 2, 2.5, null);
-        resources.addMirror(session, device(), game.anna().id(), GameMember.HUNTER, null);
-        resources.addGroup(session, group(), "player", null);
+        setup.mirror(session, device(), game.anna().id(), GameMember.HUNTER, null);
+        setup.group(session, group(), "player", null);
         apply(session, ping(game.anna(), 1), new GameOperation.Catch(game.dora().id(), "Operator"));
         GameRequest open = requests.submit(game.hunter(), new GameRequestService.Submission(GameRequest.STATIC_PING,
                 game.carl().id(), memberRevision(game.carl().id()), null));
-        new GameDocumentService(transactions, mapper, cipher()).putCheckpoint(session, "monitoring", 0, 1,
+        new GameDocumentService(transactions, mapper).putCheckpoint(session, "monitoring", 0, 1,
                 json("{\"cursor\": 5}"));
         new GameNotificationService(transactions, publisher).initialize(session);
 

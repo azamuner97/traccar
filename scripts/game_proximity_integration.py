@@ -274,6 +274,7 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source, 
     from traccar_game_manager.application.monitoring.service import MonitoringService
     from traccar_game_manager.domain.game.log_wording import WordingContext
     from traccar_game_manager.domain.session.factory import default_session_template
+    from traccar_game_manager.domain.session.members import member_records
     from traccar_game_manager.infrastructure.platform.notification_worker import OrderedNotificationWorker
     from traccar_game_manager.infrastructure.traccar.client import TraccarClient
     from traccar_game_manager.infrastructure.traccar.effects import SessionEffects
@@ -311,16 +312,12 @@ def audit_tool_delivery(session_id, members, devices, credentials, tool_source, 
     session = default_session_template(api.PREFIX)
     session["local_tz"] = "UTC"
     session["traccar-server"]["web_url"] = api.BASE
-    session["devices"] = {"real": {device["uniqueId"]: device["id"] for device in devices.values()},
-                          "mirroring": {}}
-    session["device_roster"] = {
-        device["uniqueId"]: {"role": members[key]["role"], "number": members[key]["number"], "display_name": key}
-        for key, device in devices.items()}
     window = LiveSessionWindow.__new__(LiveSessionWindow)
     window.session_snapshot = lambda: deepcopy(session)
     window.devices = [devices[key] for key in ("first", "second")]
-    window.live_operations = LiveSessionOperations(client, client, client, mutation_log=lambda _message: None)
+    window.live_operations = LiveSessionOperations(client, client)
     window.game_state = client.game_state.load()
+    session["members"] = member_records(window.game_state.members)
     context = WordingContext(names={member["id"]: key for key, member in members.items()})
     feed = SessionLogFeed(lambda: context)
     window.coordinator = SimpleNamespace(log_feed=feed, log_context=lambda: context, record=feed.add)
@@ -465,23 +462,17 @@ def main(tool_source=None, skip_restart=False):
         api.execute(session_id)
         generation = api.request("POST", f"/game-notifications/session/{session_id}", {})["generation"]
         endpoint = f"/game-proximity/session/{session_id}"
-        members, users, devices, credentials = {}, {}, {}, {}
-        for key, role in (("first", "player"), ("second", "player"), ("supporter", "supporter"),
-                          ("hunter", "hunter"), ("spectator", "spectator")):
-            members[key] = api.plan(session_id, role, key)
-            # Share-account emails append the tracker's unique ID: keep fixture emails short.
-            users[key], credentials[key] = fixtures.account("p-" + api.PREFIX[-16:] + "-" + key, readonly=True,
-                                                            deviceReadonly=True)
-            api.bind_account(session_id, members[key]["id"], users[key]["id"])
-            if role != "spectator":
-                devices[key] = fixtures.device(api.PREFIX + "-" + key, attributes={
-                    "traccarToolRole": role, "traccarToolRoleNumber": members[key]["number"]})
-                members[key] = api.bind_tracker(session_id, members[key]["id"], devices[key]["id"])
-                api.request("POST", "/permissions", {"userId": users[key]["id"], "deviceId": devices[key]["id"]},
-                            expected=204)
-        outsider = api.plan(other_id, "hunter", "outsider")
-        outsider_user, outsider_credentials = fixtures.account("p-" + api.PREFIX[-16:] + "-outsider")
-        api.bind_account(other_id, outsider["id"], outsider_user["id"])
+        users, credentials = {}, {}
+        roles = {"first": "player", "second": "player", "supporter": "supporter", "hunter": "hunter",
+                 "spectator": "spectator"}
+        for key in roles:
+            users[key], credentials[key] = fixtures.person("p-" + api.PREFIX[-16:] + "-" + key)
+        members = dict(zip(roles, api.add_members(session_id, *(
+            (role, key, users[key]["id"]) for key, role in roles.items()))))
+        devices = {key: api.request("GET", f"/devices/{member['trackerId']}")
+                   for key, member in members.items() if member["trackerId"]}
+        outsider, outsider_credentials = fixtures.person("p-" + api.PREFIX[-16:] + "-outsider")
+        api.add_members(other_id, ("player", "placeholder", None), ("hunter", "outsider", outsider["id"]))
         first, second = devices["first"]["id"], devices["second"]["id"]
         first_member, second_member = members["first"]["id"], members["second"]["id"]
 
@@ -520,9 +511,11 @@ def main(tool_source=None, skip_restart=False):
             api.wait_for_invalidation(sockets[key], "game-proximity")
         assert "game-proximity" not in api.invalidations(sockets["supporter"], 0.5), \
             "players and supporters never receive the circles' invalidation"
-        # A lease grants reads only, even if ordinary write restrictions are relaxed on the generated account.
-        writable = {**users["first"], "readonly": False, "deviceReadonly": False}
-        api.request("PUT", f"/users/{writable['id']}", writable)
+        # A grant gives reads only, even to an account that may write. Only the database can still make it one.
+        first_user = users["first"]["id"]
+        restrictions = api.sql(f"SELECT readonly, devicereadonly FROM tc_users WHERE id = {first_user}").split()
+        api.sql(f"UPDATE tc_users SET readonly = 0, devicereadonly = 0 WHERE id = {first_user}")
+
         def refused(method, path, body=None):
             """Refused by the fence (423, the tracker is a game resource) or by Traccar's permissions (400)."""
             try:
@@ -535,15 +528,14 @@ def main(tool_source=None, skip_restart=False):
         refused("PUT", f"/devices/{second}", devices["second"])
         refused("DELETE", f"/devices/{second}")
         refused("DELETE", f"/positions?deviceId={second}")
-        refused("POST", "/permissions", {"userId": writable["id"], "deviceId": second})
+        refused("POST", "/permissions", {"userId": first_user, "deviceId": second})
         share_expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-        api.request("POST", "/share/device", urllib.parse.urlencode({"deviceId": first,
-                    "expiration": share_expiry}).encode(), credentials=credentials["first"])
-        shared_email = users["first"]["email"] + ":" + devices["first"]["uniqueId"]
-        fixtures.users.append(int(api.sql("SELECT id FROM tc_users WHERE email=" + api.literal(shared_email))))
-        api.request("POST", "/share/device", urllib.parse.urlencode({"deviceId": second,
-                    "expiration": share_expiry}).encode(), credentials=credentials["first"], expected=400)
-        api.request("PUT", f"/users/{writable['id']}", users["first"])
+        # Nobody who plays can share: neither their own tracker nor one that a grant lets them see.
+        for device_id in (first, second):
+            api.request("POST", "/share/device", urllib.parse.urlencode({"deviceId": device_id,
+                        "expiration": share_expiry}).encode(), credentials=credentials["first"], expected=403)
+        api.sql(f"UPDATE tc_users SET readonly = {restrictions[0]}, devicereadonly = {restrictions[1]}"
+                f" WHERE id = {first_user}")
         for key in ("hunter", "spectator"):
             circles = api.request("GET", "/game-proximity/circles", credentials=credentials[key])
             assert len(circles) == 1 and circles[0]["playerCount"] == 2 and circles[0]["supporterCount"] == 0
@@ -620,29 +612,25 @@ def main(tool_source=None, skip_restart=False):
         assert api.request("GET", "/game-proximity/circles", credentials=credentials["hunter"]) == []
         api.request("DELETE", "/permissions", {"userId": users["first"]["id"], "deviceId": second}, expected=204)
 
-        # Unbinding or rebinding a member revokes its grants (both directions) with the next revision.
+        # Another person or tracker of a member revokes its grants (both directions) with the next revision.
         api.request("PUT", endpoint, content(revision()))
         before = revision()
-        api.request("DELETE", f"/game-sessions/{session_id}/members/{second_member}/account")
+        api.set_person(session_id, second_member, None)
         state = api.request("GET", endpoint)
         assert state["grants"] == [] and state["revision"] == before + 1, state
         assert second not in visible(credentials["first"])
         api.request("PUT", endpoint, content(before), expected=409)
-        api.bind_account(session_id, second_member, users["second"]["id"])
+        api.set_person(session_id, second_member, users["second"]["id"])
         api.request("PUT", endpoint, content(revision()))
-        replacement = fixtures.device(api.PREFIX + "-second-replacement")
-        api.bind_tracker(session_id, second_member, replacement["id"])
+        second = api.replace_tracker(session_id, second_member)
         assert api.request("GET", endpoint)["grants"] == []
-        api.bind_tracker(session_id, second_member, second)
         # Retiring the member ends its grants, and circles may no longer name it; another role is a new member.
         api.request("PUT", endpoint, content(revision()))
-        api.request("POST", f"/game-sessions/{session_id}/members/{second_member}/retire", {})
+        api.retire(session_id, second_member)
         assert api.request("GET", endpoint)["grants"] == []
         api.request("PUT", endpoint, content(revision()), expected=400)
-        changed = api.plan(session_id, "supporter", "second")
-        api.bind_account(session_id, changed["id"], users["second"]["id"])
-        members["second"] = api.bind_tracker(session_id, changed["id"], second)
-        second_member = changed["id"]
+        members["second"] = api.add_member(session_id, "supporter", "second", users["second"]["id"])
+        second_member = members["second"]["id"]
         api.request("PUT", endpoint, content(revision()))
         assert first in visible(credentials["second"])
         # A reset publishes empty content with the next revision.
@@ -670,18 +658,17 @@ def main(tool_source=None, skip_restart=False):
         api.request("DELETE", f"/game-sessions/{session_id}", expected=409)
         api.stop_game(session_id)
         assert first in visible(credentials["second"])
-        api.request("DELETE", f"/game-sessions/{session_id}", expected=204)
-        api.GAME_SESSION_IDS.remove(session_id)
+        api.delete_session(session_id)
         assert first not in visible(credentials["second"])
         assert api.sql(f"SELECT COUNT(*) FROM tc_game_proximity_grants WHERE gamesessionid={session_id}") == "0"
         print("MySQL/HTTP proximity audit passed: grants by member with scoped access, anonymous circles, "
               "independent permanent permissions, read-only/non-shareable leases, revision conflicts and "
               "idempotent retries, reciprocal grants between players and supporters, notification isolation, "
-              "expiry and purge, revocation on unbinding, tracker replacement and retirement, reset, session "
+              "expiry and purge, revocation for another person or tracker and on retirement, reset, session "
               "deletion" + ("." if skip_restart else ", and server restart."))
     finally:
-        fixtures.remove()
         api.delete_game_sessions()
+        fixtures.remove()
         api.release_controller()
         api.delete_admin(admin_id)
 

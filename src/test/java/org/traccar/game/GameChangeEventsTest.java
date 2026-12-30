@@ -114,7 +114,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override
@@ -224,7 +224,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
         GameMember ben = bound(session, "player");
         GameMember hunter = bound(session, "hunter");
         for (GameMember member : List.of(anna, ben)) {
-            resources.addMirror(session, device(), member.id(), "hunter", null);
+            setup.mirror(session, device(), member.id(), "hunter", null);
         }
         trackerPosition(anna.trackerId(), 47.1, 8.5, T0);
         trackerPosition(ben.trackerId(), 47.2, 8.6, T0);
@@ -336,7 +336,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
         assertEquals(game.hunter().id(), event.data().get("requesterMemberId").asLong());
         assertEquals(game.hunter().displayName(), event.data().get("requesterName").asText());
         // Another tracker of the one who asked closes it.
-        members.bindTracker(game.session(), game.hunter().id(), device());
+        replacedTracker(game.session(), game.hunter());
         List<GameEvent> events = take();
         assertEquals(List.of("member:tracker", "request:expired"), names(events));
         assertEquals(request.id(), events.getLast().data().get("requestId").asLong());
@@ -370,7 +370,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
         submit(game.ben(), GameRequest.HUNTER_POSITIONS, null, null);
         submit(game.hunter(), GameRequest.STATIC_PING, game.ben(), null);
         publisher.clear();
-        members.retire(game.session(), game.ben().id());
+        setup.retire(game.session(), game.ben().id());
         assertEquals(List.of("member:retired", "request:expired", "request:expired"), takeNames());
     }
 
@@ -494,7 +494,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
         change(game, new GameTimetableService.Change(GameTimetableService.SET_CELL, null, slots.get(1), null, null,
                 game.anna().id(), "b", null, null));
         assertEquals(List.of("joker:returned", "timetable:edited"), takeNames());
-        members.retire(game.session(), game.anna().id());
+        setup.retire(game.session(), game.anna().id());
         events = take();
         assertEquals(List.of("member:retired", "joker:returned"), names(events).stream()
                 .filter(FIELDS::containsKey).toList());
@@ -512,7 +512,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
     void aHunterPositionsJokerIsReportedByItsRelayOrByItself() throws Exception {
         Game game = game();
         grant(game, game.anna(), GameJokerRepository.HUNTER_POSITIONS, 5);
-        long hunterMirror = resources.addMirror(game.session(), device(), game.hunter().id(), null,
+        long hunterMirror = setup.mirror(game.session(), device(), game.hunter().id(), null,
                 game.anna().id()).deviceId();
         publisher.clear();
         // A relay fulfils a request.
@@ -559,7 +559,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
     void aGroupHunterPingHasOneEventForEveryoneItReached() throws Exception {
         Game game = game();
         for (GameMember member : List.of(game.anna(), game.ben())) {
-            resources.addMirror(game.session(), device(), game.hunter().id(), null, member.id());
+            setup.mirror(game.session(), device(), game.hunter().id(), null, member.id());
         }
         publisher.clear();
         jokers.change(game.session(), new GameJokerService.Change(game.anna().id(),
@@ -647,7 +647,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
         Game game = game();
         apply(game, ping(game.anna(), 1, GameState.REAL, null));
         publisher.clear();
-        members.retire(game.session(), game.anna().id());
+        setup.retire(game.session(), game.anna().id());
         List<GameEvent> events = take();
         assertEquals(List.of("member:retired", "speedhunt:ended"), names(events));
         assertEquals(1, events.getLast().data().get("pings").asInt());
@@ -959,34 +959,29 @@ abstract class GameChangeEventsTest extends GameTestBase {
     @Test
     void memberChangesOfAStartedGameHaveEventsWithoutAccountData() throws Exception {
         Game game = game();
-        GameMember dora = plan(game.session(), "player", "Dora");
+        GameMember dora = setup.add(game.session(), "player", "Dora", null);
         JsonNode added = only("member:added").data();
-        assertPerson(dora, added);
-        GameMember renamed = members.rename(game.session(), dora.id(), "Dora B");
+        assertEquals(dora.id(), added.get("memberId").asLong());
+        assertEquals("Dora", added.get("displayName").asText());
+        GameMember renamed = setup.rename(game.session(), dora.id(), "Dora B");
         JsonNode data = only("member:renamed").data();
         assertPerson(renamed, data);
         assertEquals("Dora", data.get("before").asText());
-        members.rename(game.session(), dora.id(), "Dora B");
+        setup.rename(game.session(), dora.id(), "Dora B");
         assertTrue(take().isEmpty());
 
-        long tracker = device();
-        members.bindTracker(game.session(), dora.id(), tracker);
+        GameMember tracked = replacedTracker(game.session(), dora);
         data = only("member:tracker").data();
-        assertEquals(tracker, data.get("after").asLong());
-        assertFalse(data.has("before"));
-        members.unbindTracker(game.session(), dora.id());
-        data = only("member:tracker").data();
-        assertEquals(tracker, data.get("before").asLong());
-        assertFalse(data.has("after"));
+        assertEquals(dora.trackerId(), data.get("before").asLong());
+        assertEquals(tracked.trackerId(), data.get("after").asLong());
 
-        int account = user();
-        members.bindAccount(game.session(), dora.id(), account);
+        setup.person(game.session(), dora.id(), (long) user());
         data = only("member:account").data();
         assertTrue(data.get("bound").asBoolean());
         assertFalse(data.has("userId") || data.has("user"));
-        members.unbindAccount(game.session(), dora.id());
+        setup.person(game.session(), dora.id(), null);
         assertFalse(only("member:account").data().get("bound").asBoolean());
-        members.retire(game.session(), dora.id());
+        setup.retire(game.session(), dora.id());
         assertEquals("Dora B", only("member:retired").data().get("displayName").asText());
         assertEquals(0, number("SELECT COUNT(*) FROM tc_game_session_logs WHERE gamesessionid = ?"
                 + " AND (data LIKE ? OR message LIKE ?)", game.session(), "%user-%", "%user-%"));
@@ -1001,7 +996,7 @@ abstract class GameChangeEventsTest extends GameTestBase {
         execution.change(session, GameExecutionService.RUNNING, alice, epoch);
         publisher.clear();
         setup(session);
-        List<String> expected = List.of("member:added", "member:account", "member:tracker", "member:renamed",
+        List<String> expected = List.of("member:added", "member:renamed", "member:account", "member:tracker",
                 "timetable:edited", "settings:changed", "member:retired");
         assertEquals(expected, takeNames());
         // Stopped, but started before: still a change of the game.
@@ -1030,13 +1025,15 @@ abstract class GameChangeEventsTest extends GameTestBase {
     }
 
     private void setup(long session) throws Exception {
-        GameMember member = bound(session, "player");
-        members.rename(session, member.id(), "Name " + UUID.randomUUID());
+        GameMember member = setup.add(session, "player", "New " + UUID.randomUUID(), null);
+        setup.rename(session, member.id(), "Name " + UUID.randomUUID());
+        setup.person(session, member.id(), (long) user());
+        replacedTracker(session, member);
         timetable(timetables, session, List.of(member), row(clock.instant().plusSeconds(3600), member, "p"));
         ObjectNode settings = (ObjectNode) sessions.get(session).settings().settings().deepCopy();
         settings.put("note", UUID.randomUUID().toString());
         settings(session, settings.toString());
-        members.retire(session, member.id());
+        setup.retire(session, member.id());
         execute("DELETE FROM tc_game_timetable_entries WHERE gamesessionid = ?", session);
         execute("DELETE FROM tc_game_timetable_slots WHERE gamesessionid = ?", session);
     }
@@ -1089,8 +1086,8 @@ abstract class GameChangeEventsTest extends GameTestBase {
         Game game = game();
         String rocket = "\uD83D\uDE80";
         String longest = rocket.repeat(64);
-        GameMember anna = members.rename(game.session(), game.anna().id(), longest);
-        members.rename(game.session(), game.ben().id(), rocket.repeat(63) + "\"\\");
+        GameMember anna = setup.rename(game.session(), game.anna().id(), longest);
+        setup.rename(game.session(), game.ben().id(), rocket.repeat(63) + "\"\\");
         take();
         grant(game, anna, GameJokerRepository.HUNTER_POSITIONS, 5);
         jokers.change(game.session(), new GameJokerService.Change(anna.id(), GameJokerRepository.BREAK, 1, null,

@@ -59,7 +59,7 @@ public abstract class GameEffectsTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override
@@ -136,9 +136,9 @@ public abstract class GameEffectsTest extends GameTestBase {
         GameMember anna = bound(session, "player");
         GameMember ben = bound(session, "supporter");
         GameMember hunter = bound(session, "hunter");
-        long annaToHunters = resources.addMirror(session, device(), anna.id(), "hunter", null).deviceId();
-        long annaToPlayers = resources.addMirror(session, device(), anna.id(), "player", null).deviceId();
-        long benToHunters = resources.addMirror(session, device(), ben.id(), "hunter", null).deviceId();
+        long annaToHunters = setup.mirror(session, device(), anna.id(), "hunter", null).deviceId();
+        long annaToPlayers = setup.mirror(session, device(), anna.id(), "player", null).deviceId();
+        long benToHunters = setup.mirror(session, device(), ben.id(), "hunter", null).deviceId();
         return new Game(session, anna, ben, hunter, annaToHunters, annaToPlayers, benToHunters);
     }
 
@@ -307,7 +307,7 @@ public abstract class GameEffectsTest extends GameTestBase {
                 .map(GamePositions.Written::deviceId).toList());
         var mirror = resources.mirrors(game.session()).stream()
                 .filter(item -> item.deviceId() == game.benToHunters()).findFirst().orElseThrow();
-        resources.retire(GameResource.Kind.MIRROR, game.session(), mirror.id());
+        setup.retiring(GameResource.Kind.MIRROR, game.session(), mirror.id());
         var retired = deliver(game.session(), pings(id(), intent(game.ben(), List.of("hunters"), null, null)));
         assertEquals(GamePingEngine.FAILED, retired.pings().getFirst().status());
         assertEquals(GamePingEngine.NO_MIRROR, retired.pings().getFirst().reason());

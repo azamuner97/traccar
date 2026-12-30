@@ -9,9 +9,9 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A session with everything the Tool sets up: Anna and Ben (players), Carl and Cleo (supporters), Hugo and Hera
- * (hunters), Sam and Sue (spectators), their trackers in the role groups, and all copies in their groups. Devices and
- * groups have names, so that a test says in words who sees what.
+ * A session set up as the Tool does it: Anna and Ben (players), Carl and Cleo (supporters), Hugo and Hera
+ * (hunters), Sam and Sue (spectators), their trackers in the role groups, and all copies in their groups. The cast has
+ * names for the devices and groups, so that a test says in words who sees what.
  */
 abstract class GameCastTestBase extends GameTestBase {
 
@@ -28,13 +28,12 @@ abstract class GameCastTestBase extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions),
-                new GamePlayingFieldLinks(publisher), new GameTrackerKeys(source));
+        return Set.of(new GamePlanInvalidation(publisher), new GamePlayingFieldLinks(publisher),
+                new GameTrackerKeys(source));
     }
 
     @Override
     protected void createServices() throws Exception {
-        resources = new GameResourceService(transactions, publisher);
         sessions = new GameSessionService(transactions, mapper, publisher);
         phases = new GamePhaseService(transactions, mapper, new GameProximityService(transactions, publisher),
                 publisher);
@@ -52,58 +51,44 @@ abstract class GameCastTestBase extends GameTestBase {
         /** Resource rows by the name of their device or group. */
         final Map<String, Long> rows = new HashMap<>();
 
-        /** A prepared session. {@code accounts} are the people who have one already. */
+        /** A prepared session. {@code known} are the people who have an account already. */
         Cast(Map<String, Integer> known) throws Exception {
             session = prepared("{}");
-            for (String role : GameMember.TRACKED) {
-                addGroup(role, role, null);
-            }
-            for (String role : List.of("player", "supporter")) {
-                addGroup(role + "ToHunter", role + "ToHunter", null);
-            }
+            Map<String, Integer> numbers = new HashMap<>();
+            List<GameSetup.Place> places = new ArrayList<>();
             for (String name : EVERYBODY) {
-                String role = ROLES.get(name);
-                long member = plan(session, role, name).id();
-                members.put(name, member);
                 accounts.put(name, known.containsKey(name) ? known.get(name) : user());
-                GameCastTestBase.this.members.bindAccount(session, member, accounts.get(name));
-                if (!GameMember.SPECTATOR.equals(role)) {
-                    addDevice(name, groups.get(role));
-                    GameCastTestBase.this.members.bindTracker(session, member, devices.get(name));
-                }
+                setup.enrol(account(name));
+                places.add(new GameSetup.Place(null, ROLES.get(name), numbers.merge(ROLES.get(name), 1, Integer::sum),
+                        name, account(name)));
             }
-            for (String source : PARTICIPANTS) {
-                for (String role : GameMember.TRACKED) {
-                    addMirror(source, role, null);
-                }
-                addGroup("huntersFor" + source, "hunterTo" + (ROLES.get(source).equals("player") ? "Player"
-                        : "Supporter"), source);
-            }
-            for (String source : HUNTERS) {
-                for (String receiver : PARTICIPANTS) {
-                    addMirror(source, null, receiver);
-                }
-            }
+            setup.change(session, none -> places);
+            read();
         }
 
-        private void addDevice(String name, Long group) throws Exception {
-            devices.put(name, (long) device(name));
-            execute("UPDATE tc_devices SET groupid = ? WHERE id = ?", group, devices.get(name));
-        }
-
-        void addGroup(String name, String purpose, String member) throws Exception {
-            groups.put(name, (long) group());
-            rows.put(name, resources.addGroup(session, groups.get(name), purpose,
-                    member == null ? null : members.get(member)).id());
-        }
-
-        /** The copy of somebody for a role ("Anna>hunter") or for one participant ("Hugo>Anna"). */
-        void addMirror(String source, String role, String receiver) throws Exception {
-            String name = source + ">" + (role != null ? role : receiver);
-            addDevice(name, groups.get(role == null ? "huntersFor" + receiver
-                    : role.equals("hunter") ? ROLES.get(source) + "ToHunter" : null));
-            rows.put(name, resources.addMirror(session, devices.get(name), members.get(source), role,
-                    receiver == null ? null : members.get(receiver)).id());
+        /** Takes over what the session has now, by the names that tests use. */
+        void read() throws Exception {
+            Map<Long, String> names = new HashMap<>();
+            for (GameMember member : GameCastTestBase.this.members.list(session)) {
+                if (EVERYBODY.contains(member.displayName())) {
+                    names.put(member.id(), member.displayName());
+                    members.put(member.displayName(), member.id());
+                    if (member.trackerId() != null) {
+                        devices.put(member.displayName(), member.trackerId());
+                    }
+                }
+            }
+            for (GameResource.Mirror mirror : resources.mirrors(session)) {
+                String name = names.get(mirror.sourceMemberId()) + ">" + (mirror.destinationRole() != null
+                        ? mirror.destinationRole() : names.get(mirror.destinationMemberId()));
+                devices.put(name, mirror.deviceId());
+                rows.put(name, mirror.id());
+            }
+            for (GameResource.Group group : resources.groups(session)) {
+                String name = group.memberId() == null ? group.purpose() : "huntersFor" + names.get(group.memberId());
+                groups.put(name, group.groupId());
+                rows.put(name, group.id());
+            }
         }
 
         long account(String name) {

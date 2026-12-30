@@ -7,8 +7,8 @@ tracker upload endpoint (default ``http://localhost:5056``). Never calls the pus
 or resets volumes. The server restart uses ``docker compose --profile full restart traccar``.
 
 This module also holds the helpers the other audits import (``import game_notification_integration as api``):
-an isolated temporary administrator, the controller lease, game sessions, members and bindings, effects deliveries,
-member WebSockets and the server restart. Pass ``--tool-source /path/to/Traccar-Tool/src`` to also verify the
+an isolated temporary administrator, the controller lease, game sessions, invited people and the setup call that makes
+them members, uploads with a member's key, effects deliveries, member WebSockets and the server restart. Pass ``--tool-source /path/to/Traccar-Tool/src`` to also verify the
 Tool's monitoring against the server, including the hunter proximity joker's alerts (game-session API 15, its length changes API 16): the
 server never produces them, the Tool's monitoring does, so without ``--tool-source`` the audit checks only the
 server's side of that joker.
@@ -208,7 +208,7 @@ GAME_SESSION_IDS = []
 
 def create_game_session(label, game_settings=None):
     """An open game session of model 2 with its settings; deleted by ``delete_game_sessions``. It opens without
-    members, so each account takes part as soon as it is bound."""
+    members, so each person takes part as soon as the setup names them."""
     session = request("POST", "/game-sessions", {
         "name": PREFIX + "-" + label, "schemaVersion": SCHEMA_VERSION,
         "config": {"game_settings": game_settings or {}}})
@@ -217,16 +217,30 @@ def create_game_session(label, game_settings=None):
     return session["id"]
 
 
+def delete_session(session_id):
+    """Deletes a session with its trackers, copies and groups; one request works for a few seconds only."""
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            request("DELETE", f"/game-sessions/{session_id}", expected=204)
+            break
+        except AssertionError as error:
+            if "returned 202" not in str(error) or time.monotonic() > deadline:
+                raise
+    if session_id in GAME_SESSION_IDS:
+        GAME_SESSION_IDS.remove(session_id)
+
+
 def delete_game_sessions():
     while GAME_SESSION_IDS:
-        session_id = GAME_SESSION_IDS.pop()
+        session_id = GAME_SESSION_IDS[-1]
         try:
             stop_game(session_id)
         except AssertionError:
             # Without the lease (an audit that failed meanwhile), an administrator still stops it while no
             # lease is active.
             request("PUT", f"/game-sessions/{session_id}/state", {"state": "stopped"}, epoch=False)
-        request("DELETE", f"/game-sessions/{session_id}", expected=204)
+        delete_session(session_id)
 
 
 def execute(session_id):
@@ -249,21 +263,77 @@ def stop_game(session_id):
     return result
 
 
-def plan(session_id, role, name, number=None):
-    body = {"role": role, "displayName": name}
-    if number is not None:
-        body["number"] = number
-    return request("POST", f"/game-sessions/{session_id}/members", body)
+GROUP_NAMES = {"player": "Players", "supporter": "Supporters", "hunter": "Hunters"}
+# The current upload key of each member with a tracker.
+KEYS = {}
 
 
-def bind_account(session_id, member_id, user_id, expected=200):
-    return request("PUT", f"/game-sessions/{session_id}/members/{member_id}/account", {"userId": user_id},
-                   expected=expected)
+def setup(session_id, change, expected=200, access=None, **options):
+    """Saves the session's setup with its places as ``change(places)`` leaves them, like the Tool. ``access`` is a new
+    list of who sees whose real trackers."""
+    path = f"/game-sessions/{session_id}/setup"
+    current = request("GET", path)
+    places = [{name: item[name] for name in ("id", "role", "number", "displayName", "personId")}
+              for item in current["members"]]
+    change(places)
+    return request("PUT", path, {
+        "expectedRevision": current["revision"], "members": places,
+        "groups": {role: (current["groups"] or {}).get(role) or name for role, name in GROUP_NAMES.items()},
+        "realDeviceAccess": current["realDeviceAccess"] if access is None else access}, expected=expected, **options)
 
 
-def bind_tracker(session_id, member_id, device_id, expected=200):
-    return request("PUT", f"/game-sessions/{session_id}/members/{member_id}/tracker", {"deviceId": device_id},
-                   expected=expected)
+def add_members(session_id, *people):
+    """Adds members, each ``(role, name, account ID or None)``, and returns them in this order. The server makes their
+    trackers and copies, and each tracker gets its key to upload with. A session needs a player from the start."""
+    path = f"/game-sessions/{session_id}/members"
+    numbers = dict.fromkeys((*GROUP_NAMES, "spectator"), 0)
+    for item in request("GET", path):
+        numbers[item["role"]] = max(numbers[item["role"]], item["number"])
+    places = []
+    for role, name, account_id in people:
+        numbers[role] += 1
+        places.append({"id": None, "role": role, "number": numbers[role], "displayName": name, "personId": account_id})
+    setup(session_id, lambda current: current.extend(places))
+    listed = {(item["role"], item["number"]): item for item in request("GET", path)}
+    members = [listed[(place["role"], place["number"])] for place in places]
+    new_keys(session_id, *(item["id"] for item in members if item["trackerId"]))
+    return members
+
+
+def add_member(session_id, role, name, account_id=None):
+    return add_members(session_id, (role, name, account_id))[0]
+
+
+def _place(places, member_id):
+    return next(item for item in places if item["id"] == member_id)
+
+
+def rename(session_id, member_id, name, expected=200, **options):
+    setup(session_id, lambda places: _place(places, member_id).update(displayName=name), expected, **options)
+
+
+def set_person(session_id, member_id, account_id):
+    """Another person plays the member, or nobody; the key of the person before ends."""
+    setup(session_id, lambda places: _place(places, member_id).update(personId=account_id))
+    KEYS.pop(member_id, None)
+
+
+def retire(session_id, member_id):
+    setup(session_id, lambda places: places.remove(_place(places, member_id)))
+    KEYS.pop(member_id, None)
+
+
+def replace_tracker(session_id, member_id):
+    """Gives the member another tracker: the server makes a new one when another session uses the present one too.
+    Returns the device ID of the new one. Only the database can still share a tracker."""
+    other = create_game_session("shares-" + str(member_id))
+    before = member(session_id, member_id)["trackerId"]
+    holder = add_member(other, "player", "Holder")
+    sql(f"UPDATE tc_game_session_members SET trackerid = {int(before)} WHERE id = {int(holder['id'])};")
+    setup(session_id, lambda places: None)
+    after = member(session_id, member_id)["trackerId"]
+    assert after not in (None, before), (before, after)
+    return after
 
 
 def member(session_id, member_id):
@@ -271,10 +341,23 @@ def member(session_id, member_id):
     return next(item for item in members if item["id"] == member_id)
 
 
-def add_mirror(session_id, device_id, source_member_id, destination_role=None, destination_member_id=None):
-    return request("POST", f"/game-sessions/{session_id}/resources/mirrors", {
-        "deviceId": device_id, "sourceMemberId": source_member_id, "destinationRole": destination_role,
-        "destinationMemberId": destination_member_id})
+def copy_of(session_id, source_member_id, role=None, member_id=None):
+    """The device ID of the copy that shows a member to a role, or to one member."""
+    mirrors = request("GET", f"/game-sessions/{session_id}/resources")["mirrors"]
+    found = [item["deviceId"] for item in mirrors if item["state"] == "active"
+             and (item["sourceMemberId"], item["destinationRole"], item["destinationMemberId"])
+             == (source_member_id, role, member_id)]
+    assert len(found) == 1, (source_member_id, role, member_id, mirrors)
+    return found[0]
+
+
+def new_keys(session_id, *member_ids):
+    """Keys to upload locations of these members with; they end the ones before."""
+    if member_ids:
+        made = request("POST", f"/game-sessions/{session_id}/simulation-keys", {"memberIds": list(member_ids)})
+        KEYS.update({item["memberId"]: item["key"] for item in made})
+        # The key of a member who joined after the opening counts from the next full second only.
+        time.sleep(1 - time.time() % 1)
 
 
 def effects(session_id, expected=200, **parts):
@@ -360,9 +443,9 @@ def restart_server():
     wait_for_server()
 
 
-def upload(unique_id, latitude, longitude, **extra):
-    """One OsmAnd upload of a fixture tracker."""
-    parameters = urllib.parse.urlencode({"id": unique_id, "lat": latitude, "lon": longitude, "speed": 0,
+def upload(member_id, latitude, longitude, **extra):
+    """One OsmAnd upload of a member's location, with the member's key as a phone sends it."""
+    parameters = urllib.parse.urlencode({"id": KEYS[member_id], "lat": latitude, "lon": longitude, "speed": 0,
                                          "timestamp": datetime.now(timezone.utc).isoformat(), **extra})
     with urllib.request.urlopen(UPLOAD + "/?" + parameters, timeout=15) as response:
         assert response.status == 200
@@ -373,6 +456,7 @@ class Fixtures:
 
     def __init__(self):
         self.devices, self.groups, self.users, self.geofences, self.sockets = [], [], [], [], []
+        self.people = []
 
     def device(self, name, **fields):
         device = request("POST", "/devices", {"name": name, "uniqueId": name, **fields})
@@ -390,6 +474,14 @@ class Fixtures:
         self.users.append(user["id"])
         return user, (email, PASSWORD)
 
+    def person(self, name):
+        """Somebody who can be a member: the account is made by accepting an invitation."""
+        code = request("POST", "/game-invitations", {"maxUses": 1})["code"]
+        user = request("POST", "/game-invitations/accept", {"code": code, "name": name, "password": PASSWORD},
+                       credentials=None)
+        self.people.append(user["id"])
+        return user, (user["email"], PASSWORD)
+
     def socket(self, credentials):
         socket = member_socket(credentials)
         self.sockets.append(socket)
@@ -404,8 +496,11 @@ class Fixtures:
         self.sockets.clear()
 
     def remove(self):
+        """After the sessions are deleted: nobody who takes part in one can be deleted."""
         self.close_sockets()
         wait_for_server()
+        for person_id in self.people:
+            request("DELETE", "/game-people/" + str(person_id), expected=204)
         for device_id in self.devices:
             request("DELETE", "/devices/" + str(device_id), expected=204)
         if self.devices:
@@ -432,7 +527,7 @@ def audit_geofence_monitoring(session_id, trackers, roles, sockets, fixtures, to
         "area": "POLYGON ((47.4 8.4, 47.4 8.6, 47.6 8.6, 47.6 8.4, 47.4 8.4))",
     })
     fixtures.geofences.append(geofence["id"])
-    source_ids = {key: device["id"] for key, device in trackers.items()}
+    source_ids = {key: tracked["trackerId"] for key, tracked in trackers.items()}
     for device_id in source_ids.values():
         request("POST", "/permissions", {"deviceId": device_id, "geofenceId": geofence["id"]}, expected=204)
     assert sql("SELECT COUNT(*) FROM tc_device_notification WHERE deviceid IN ("
@@ -451,8 +546,8 @@ def audit_geofence_monitoring(session_id, trackers, roles, sockets, fixtures, to
         return request("GET", "/reports/events?" + parameters)
 
     def upload_all(latitude):
-        for device in trackers.values():
-            upload(device["uniqueId"], latitude, 8.5)
+        for tracked in trackers.values():
+            upload(tracked["id"], latitude, 8.5)
 
     for latitude, event_type in ((47.5, "geofenceEnter"), (48.5, "geofenceExit")):
         upload_all(latitude)
@@ -591,12 +686,12 @@ def north(metres):
     return BASE_LATITUDE + metres / METRES_PER_DEGREE
 
 
-def place(device, latitude):
-    """One real upload of a fixture tracker, awaited until the server serves it as the latest position."""
-    upload(device["uniqueId"], latitude, BASE_LONGITUDE)
+def place(tracked, latitude):
+    """One real upload of a member's tracker, awaited until the server serves it as the latest position."""
+    upload(tracked["id"], latitude, BASE_LONGITUDE)
     deadline = time.monotonic() + 15
     while True:
-        positions = request("GET", f"/positions?deviceId={device['id']}")
+        positions = request("GET", f"/positions?deviceId={tracked['trackerId']}")
         if positions and abs(positions[-1]["latitude"] - latitude) < 1e-6:
             return positions[-1]
         assert time.monotonic() < deadline, "The uploaded position was not stored"
@@ -638,24 +733,18 @@ def audit_hunter_proximity(fixtures, tool_source=None):
     execute(session_id)
     base = f"/game-sessions/{session_id}"
     change, start = base + "/jokers/change", base + "/jokers/hunter-proximity"
-    hunter_group = fixtures.group(PREFIX + "-hp-hunters")
-    trackers = {"player": fixtures.device(PREFIX + "-hp-player"),
-                "hunter": fixtures.device(PREFIX + "-hp-hunter", groupId=hunter_group["id"])}
-    members, credentials, sockets = {}, {}, {}
+    credentials, sockets, people = {}, {}, []
     watcher = None
-    for key, role in (("player", "player"), ("hunter", "hunter"), ("spectator", "spectator")):
-        members[key] = plan(session_id, role, {"player": "Mia", "hunter": "Hunter", "spectator": "Spectator"}[key])
-        user, credentials[key] = fixtures.account(PREFIX + "-hp-" + key, readonly=True)
-        bind_account(session_id, members[key]["id"], user["id"])
-        if key in trackers:
-            members[key] = bind_tracker(session_id, members[key]["id"], trackers[key]["id"])
+    for key, role, name in (("player", "player", "Mia"), ("hunter", "hunter", "Hunter"),
+                            ("spectator", "spectator", "Spectator"), ("nora", "player", "Nora")):
+        user, credentials[key] = fixtures.person(PREFIX + "-hp-" + key)
+        people.append((role, name, user["id"]))
+    members = dict(zip(credentials, add_members(session_id, *people)))
     player = members["player"]["id"]
-    # A player without a tracker: an operator cannot start a joker for them (the Tool could not watch it).
-    members["nora"] = plan(session_id, "player", "Nora")
-    user, credentials["nora"] = fixtures.account(PREFIX + "-hp-nora", readonly=True)
-    bind_account(session_id, members["nora"]["id"], user["id"])
+    # A player whose tracker is gone: an operator cannot start a joker for them (the Tool could not watch it).
+    request("DELETE", f"/devices/{members['nora']['trackerId']}", expected=204)
     if tool_source:
-        watcher = ToolWatch(tool_source, session_id, members, trackers)
+        watcher = ToolWatch(tool_source, session_id, members)
     for key in ("player", "hunter"):
         sockets[key] = fixtures.socket(credentials[key])
 
@@ -800,7 +889,7 @@ def audit_hunter_proximity(fixtures, tool_source=None):
                                                       "overAllocated")} \
         == {"hunterProximityId": joker_id, "memberId": player, "durationSeconds": default,
             "requestId": submitted["id"], "overAllocated": False}, started
-    assert started[0]["data"]["trackerId"] == trackers["player"]["id"]
+    assert started[0]["data"]["trackerId"] == members["player"]["trackerId"]
 
     # The alerts' contract: archived for the holder only, an entry alert with a push, the clear alert without.
     generation = request("POST", f"/game-notifications/session/{session_id}", {})["generation"]
@@ -991,8 +1080,7 @@ def audit_hunter_proximity(fixtures, tool_source=None):
         watcher.close()
     stop_game(session_id)
     request("POST", start, {"memberId": player, "durationSeconds": 60, "overAllocate": True}, expected=409)
-    request("DELETE", base, expected=204)
-    GAME_SESSION_IDS.remove(session_id)
+    delete_session(session_id)
 
 
 def tool_api_client(tool_source):
@@ -1013,7 +1101,7 @@ class ToolWatch:
     repeated here (``LiveSessionWindow._handle_hunter_proximity_event`` and ``_queue_personal_alert``): it logs the
     event and publishes the alert and its push (entry only) under the event's alert ID."""
 
-    def __init__(self, tool_source, session_id, members, trackers):
+    def __init__(self, tool_source, session_id, members):
         sys.path.insert(0, tool_source)
         from traccar_game_manager.application.live_session import notifications
         from traccar_game_manager.application.live_session.alert_delivery import GameAlertDelivery
@@ -1037,8 +1125,8 @@ class ToolWatch:
         self.distance_meters = distance_meters
         self.session_id, self.base = session_id, f"/game-sessions/{session_id}"
         self.player_member = members["player"]["id"]
-        self.holder, self.hunter = trackers["player"], trackers["hunter"]
-        self.tracker_of = {members[key]["id"]: trackers[key]["id"] for key in trackers}
+        self.holder, self.hunter = members["player"], members["hunter"]
+        self.tracker_of = {item["id"]: item["trackerId"] for item in (self.holder, self.hunter)}
         self.received, self.published, self.warnings, self.log = [], [], [], []
         # What the Tool's window writes into the session log about each alert.
         self.monitoring_log = MonitoringLog(
@@ -1070,8 +1158,8 @@ class ToolWatch:
             self.client, SystemClock(), Scheduler(), stream_enabled=False, thread_factory=threading.Thread,
             event_sink=lambda kind, payload: self.received.append((kind, payload)), persist=lambda snapshot: None)
         self.service.configure(
-            participant_ids=(self.holder["id"],), hunter_ids=(self.hunter["id"],),
-            roles={self.holder["id"]: "player", self.hunter["id"]: "hunter"}, location_stale_minutes=5,
+            participant_ids=(self.holder["trackerId"],), hunter_ids=(self.hunter["trackerId"],),
+            roles={self.holder["trackerId"]: "player", self.hunter["trackerId"]: "hunter"}, location_stale_minutes=5,
             hunter_proximity_provider=self.watch)
         self.service.running = self.service.connected = True
 
@@ -1096,8 +1184,8 @@ class ToolWatch:
                                radius_m=radius if isinstance(radius, int) and not isinstance(radius, bool) else None,
                                running=running)
 
-    def latest(self, device):
-        return request("GET", f"/positions?deviceId={device['id']}")[-1]
+    def latest(self, tracked):
+        return request("GET", f"/positions?deviceId={tracked['trackerId']}")[-1]
 
     def distance(self):
         return self.distance_meters(self.latest(self.holder), self.latest(self.hunter))
@@ -1118,7 +1206,7 @@ class ToolWatch:
     def publish(self, event):
         notifications = self.notifications
         transition, enter = event["transition"], event["transition"] == "enter"
-        assert event["holder"] == self.holder["id"], event
+        assert event["holder"] == self.holder["trackerId"], event
         self.monitoring_log.hunter_proximity_alert(event)
         alert = notifications.create_game_alert(
             notifications.ALERT_TYPE_HUNTER_PROXIMITY_ENTER if enter else notifications.ALERT_TYPE_HUNTER_PROXIMITY_CLEAR,
@@ -1208,7 +1296,7 @@ class ToolWatch:
         assert self.drive() == []
         place(self.hunter, north(160))
         assert 150 < self.distance() < 165, self.distance()
-        assert self.drive() == [] and self.joker_state(joker_id)["inside"] == [self.hunter["id"]]
+        assert self.drive() == [] and self.joker_state(joker_id)["inside"] == [self.hunter["trackerId"]]
         self.inside(credentials, 1)
         assert outbox() == baseline + 1
 
@@ -1277,30 +1365,17 @@ def main(tool_source=None):
         session_id = create_game_session("session")
         other_id = create_game_session("other-session")
         execute(session_id)
-        hunter_group = fixtures.group(PREFIX + "-hunters")
-        trackers = {}
-        for key, group_id in (("player", 0), ("supporter", 0), ("hunter1", hunter_group["id"]),
-                              ("hunter2", hunter_group["id"])):
-            trackers[key] = fixtures.device(PREFIX + "-" + key, groupId=group_id)
         roles = {"player": "player", "supporter": "supporter", "hunter1": "hunter", "hunter2": "hunter",
                  "spectator": "spectator"}
-        members, users, credentials, sockets = {}, {}, {}, {}
-        for key, role in roles.items():
-            members[key] = plan(session_id, role, "Älice " + key if key == "player" else key)
-            users[key], credentials[key] = fixtures.account(PREFIX + "-" + key, readonly=True)
-            bind_account(session_id, members[key]["id"], users[key]["id"])
-            if key in trackers:
-                bind_tracker(session_id, members[key]["id"], trackers[key]["id"])
-            if role == "hunter":
-                request("POST", "/permissions", {"userId": users[key]["id"], "groupId": hunter_group["id"]},
-                        expected=204)
-            elif key in trackers:
-                request("POST", "/permissions", {"userId": users[key]["id"], "deviceId": trackers[key]["id"]},
-                        expected=204)
+        users, credentials, sockets = {}, {}, {}
+        for key in roles:
+            users[key], credentials[key] = fixtures.person(PREFIX + "-" + key)
+        members = dict(zip(roles, add_members(session_id, *(
+            (role, "Älice " + key if key == "player" else key, users[key]["id"]) for key, role in roles.items()))))
+        trackers = {key: item for key, item in members.items() if item["trackerId"]}
         # A member of the other session, and an account without membership.
-        other_member = plan(other_id, "player", "Other")
-        other_user, other_credentials = fixtures.account(PREFIX + "-other")
-        bind_account(other_id, other_member["id"], other_user["id"])
+        other_user, other_credentials = fixtures.person(PREFIX + "-other")
+        add_member(other_id, "player", "Other", other_user["id"])
         unrelated_user, unrelated = fixtures.account(PREFIX + "-unrelated")
 
         endpoint = f"/game-notifications/session/{session_id}"
@@ -1320,7 +1395,7 @@ def main(tool_source=None):
         page(session_id, other_credentials, expected=403)
         for hunter_key in ("hunter1", "hunter2"):
             visible = {device["id"] for device in request("GET", "/devices", credentials=credentials[hunter_key])}
-            assert {trackers["hunter1"]["id"], trackers["hunter2"]["id"]} <= visible
+            assert {trackers["hunter1"]["trackerId"], trackers["hunter2"]["trackerId"]} <= visible
         audit_geofence_monitoring(session_id, trackers, roles, sockets, fixtures, tool_source)
         for socket in sockets.values():
             drain(socket)
@@ -1419,21 +1494,17 @@ def main(tool_source=None):
             own = {record["id"] for record in page(session_id, credentials[key])["items"]}
             assert own.intersection(all_received_ids) == received_ids[key], key
 
-        # Identity: a tracker replacement keeps the member's personal history; unbinding the account ends access;
-        # another role is a new member (retire, plan, bind), which does not carry the old member's personal history.
-        replacement = fixtures.device(PREFIX + "-player-replacement")
-        bind_tracker(session_id, members["player"]["id"], replacement["id"])
+        # Identity: a tracker replacement keeps the member's personal history; a member without its person ends their
+        # access; another role is a new member, which does not carry the old member's personal history.
+        replace_tracker(session_id, members["player"]["id"])
         own = {record["id"] for record in page(session_id, credentials["player"])["items"]}
         assert received_ids["player"] | {targeted_ids["player"]} <= own
-        bind_tracker(session_id, members["player"]["id"], trackers["player"]["id"])
-        request("DELETE", f"/game-sessions/{session_id}/members/{members['player']['id']}/account")
+        set_person(session_id, members["player"]["id"], None)
         page(session_id, credentials["player"], expected=403)
-        bind_account(session_id, members["player"]["id"], users["player"]["id"])
+        set_person(session_id, members["player"]["id"], users["player"]["id"])
         assert targeted_ids["player"] in {record["id"] for record in page(session_id, credentials["player"])["items"]}
-        request("POST", f"/game-sessions/{session_id}/members/{members['supporter']['id']}/retire", {})
-        changed = plan(session_id, "hunter", "supporter as hunter")
-        changed = bind_account(session_id, changed["id"], users["supporter"]["id"])
-        bind_tracker(session_id, changed["id"], trackers["supporter"]["id"])
+        retire(session_id, members["supporter"]["id"])
+        changed = add_member(session_id, "hunter", "supporter as hunter", users["supporter"]["id"])
         assert changed["id"] != members["supporter"]["id"] and changed["userId"] == users["supporter"]["id"]
         own = {record["id"] for record in page(session_id, credentials["supporter"])["items"]}
         assert not own.intersection(received_ids["supporter"] | {targeted_ids["supporter"]})
@@ -1482,16 +1553,19 @@ def main(tool_source=None):
         # which needs no takeover since nobody acquired control meanwhile.
         stale = CONTROLLER["epoch"]
         assert request("GET", f"/game-sessions/{session_id}/state")["state"] == "running"
-        request("PUT", f"/game-sessions/{session_id}/members/{members['player']['id']}/name",
-                {"displayName": "stale"}, epoch=stale, expected=423)
+        rename(session_id, members["player"]["id"], "stale", epoch=stale, expected=423)
         assert acquire_controller(resume=stale)["lease"]["epoch"] == stale + 1
         execute(session_id)
         recovered = page(session_id, credentials["player"], generation=generation, limit=500)
         assert recovered["generation"] == generation and len(recovered["items"]) == player_count
 
-        # Deleting a recipient's account keeps the member and its history.
-        request("DELETE", "/users/" + str(users["hunter2"]["id"]), expected=204)
-        fixtures.users.remove(users["hunter2"]["id"])
+        # Nobody in an open session can be deleted; a member whose person left and was deleted keeps its history.
+        hunter2 = users["hunter2"]["id"]
+        request("DELETE", f"/users/{hunter2}", expected=409)
+        request("DELETE", f"/game-people/{hunter2}", expected=409)
+        set_person(session_id, members["hunter2"]["id"], None)
+        request("DELETE", f"/game-people/{hunter2}", expected=204)
+        fixtures.people.remove(hunter2)
         assert member(session_id, members["hunter2"]["id"])["userId"] is None
         assert int(sql(f"SELECT COUNT(*) FROM tc_game_notifications WHERE gamesessionid={session_id}")) == total
         by_id = {record["id"]: record for record in page(session_id, limit=500)["items"]}
@@ -1524,15 +1598,15 @@ def main(tool_source=None):
         assert sql(f"SELECT COUNT(*) FROM tc_game_notifications WHERE gamesessionid={session_id}") == "1"
         request("DELETE", f"/game-sessions/{session_id}", expected=409)
         stop_game(session_id)
-        request("DELETE", f"/game-sessions/{session_id}", expected=204)
-        GAME_SESSION_IDS.remove(session_id)
+        delete_session(session_id)
         assert sql(f"SELECT COUNT(*) FROM tc_game_notifications WHERE gamesessionid={session_id}") == "0"
         page(session_id, credentials["player"], expected=403)
         audit_hunter_proximity(fixtures, tool_source)
         print("MySQL/HTTP notification audit passed: member and session authorization, fencing, private targeted "
               "invalidations, hunter-group visibility, real geofence events without native links, alerts in "
               "effects deliveries, timestamps, case-sensitive IDs, hunter/spectator speedhunt names, live "
-              "recipients, tracker replacement, unbinding and a new member under another role, retired recipients, "
+              "recipients, tracker replacement, a member without its person and a new member under another role, "
+              "retired recipients, "
               "pagination, server restart, idempotency, history after account deletion, reset races and session "
               "deletion, and the hunter proximity joker (alert radius and durations, grant, request and approval, "
               "status countdown and hunters inside (published monitoring row, its 400 cases) for the holder and spectators but never hunters, alert contract, operator stop and "
@@ -1546,8 +1620,8 @@ def main(tool_source=None):
                   "clear alert without a push, no second entry alert within the cooldown, the holder's and spectators' hunters-inside count published by the Tool's monitoring row (1 after the entry, 0 after the clear, gone after the deadline), alerts published "
                   "through the Tool's alert delivery, and nothing after the deadline.")
     finally:
-        fixtures.remove()
         delete_game_sessions()
+        fixtures.remove()
         release_controller()
         delete_admin(admin_id)
 

@@ -19,7 +19,7 @@ import java.util.Map;
  * The operator snapshot (plan §3.3): everything the Tool needs to load and recover a session, read at one database
  * snapshot ({@link GameTransactions#snapshot}), so no part of it is newer than another and {@code revision} (the
  * session aggregate revision) describes all of it. Operator data: it names targets, ping sources, fake plans and
- * bound runs. Generated credentials are not part of it; they are read on their own, with the server's key.
+ * bound runs.
  */
 @Singleton
 public class GameSnapshotService {

@@ -11,15 +11,14 @@ import jakarta.inject.Singleton;
 
 import java.sql.SQLException;
 import java.util.HashSet;
-import java.util.Optional;
 import java.util.Set;
 
 /**
  * The Traccar resources that game sessions own, derived from member bindings and resource rows, as the controller
  * fence reads them.
  *
- * <p>Owned are the trackers of members, mirror devices and groups of every session, including those of retired members
- * and rows that are retiring, because they stay owned until cleanup removes them; the accounts that play in an open
+ * <p>Owned are the trackers of members, mirror devices and groups of every session, including those of retired members,
+ * because they stay until their session is deleted; the accounts that play in an open
  * session, because a permanent account belongs to nobody between games; and the geofences of playing fields
  * that are shown, active or planned for a time. A hidden field without a time also belongs to its session
  * ({@link GamePlayingFieldService}), but anybody may still edit it on the map: no member sees or awaits it.
@@ -76,12 +75,6 @@ public class GameOwnershipService {
             return null;
         });
         return new Owned(devices, groups, users, geofences);
-    }
-
-    /** A session in which a device is a member's tracker, if any. */
-    public static Optional<Long> trackerSession(GameTransaction transaction, long deviceId) throws SQLException {
-        return transaction.first("SELECT gamesessionid FROM tc_game_session_members WHERE trackerid = ?",
-                rows -> rows.getLong(1), deviceId);
     }
 
 }

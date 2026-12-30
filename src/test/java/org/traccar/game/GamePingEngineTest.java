@@ -59,7 +59,7 @@ public abstract class GamePingEngineTest extends GameTestBase {
     private Fixture participantFixture(JsonNode state) throws Exception {
         long session = session();
         GameMember source = state.get("tracked").asBoolean() ? bound(session, GameMember.PLAYER)
-                : members.bindAccount(session, plan(session, GameMember.PLAYER).id(), user());
+                : setup.account(session, plan(session, GameMember.PLAYER).id(), user());
         if (state.get("otherPlayers").asBoolean()) {
             bound(session, GameMember.PLAYER);
         }
@@ -69,7 +69,7 @@ public abstract class GamePingEngineTest extends GameTestBase {
         bound(session, GameMember.HUNTER);
         Map<String, Long> mirrors = new java.util.HashMap<>();
         for (String audience : GameVectors.strings(state.get("mirrors"))) {
-            mirrors.put(audience, resources.addMirror(session, device(), source.id(), role(audience), null)
+            mirrors.put(audience, setup.mirror(session, device(), source.id(), role(audience), null)
                     .deviceId());
         }
         String position = state.get("position").asText();
@@ -90,7 +90,7 @@ public abstract class GamePingEngineTest extends GameTestBase {
             onBreak(session, source, T0.plusSeconds(600));
         }
         if (!state.get("active").asBoolean()) {
-            source = members.retire(session, source.id());
+            source = setup.retire(session, source.id());
         }
         return new Fixture(session, source, mirrors, List.of(), List.of(), reservation);
     }
@@ -178,7 +178,7 @@ public abstract class GamePingEngineTest extends GameTestBase {
                 GameMember member = bound(session, GameMember.HUNTER);
                 hunters.add(member);
                 devices.add(hunter.get("mirror").asBoolean()
-                        ? resources.addMirror(session, device(), member.id(), null, recipient.id()).deviceId() : null);
+                        ? setup.mirror(session, device(), member.id(), null, recipient.id()).deviceId() : null);
                 if (hunter.get("position").asBoolean()) {
                     trackerPosition(member.trackerId(), 46.0 + hunters.size(), 7.0, T0.minusSeconds(30));
                 }
@@ -190,7 +190,7 @@ public abstract class GamePingEngineTest extends GameTestBase {
                 onBreak(session, recipient, T0.plusSeconds(600));
             }
             if (!state.get("active").asBoolean()) {
-                members.retire(session, recipient.id());
+                setup.retire(session, recipient.id());
             }
             var outcome = run(session, new GamePingEngine.Intent(GamePingEngine.RELAY, null, recipient.id(), null,
                     null, null, state.get("pastNotAfter").asBoolean() ? T0.minusSeconds(1).toString() : null, null,
@@ -229,10 +229,10 @@ public abstract class GamePingEngineTest extends GameTestBase {
         bound(session, GameMember.SUPPORTER);
         GameMember hunter = bound(session, GameMember.HUNTER);
         return new Game(session, anna, ben, hunter,
-                resources.addMirror(session, device(), anna.id(), GameMember.HUNTER, null).deviceId(),
-                resources.addMirror(session, device(), anna.id(), GameMember.PLAYER, null).deviceId(),
-                resources.addMirror(session, device(), anna.id(), GameMember.SUPPORTER, null).deviceId(),
-                resources.addMirror(session, device(), ben.id(), GameMember.HUNTER, null).deviceId());
+                setup.mirror(session, device(), anna.id(), GameMember.HUNTER, null).deviceId(),
+                setup.mirror(session, device(), anna.id(), GameMember.PLAYER, null).deviceId(),
+                setup.mirror(session, device(), anna.id(), GameMember.SUPPORTER, null).deviceId(),
+                setup.mirror(session, device(), ben.id(), GameMember.HUNTER, null).deviceId());
     }
 
     private String attributes(long device) throws Exception {
@@ -490,8 +490,8 @@ public abstract class GamePingEngineTest extends GameTestBase {
         GameMember recipient = bound(session, GameMember.PLAYER);
         GameMember good = bound(session, GameMember.HUNTER);
         GameMember clockless = bound(session, GameMember.HUNTER);
-        long goodMirror = resources.addMirror(session, device(), good.id(), null, recipient.id()).deviceId();
-        resources.addMirror(session, device(), clockless.id(), null, recipient.id());
+        long goodMirror = setup.mirror(session, device(), good.id(), null, recipient.id()).deviceId();
+        setup.mirror(session, device(), clockless.id(), null, recipient.id());
         trackerPosition(good.trackerId(), 46.2, 7.2, T0.minusSeconds(30));
         trackerPosition(clockless.trackerId(), 46.3, 7.3, java.time.Instant.EPOCH);
         var outcome = run(session, new GamePingEngine.Intent(GamePingEngine.RELAY, null, recipient.id(), null,

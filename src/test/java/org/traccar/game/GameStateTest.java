@@ -110,7 +110,7 @@ public abstract class GameStateTest extends GameTestBase {
         assertStatus(400, () -> apply(session, new GameOperation.Catch(foreign.id(), null)));
         assertStatus(400, () -> apply(session, new GameOperation.Catch(-1, null)));
         GameMember retired = plan(session, "supporter");
-        members.retire(session, retired.id());
+        setup.retire(session, retired.id());
         assertStatus(409, () -> apply(session, new GameOperation.Catch(retired.id(), null)));
         // A failed operation rolls back the whole list.
         GameMember ben = bound(session, "supporter");

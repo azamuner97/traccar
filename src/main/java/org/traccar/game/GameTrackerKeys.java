@@ -27,9 +27,9 @@ import java.util.Optional;
  * The keys that phones and the simulation upload positions of a member with, in place of a device ID. A key is a
  * secret: it is shown once, stored as SHA-256 and written to no log.
  *
- * <p>A key counts for what was recorded from its start ({@link #start}) until it ended, and between the first opening
- * and the closing of the session, whenever that arrives. Everything else is discarded, but answered like an accepted
- * upload, because a phone would otherwise repeat it forever.
+ * <p>A key counts for what was recorded from its start ({@link #start}) until it ended, between the first opening and
+ * the closing of the session, and since the newest reset of its game, whenever that arrives. Everything else is
+ * discarded, but answered like an accepted upload, because a phone would otherwise repeat it forever.
  *
  * <p>A member has one current key. It ends when the member gets another one or is retired, and a phone's key also when
  * somebody else plays the member, whose phone has yet to report. A deletion of the session removes the keys with its
@@ -45,16 +45,20 @@ public class GameTrackerKeys implements GameBindingHook {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int KEY_BYTES = 32;
 
-    /** The tracker a key uploads to, and the times it counts for; a missing end is null. */
-    public record Tracker(long deviceId, String uniqueId, Instant openedAt, Instant closedAt, Instant validFrom,
-                          Instant validUntil) {
+    /**
+     * The tracker a key uploads to, and the times it counts for; a missing end, and the newest reset of a game that was
+     * never reset, are null.
+     */
+    public record Tracker(long deviceId, String uniqueId, Instant openedAt, Instant closedAt, Instant resetAt,
+                          Instant validFrom, Instant validUntil) {
 
         /**
          * Whether a position recorded at this time counts; the limits themselves do. Phones send whole seconds, so the
-         * second in which the session opened or the key started counts from its beginning.
+         * second in which the session opened, the game was reset or the key started counts from its beginning.
          */
         public boolean covers(Instant fixTime) {
             return openedAt != null && !fixTime.isBefore(openedAt.truncatedTo(ChronoUnit.SECONDS))
+                    && (resetAt == null || !fixTime.isBefore(resetAt.truncatedTo(ChronoUnit.SECONDS)))
                     && !fixTime.isBefore(validFrom.truncatedTo(ChronoUnit.SECONDS))
                     && (closedAt == null || !fixTime.isAfter(closedAt))
                     && (validUntil == null || !fixTime.isAfter(validUntil));
@@ -86,7 +90,8 @@ public class GameTrackerKeys implements GameBindingHook {
     public Optional<Tracker> find(String key) throws StorageException {
         try (var connection = dataSource.getConnection();
                 var query = connection.prepareStatement("SELECT d.id, d.uniqueid, s.openedat, s.closedat, k.validfrom,"
-                        + " k.validuntil FROM tc_game_tracker_keys k"
+                        + " k.validuntil, (SELECT MAX(r.createdat) FROM tc_game_resets r"
+                        + " WHERE r.gamesessionid = s.id) AS resetat FROM tc_game_tracker_keys k"
                         + " JOIN tc_game_sessions s ON s.id = k.gamesessionid"
                         + " JOIN tc_game_session_members m ON m.id = k.memberid"
                         + " JOIN tc_devices d ON d.id = m.trackerid WHERE k.keyhash = ?")) {
@@ -94,7 +99,8 @@ public class GameTrackerKeys implements GameBindingHook {
             try (var rows = query.executeQuery()) {
                 return rows.next() ? Optional.of(new Tracker(rows.getLong("id"), rows.getString("uniqueid"),
                         GameTime.get(rows, "openedat"), GameTime.get(rows, "closedat"),
-                        GameTime.get(rows, "validfrom"), GameTime.get(rows, "validuntil"))) : Optional.empty();
+                        GameTime.get(rows, "resetat"), GameTime.get(rows, "validfrom"),
+                        GameTime.get(rows, "validuntil"))) : Optional.empty();
             }
         } catch (SQLException error) {
             throw new StorageException(error);

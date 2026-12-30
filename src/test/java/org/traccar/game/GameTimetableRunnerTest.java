@@ -31,7 +31,7 @@ public abstract class GameTimetableRunnerTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override
@@ -81,11 +81,11 @@ public abstract class GameTimetableRunnerTest extends GameTestBase {
         bound(session, GameMember.HUNTER);
         for (GameMember member : list) {
             Map<String, Long> devices = new java.util.HashMap<>();
-            devices.put("hunters", resources.addMirror(session, device(), member.id(), GameMember.HUNTER, null)
+            devices.put("hunters", setup.mirror(session, device(), member.id(), GameMember.HUNTER, null)
                     .deviceId());
-            devices.put("players", resources.addMirror(session, device(), member.id(), GameMember.PLAYER, null)
+            devices.put("players", setup.mirror(session, device(), member.id(), GameMember.PLAYER, null)
                     .deviceId());
-            devices.put("supporters", resources.addMirror(session, device(), member.id(), GameMember.SUPPORTER, null)
+            devices.put("supporters", setup.mirror(session, device(), member.id(), GameMember.SUPPORTER, null)
                     .deviceId());
             mirrors.put(member.id(), devices);
         }

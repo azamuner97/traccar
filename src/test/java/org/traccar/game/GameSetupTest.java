@@ -180,7 +180,8 @@ abstract class GameSetupTest extends GameCastTestBase {
         assertStatus(status, () -> setups.update(session, update, false));
         assertEquals(before, stored());
         assertTrue(publisher.invalidations.isEmpty() && publisher.access.isEmpty() && publisher.resources.isEmpty()
-                && publisher.events.isEmpty() && publisher.accounts.isEmpty());
+                && publisher.events.isEmpty() && publisher.accounts.isEmpty()
+                && publisher.operatorTopics.isEmpty());
     }
 
     // A whole game ------------------------------------------------------------------------------------------
@@ -274,15 +275,21 @@ abstract class GameSetupTest extends GameCastTestBase {
         assertEquals(6, number("SELECT COUNT(*) FROM tc_game_mirrors WHERE gamesessionid = ?", session));
     }
 
+    /** As the Tool once made them, member by member: with gaps, and with a tracker that somebody bound by hand. */
     @Test
-    void theSetupOfTheToolIsTakenOverAndCompleted() throws Exception {
+    void anOlderSessionIsTakenOverAndCompleted() throws Exception {
         Cast cast = cast();
+        long own = device();
+        setup.tracker(cast.session, cast.members.get("Cleo"), own);
+        setup.retiring(GameResource.Kind.MIRROR, cast.session, cast.rows.get("Carl>hunter"));
+        execute("DELETE FROM tc_game_session_groups WHERE id = ?", cast.rows.get("playerToHunter"));
+        execute("UPDATE tc_game_sessions SET setuprevision = 0 WHERE id = ?", cast.session);
         execute("DELETE FROM tc_devices WHERE id = ?", cast.devices.get("Anna>hunter"));
         execute("DELETE FROM tc_devices WHERE id = ?", cast.devices.get("Ben"));
         execute("UPDATE tc_devices SET attributes = '{\"own\":1}' WHERE id = ?", cast.devices.get("Anna"));
         long mirrors = number("SELECT COUNT(*) FROM tc_game_mirrors WHERE gamesessionid = ?", cast.session);
         GameSetup.View before = setups.get(cast.session);
-        assertTrue(before.revision() > 0, "Members planned one by one count as changes");
+        assertEquals(own, member(before, "Cleo").trackerId());
         GameSetup.View view = put(cast.session, places(before));
         assertEquals(List.of(), view.changes());
         assertEquals(cast.devices.get("Anna"), member(view, "Anna").trackerId());
@@ -294,6 +301,13 @@ abstract class GameSetupTest extends GameCastTestBase {
         assertEquals(0, number("SELECT COUNT(*) FROM tc_game_mirrors WHERE gamesessionid = ? AND deviceid IS NULL",
                 cast.session));
         assertEquals("Tschugger", text("SELECT name FROM tc_groups WHERE id = ?", cast.groups.get("hunter")));
+        // No other session has the tracker bound by hand: it becomes one of this session.
+        assertEquals(own, member(view, "Cleo").trackerId());
+        assertEquals("supporter", attributes(own).path("traccarToolRole").asText());
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_mirrors WHERE gamesessionid = ? AND state <> 'active'",
+                cast.session));
+        assertEquals(1, number("SELECT COUNT(*) FROM tc_game_session_groups WHERE gamesessionid = ?"
+                + " AND purpose = 'playerToHunter' AND groupid IS NOT NULL", cast.session));
     }
 
     // Changes -----------------------------------------------------------------------------------------------
@@ -332,11 +346,15 @@ abstract class GameSetupTest extends GameCastTestBase {
         assertEquals(List.of("Anarchist:innen 1", "Anarchist:innen 2", "Anarchist:innen 3", "Antifas 2",
                 "Tschugger 2 (Hera)"), sees(nora, game.session));
         assertMarkers();
+        places = places(view);
+        places.add(place("supporter", 1, "Cora", null));
+        assertEquals(List.of("6 number numberUsed"), errors(game.session, update(view.revision(), places)));
         // One message for the links, and everybody whose membership changed is told.
         assertEquals(1, publisher.access.size());
         assertTrue(publisher.accounts.contains(Set.of(game.people.get("Hugo"), game.people.get("Carl"), nora)));
         assertEquals(1, publisher.topic(GamePublisher.STATUS).stream()
                 .filter(item -> item.gameSessionId() == game.session).count());
+        assertEquals(List.of(GameSessionService.SESSIONS_INVALIDATION), publisher.operatorTopics);
     }
 
     @Test
@@ -426,7 +444,7 @@ abstract class GameSetupTest extends GameCastTestBase {
         Game game = new Game();
         long shared = member(other.view, "Anna").trackerId();
         long anna = member(game.view, "Anna").id();
-        members.bindTracker(game.session, anna, shared);
+        setup.tracker(game.session, anna, shared);
         String row = "SELECT CONCAT(name, '|', groupid, '|', attributes) FROM tc_devices WHERE id = ?";
         String before = text(row, shared);
         List<String> seen = other.sees("Anna");
@@ -451,7 +469,7 @@ abstract class GameSetupTest extends GameCastTestBase {
         Game other = new Game();
         Game game = new Game().open();
         long shared = member(game.view, "Anna").trackerId();
-        members.bindTracker(other.session, member(other.view, "Anna").id(), shared);
+        setup.tracker(other.session, member(other.view, "Anna").id(), shared);
         String links = "SELECT COUNT(*) FROM tc_user_device WHERE deviceid = ? AND userid = ?";
         assertEquals(1, number(links, shared, game.people.get("Anna")));
         long tracker = member(put(game.session, game.places()), "Anna").trackerId();
@@ -575,7 +593,7 @@ abstract class GameSetupTest extends GameCastTestBase {
         assertStatus(404, () -> setups.get(987654321));
 
         // A member that somebody else changed since the read.
-        members.rename(game.session, member(game.view, "Anna").id(), "Annika");
+        setup.rename(game.session, member(game.view, "Anna").id(), "Annika");
         refused(409, game.session, update(1, places(game.view)));
 
         // A person who plays elsewhere, which only matters while both sessions are open.
@@ -656,7 +674,8 @@ abstract class GameSetupTest extends GameCastTestBase {
         GameSetup.View dry = setups.update(game.session, update, true);
         assertEquals(before, stored());
         assertTrue(publisher.invalidations.isEmpty() && publisher.access.isEmpty() && publisher.resources.isEmpty()
-                && publisher.accounts.isEmpty() && publisher.events.isEmpty());
+                && publisher.accounts.isEmpty() && publisher.events.isEmpty()
+                && publisher.operatorTopics.isEmpty());
         assertNull(member(dry, "Nora").id());
         assertNull(member(dry, "Nora").trackerId());
 

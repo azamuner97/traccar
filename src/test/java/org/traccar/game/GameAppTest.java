@@ -188,8 +188,8 @@ abstract class GameAppTest extends GameCastTestBase {
     @Test
     void theReadyListDerivesEveryState() throws Exception {
         Cast cast = openCast();
-        members.unbindAccount(cast.session, cast.members.get("Ben"));
-        members.retire(cast.session, cast.members.get("Cleo"));
+        setup.person(cast.session, cast.members.get("Ben"), null);
+        setup.retire(cast.session, cast.members.get("Cleo"));
         app.ready(cast.account("Anna"), phone("a", "activity"));
         app.ready(cast.account("Hugo"), phone("h", "battery", "locationAlways"));
         app.ready(cast.account("Hera"), phone("e"));
@@ -227,7 +227,7 @@ abstract class GameAppTest extends GameCastTestBase {
         assertEquals("lost", ready(cast, "Hera").state());
         phases.close(cast.session, operator);
         assertEquals("ready", ready(cast, "Hera").state());
-        members.bindAccount(cast.session, cast.members.get("Hera"), user());
+        setup.account(cast.session, cast.members.get("Hera"), user());
         assertEquals("never", ready(cast, "Hera").state());
         assertStatus(404, () -> app.list(-1));
     }
@@ -354,9 +354,9 @@ abstract class GameAppTest extends GameCastTestBase {
         assertStatus(409, () -> app.simulate(cast.session, List.of(cast.members.get("Sam"))));
         assertStatus(404, () -> app.simulate(cast.session, List.of(-1L)));
         assertStatus(400, () -> app.simulate(cast.session, List.of()));
-        members.unbindAccount(cast.session, ben);
+        setup.person(cast.session, ben, null);
         assertEquals(1, app.simulate(cast.session, List.of(ben)).size());
-        members.retire(cast.session, ben);
+        setup.retire(cast.session, ben);
         assertStatus(409, () -> app.simulate(cast.session, List.of(ben)));
         phases.close(cast.session, operator);
         assertStatus(409, () -> app.simulate(cast.session, List.of(cast.members.get("Anna"))));

@@ -159,10 +159,6 @@ fork schema, map drawings included), and the API in `openapi.yaml`
 
 - Deploy the combined server and pinned web build before releasing the matching
   Tool. Run a single server instance per game database.
-- Set the Base64-encoded 256-bit `GAME_SESSIONS_CREDENTIAL_KEY` to encrypt
-  generated-account passwords. Local Compose reads
-  `TRACCAR_GAME_SESSIONS_CREDENTIAL_KEY`. Keep the key stable for the lifetime
-  of the database.
 - To enable native pushes, include `traccar` in the deployment's
   `TRACCAR_NOTIFICATOR_TYPES` and provide `TRACCAR_NOTIFICATOR_TRACCAR_KEY`
   through deployment secrets. `CUSTOMIZATIONS.md` describes the switch to an own

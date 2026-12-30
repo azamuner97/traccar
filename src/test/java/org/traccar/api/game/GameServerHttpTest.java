@@ -162,8 +162,10 @@ public class GameServerHttpTest {
                 "-XX:TieredStopAtLevel=1", "-cp", classPath(), Main.class.getName(), file.toString())
                 .directory(directory.toFile()).redirectErrorStream(true)
                 .redirectOutput(directory.resolve("server.log").toFile());
-        // With it, variables of this computer could name another database.
-        process.environment().remove("CONFIG_USE_ENVIRONMENT_VARIABLES");
+        // Variables of this computer could name another database. One that no setting has any more is no obstacle.
+        process.environment().clear();
+        process.environment().putAll(Map.of("CONFIG_USE_ENVIRONMENT_VARIABLES", "true",
+                "GAME_SESSIONS_CREDENTIAL_KEY", "left from an earlier version"));
         server = process.start();
         Runtime.getRuntime().addShutdownHook(new Thread(server::destroyForcibly));
         Person visitor = new Person();
@@ -312,6 +314,11 @@ public class GameServerHttpTest {
         assertFalse(rejected.get("message").asText().isBlank());
         assertTrue(items(rejected.get("errors")).stream().allMatch(error -> error.get("index").asInt() == 1
                 && !error.get("code").asText().isBlank()), rejected.toString());
+        for (Object malformed : List.of(List.of(), Map.of("expectedRevision", "new"), Map.of("members", Map.of()),
+                setup(stored.get("revision").asLong(), List.of(place("player", 1, "Anna", person)
+                        .put("number", "one"))))) {
+            operator.call(400, "PUT", session + "/setup", malformed);
+        }
         assertEquals(stored, operator.get(session + "/setup"));
 
         // Anna gets ready and sends a location.

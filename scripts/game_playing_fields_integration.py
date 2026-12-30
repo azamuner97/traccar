@@ -80,14 +80,12 @@ class Evening:
         self.fixtures = fixtures
         self.session_id = api.create_game_session("fields")
         self.path = f"/game-sessions/{self.session_id}/playing-fields"
-        self.credentials, self.trackers, self.sockets, self.members = {}, {}, {}, {}
+        self.credentials, self.sockets, people = {}, {}, []
         for role, name in ROLES.items():
-            member = self.members[role] = api.plan(self.session_id, role, name)
-            user, self.credentials[role] = fixtures.account(f"{api.PREFIX}-pf-{role}", readonly=True)
-            api.bind_account(self.session_id, member["id"], user["id"])
-            if role != "spectator":
-                self.trackers[role] = fixtures.device(f"{api.PREFIX}-pf-{role}")
-                api.bind_tracker(self.session_id, member["id"], self.trackers[role]["id"])
+            user, self.credentials[role] = fixtures.person(f"{api.PREFIX}-pf-{role}")
+            people.append((role, name, user["id"]))
+        self.members = dict(zip(ROLES, api.add_members(self.session_id, *people)))
+        self.trackers = {role: member["trackerId"] for role, member in self.members.items() if member["trackerId"]}
         self.known_alerts = {role: set() for role in ROLES}
         self.log_cursor = 0
 
@@ -151,15 +149,15 @@ class Evening:
 
     def checked_against(self, role):
         """The geofences that Traccar checks the member's tracker against."""
-        return {item["name"] for item in api.request("GET", f"/geofences?deviceId={self.trackers[role]['id']}")}
+        return {item["name"] for item in api.request("GET", f"/geofences?deviceId={self.trackers[role]}")}
 
     def place(self, longitude):
         for role in self.trackers:
-            api.upload(self.trackers[role]["uniqueId"], 47.5, longitude)
+            api.upload(self.members[role]["id"], 47.5, longitude)
 
     def events(self, role, since):
         """``[(type, geofence)]`` of the member's tracker."""
-        query = urllib.parse.urlencode({"deviceId": self.trackers[role]["id"], "type": ["geofenceEnter", "geofenceExit"],
+        query = urllib.parse.urlencode({"deviceId": self.trackers[role], "type": ["geofenceEnter", "geofenceExit"],
                                         "from": since.isoformat(), "to": api.iso(minutes=1)}, doseq=True)
         return [(item["type"], item["geofenceId"]) for item in api.request("GET", "/reports/events?" + query)]
 
@@ -289,14 +287,13 @@ def audit_tracking(evening, zone_2):
     assert field["activatedAt"] < field["appliesSince"], "a location from before the edit would count"
 
 
-def audit_phone(evening, zone_2):
-    """A new phone, bound while the field is active, is checked against it instead of the old one."""
-    old, new = evening.trackers["player"], evening.fixtures.device(f"{api.PREFIX}-pf-new-phone")
-    api.bind_tracker(evening.session_id, evening.members["player"]["id"], new["id"])
-    evening.trackers["player"] = new
+def audit_new_tracker(evening, zone_2):
+    """A new tracker, made while the field is active, is checked against it instead of the old one."""
+    old = evening.trackers["player"]
+    evening.trackers["player"] = api.replace_tracker(evening.session_id, evening.members["player"]["id"])
     names = {item["id"]: item["name"] for item in api.request("GET", "/geofences?all=true")}
     assert evening.checked_against("player") == {names[zone_2]}
-    assert api.request("GET", f"/geofences?deviceId={old['id']}") == [], "the old phone is still checked"
+    assert api.request("GET", f"/geofences?deviceId={old}") == [], "the old tracker is still checked"
 
 
 def audit_reminder(evening, zone_3, name_3):
@@ -392,7 +389,7 @@ def main(tool_source=None):
         audit_times(evening, zone_1, name_1, zone_2, name_2)
         audit_tracking(evening, zone_2)
         audit_reminder(evening, zone_3, name_3)
-        audit_phone(evening, zone_2)
+        audit_new_tracker(evening, zone_2)
         audit_restart(evening, zone_3, name_3)
         api.acquire_controller()
         if tool_source:
@@ -405,8 +402,8 @@ def main(tool_source=None):
               "both times passed during a restart, and a geofence deleted in Traccar"
               + (", and the Tool's gateway and timeline." if tool_source else "."))
     finally:
-        fixtures.remove()
         api.delete_game_sessions()
+        fixtures.remove()
         api.release_controller()
         api.delete_admin(admin_id)
 

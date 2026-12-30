@@ -8,8 +8,7 @@ package org.traccar.game;
 
 /**
  * Work that a change of a member's account or tracker binding requires in the same transaction, including
- * retirement, which clears both. Step 3 invalidates the member's pending requests and armed plans that depended on
- * the old binding here (plan §2.2).
+ * retirement, which clears the account (plan §2.2).
  *
  * <p>A hook runs after the session and the member state are locked, the binding is changed, and the member's
  * proximity grants are revoked, and before the revisions advance. It may change rows of this member only: locking

@@ -115,8 +115,8 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
 
     private GameMember named(long session, String role, String name) throws Exception {
         GameMember member = plan(session, role, name);
-        member = members.bindAccount(session, member.id(), user());
-        return GameMember.SPECTATOR.equals(role) ? member : members.bindTracker(session, member.id(), device());
+        member = setup.account(session, member.id(), user());
+        return GameMember.SPECTATOR.equals(role) ? member : setup.tracker(session, member.id(), device());
     }
 
     private GameTransportRunner runner() {
@@ -525,7 +525,7 @@ public abstract class GameTransportRemindersTest extends GameTestBase {
         enter(game.anna(), BUILDING);
         state.apply(game.session(), List.of(new GameOperation.Catch(game.anna().id(), null)));
         state.apply(game.session(), List.of(new GameOperation.Catch(game.ben().id(), null)));
-        members.retire(game.session(), game.carl().id());
+        setup.retire(game.session(), game.carl().id());
         down(1200);
         seconds(2);
         for (GameMember member : List.of(game.anna(), game.ben())) {

@@ -757,7 +757,7 @@ public abstract class GamePeopleTest extends GameTestBase {
         Socket socket = person.phone().socket();
         long session = session();
         GameMember member = plan(session, "hunter");
-        members.bindAccount(session, member.id(), person.id());
+        setup.account(session, member.id(), person.id());
         String name = sessions.get(session).name();
         JsonNode sessions = listed("game-people", person.id()).get("sessions");
         assertEquals(1, sessions.size());
@@ -771,7 +771,7 @@ public abstract class GamePeopleTest extends GameTestBase {
         assertEquals(name, json(refusal.body()).get("sessions").get(0).asText());
         assertTrue(json(refusal.body()).get("message").asText().contains(name));
 
-        members.retire(session, member.id());
+        setup.retire(session, member.id());
         passwordCode(person.id());
         assertEquals(204, admin.status("DELETE", "game-people/" + person.id()));
         assertEquals(1008, socket.closed.get(10, TimeUnit.SECONDS));
@@ -912,13 +912,13 @@ public abstract class GamePeopleTest extends GameTestBase {
         Client old = account(unique("old"), false);
         long session = prepared("{}");
         long real = group();
-        resources.addGroup(session, real, "player", null);
+        setup.group(session, real, "player", null);
         GameMember player = plan(session, "player");
         long tracker = device();
-        members.bindTracker(session, player.id(), tracker);
-        members.bindAccount(session, player.id(), id(old));
+        setup.tracker(session, player.id(), tracker);
+        setup.account(session, player.id(), id(old));
         long copy = device();
-        resources.addMirror(session, copy, player.id(), "hunter", null);
+        setup.mirror(session, copy, player.id(), "hunter", null);
         long own = device();
         for (long account : List.of(person.id(), id(old))) {
             for (long device : List.of(tracker, copy, own)) {
@@ -950,7 +950,7 @@ public abstract class GamePeopleTest extends GameTestBase {
         long id = id(former);
         long session = prepared("{}");
         long group = group();
-        injector.getInstance(org.traccar.game.GameResourceService.class).addGroup(session, group, "player", null);
+        setup.group(session, group, "player", null);
         long outside = group();
         execute("INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)", id, outside);
         String links = "SELECT COUNT(*) FROM tc_user_group WHERE userid = ? AND groupid = ?";

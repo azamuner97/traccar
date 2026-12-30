@@ -23,6 +23,7 @@ import org.traccar.config.Keys;
 import org.traccar.database.CommandsManager;
 import org.traccar.database.MediaManager;
 import org.traccar.database.StatisticsManager;
+import org.traccar.game.GameTrackerKeys;
 import org.traccar.helper.UnitsConverter;
 import org.traccar.helper.model.AttributeUtil;
 import org.traccar.model.Command;
@@ -181,6 +182,16 @@ public abstract class BaseProtocolDecoder extends ExtendedObjectDecoder {
     public DeviceSession getDeviceSession(Channel channel, SocketAddress remoteAddress, String... uniqueIds) {
         try {
             return connectionManager.getDeviceSession(protocol, channel, remoteAddress, uniqueIds);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /** The session of a member's tracker, for an upload with a key that counts. */
+    protected DeviceSession getTrackerSession(
+            Channel channel, SocketAddress remoteAddress, GameTrackerKeys.Tracker tracker) {
+        try {
+            return connectionManager.getTrackerSession(protocol, channel, remoteAddress, tracker);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

@@ -83,9 +83,8 @@ tags:
     description: Live video streaming
   - name: Game Sessions
     description: >-
-      Sessions, settings, members, resource rows, playing fields, documents (including the device list), timetable
-      and logs
-      (operators only). The game endpoints describe game data model 2 (game-session API version 26): each
+      Sessions, settings, setup, playing fields, checkpoints, timetable and logs (operators only). The setup writes
+      members, trackers, copies and groups; members and resource rows are only read on their own. The game endpoints describe game data model 2 (game-session API version 26): each
       participant is a member with a stable ID, typed tables hold the game state, and the server computes every
       member's status. Operators are Traccar
       administrators. A session is prepared, open or closed (API 26): only an open one exists for its members, and an
@@ -116,16 +115,19 @@ tags:
       The own phone app of the signed-in member (API 26). Its account is told with the topic game-status over
       /api/socket whenever the configuration may have changed. The phone sends positions to positionUrl with its key
       as the device ID (OsmAnd protocol, form or JSON). A position counts if it was recorded between the start and the
-      end of the key and between the first opening and the closing of the session, whenever it arrives. A key starts
+      end of the key, between the first opening and the closing of the session, and since the newest reset of its game,
+      whenever it arrives. A key starts
       with the one it replaces if that belongs to the same phone, as the member's first key when the person became
       this member in the open session, and otherwise when it is made. Every other upload with an ID that starts with
-      mhk_ is answered with 200 and discarded. After a change to another member or session, the app has to send what
+      mhk_ is answered with 200 and discarded. The uniqueId of a member's tracker is no key: an upload with it is
+      answered like one of an unknown device, in every protocol. After a change to another member or session, the app has to send what
       it stored before with the old key.
   - name: Game Controller
     description: >-
       Server-wide controller lease for Traccar Tool (administrators only). Fenced requests carry the current
       controllerEpoch in the X-Game-Controller-Epoch header and are refused with 423 otherwise. Fenced are, for any
-      session, effects, the game reset, open and close, simulation-keys, members/*, resources/*, checkpoints/*, requests/* and jokers/*; every write
+      session, effects, the game reset, open and close, simulation-keys, checkpoints/*, requests/* and jokers/*, and
+      the setup of an open session; every write
       of the running session (its game state is running), including its timetable changes and execution toggle; the
       game state itself (PUT /game-sessions/{id}/state), except a stop without the header while no lease is active;
       writes to /game-notifications and /game-proximity; and - while a lease is held - standard mutations (devices,
@@ -4226,8 +4228,8 @@ paths:
       operationId: getGameSessionSnapshot
       summary: Everything the Tool loads and recovers a session from, read at one database snapshot
       description: >-
-        Operator data at one consistent snapshot, with the session aggregate revision. Generated credentials are not
-        included. The response is not cached (Cache-Control no-store).
+        Operator data at one consistent snapshot, with the session aggregate revision. The response is not cached
+        (Cache-Control no-store).
       tags: [Game Effects]
       responses:
         '200':
@@ -4260,177 +4262,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-    post:
-      operationId: planGameMember
-      summary: Plans a member without account or tracker; without a number it gets the next one never used
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameMemberInput'
-      responses:
-        '200':
-          $ref: '#/components/responses/Member'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/members/{memberId}/name:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-      - $ref: '#/components/parameters/GameMemberId'
-    put:
-      operationId: renameGameMember
-      summary: Changes an active member's display name; history keeps its snapshots
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameMemberName'
-      responses:
-        '200':
-          $ref: '#/components/responses/Member'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/members/{memberId}/account:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-      - $ref: '#/components/parameters/GameMemberId'
-    put:
-      operationId: bindGameMemberAccount
-      summary: Binds an account to an active member (one member of a session per account)
-      description: >-
-        An account can be bound in several sessions, but takes part in one open session at a time: while this session
-        is open, an account that takes part in another open one is refused with 409, code peopleInOtherSession
-        (GamePeopleInOtherSession, API 26). In an open session the links of its accounts change with the binding.
-        A binding change revokes the member's proximity grants, ends its open requests, releases its armed plans and
-        advances its member state revision, in one transaction. A change that would let a hunter see a real
-        participant tracker of a session with break or fake jokers is refused with 422.
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameMemberAccount'
-      responses:
-        '200':
-          $ref: '#/components/responses/Member'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/Refused'
-        '423':
-          $ref: '#/components/responses/Locked'
-    delete:
-      operationId: unbindGameMemberAccount
-      summary: Unbinds a member's account
-      tags: [Game Sessions]
-      responses:
-        '200':
-          $ref: '#/components/responses/Member'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/members/{memberId}/tracker:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-      - $ref: '#/components/parameters/GameMemberId'
-    put:
-      operationId: bindGameMemberTracker
-      summary: Binds a real tracker to an active member (one member per session per tracker; never a mirror)
-      description: A retired member keeps its tracker, so no other member of the session can get it (409, API 26).
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameMemberTracker'
-      responses:
-        '200':
-          $ref: '#/components/responses/Member'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/Refused'
-        '423':
-          $ref: '#/components/responses/Locked'
-    delete:
-      operationId: unbindGameMemberTracker
-      summary: Unbinds a member's tracker
-      tags: [Game Sessions]
-      responses:
-        '200':
-          $ref: '#/components/responses/Member'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/members/{memberId}/retire:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-      - $ref: '#/components/parameters/GameMemberId'
-    post:
-      operationId: retireGameMember
-      summary: Retires a member, clearing its account and keeping its tracker, state and history
-      description: >-
-        In the same transaction, the member's running speedhunt ends (terminated, and armed fakes on pings it did not
-        reach are returned), its live uploads as source or relay recipient end, and hunters' open requests on it end,
-        so nothing waits for a member that can no longer act. Its own requests and plans end as with any binding
-        change. Its tracker and the mirrors that show it leave the groups of the session, so that only administrators
-        see them, through links of their own (API 26).
-      tags: [Game Sessions]
-      responses:
-        '200':
-          $ref: '#/components/responses/Member'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
   /game-sessions/{id}/resources:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -4438,8 +4269,8 @@ paths:
       operationId: getGameResources
       summary: The session's mirror and group rows, active and retiring
       description: >-
-        While the session is open, every change of a row changes the links of the session's accounts. A row that would
-        show hunters real trackers while break or fake jokers are in use is refused with 409 (API 26).
+        The setup of the session writes them. A session from before there was a setup can have retiring rows; the
+        first one takes those of active members back into use.
       tags: [Game Sessions]
       responses:
         '200':
@@ -4452,145 +4283,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-  /game-sessions/{id}/resources/mirrors:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-    post:
-      operationId: addGameMirror
-      summary: Records a mirror device of a source member, to a role or to one member
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameMirrorInput'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GameMirror'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/resources/groups:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-    post:
-      operationId: addGameGroup
-      summary: Records a Traccar group with its purpose (per-member purposes name the destination member)
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameGroupInput'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GameGroup'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/resources/{kind}/{rowId}:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-      - $ref: '#/components/parameters/GameResourceKind'
-      - $ref: '#/components/parameters/GameResourceRowId'
-    put:
-      operationId: rebindGameResource
-      summary: Replaces the Traccar device or group of an active row
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameResourceRebind'
-      responses:
-        '200':
-          $ref: '#/components/responses/Resource'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
-    delete:
-      operationId: removeGameResource
-      summary: Removes a retiring row once cleanup is done
-      tags: [Game Sessions]
-      responses:
-        '204':
-          description: Removed
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/resources/{kind}/{rowId}/retire:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-      - $ref: '#/components/parameters/GameResourceKind'
-      - $ref: '#/components/parameters/GameResourceRowId'
-    post:
-      operationId: retireGameResource
-      summary: Moves an active row to retiring; it stays game-owned until it is removed
-      tags: [Game Sessions]
-      responses:
-        '200':
-          $ref: '#/components/responses/Resource'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/resources/{kind}/{rowId}/reactivate:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-      - $ref: '#/components/parameters/GameResourceKind'
-      - $ref: '#/components/parameters/GameResourceRowId'
-    post:
-      operationId: reactivateGameResource
-      summary: Returns a retiring row to active while its Traccar resource and members still exist
-      tags: [Game Sessions]
-      responses:
-        '200':
-          $ref: '#/components/responses/Resource'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
   /game-sessions/{id}/playing-fields:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -4701,47 +4393,6 @@ paths:
           $ref: '#/components/responses/Conflict'
         '423':
           $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/credentials:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-    get:
-      operationId: getGameCredentials
-      summary: The decrypted generated credentials (not cached)
-      tags: [Game Sessions]
-      responses:
-        '200':
-          $ref: '#/components/responses/Document'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '503':
-          description: The server's credential key is missing or wrong
-    put:
-      operationId: updateGameCredentials
-      summary: Replaces the generated credentials based on their revision (0 for the first)
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameDocumentUpdate'
-      responses:
-        '200':
-          $ref: '#/components/responses/Revision'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '423':
-          $ref: '#/components/responses/Locked'
-        '503':
-          description: The server's credential key is missing or wrong
   /game-sessions/{id}/setup:
     parameters:
       - $ref: '#/components/parameters/GameSessionId'
@@ -4750,7 +4401,7 @@ paths:
       summary: Who plays what, the group names and who sees whose real trackers
       description: >-
         Active members only; changes and warnings are empty. Before the first setup the revision is 0 and the group
-        names are null. Changing single members advances the revision too.
+        names are null.
       tags: [Game Sessions]
       responses:
         '200':
@@ -4815,66 +4466,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameSetupRejection'
-        '423':
-          $ref: '#/components/responses/Locked'
-  /game-sessions/{id}/device-list:
-    parameters:
-      - $ref: '#/components/parameters/GameSessionId'
-    get:
-      operationId: getGameDeviceList
-      summary: The device list (revision 0 and no devices when none is saved)
-      description: >-
-        The desired list of trackers that device setup applies. It is not the applied roster: saving it changes no
-        member, tracker or Traccar device.
-      tags: [Game Sessions]
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GameDeviceList'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-    put:
-      operationId: updateGameDeviceList
-      summary: Replaces the device list based on its revision
-      description: >-
-        The whole list is validated: names are non-empty and unique within their role ignoring case (a player and a
-        hunter may share a name), device identifiers are non-empty and unique, role is player, supporter or hunter,
-        role numbers are positive and unique per role, and at least one device is a player. Names and identifiers are stored trimmed. Retrying the write that already succeeded
-        (expectedRevision one below the stored revision, the same devices) answers the stored list. Fenced like
-        other configuration documents: on the running session it needs the controlling Tool's epoch.
-      tags: [Game Sessions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GameDeviceListUpdate'
-      responses:
-        '200':
-          description: The stored list
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GameDeviceList'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          description: Rejected; every failing device is listed and nothing is stored
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GameDeviceListRejection'
         '423':
           $ref: '#/components/responses/Locked'
   /game-sessions/{id}/checkpoints:
@@ -7179,8 +6770,6 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/GamePeopleRefusal'
-    Refused:
-      description: The change would let a hunter see a real participant tracker
     TransportRefused:
       description: Refused by a rule of transport and buildings; every reason is listed
       content:
@@ -7207,38 +6796,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/GameSession'
-    Member:
-      description: OK
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/GameMember'
-    Resource:
-      description: OK
-      content:
-        application/json:
-          schema:
-            anyOf:
-              - $ref: '#/components/schemas/GameMirror'
-              - $ref: '#/components/schemas/GameGroup'
     PlayingFields:
       description: OK
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/GamePlayingFields'
-    Document:
-      description: OK
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/GameDocument'
-    Revision:
-      description: OK
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/GameRevision'
     Checkpoint:
       description: OK
       content:
@@ -8933,75 +8496,6 @@ components:
           description: Required for settings and checkpoints
         document:
           type: object
-    GameRevision:
-      type: object
-      properties:
-        revision:
-          type: integer
-    GameDocument:
-      type: object
-      properties:
-        revision:
-          type: integer
-          description: 0 when none is stored
-        document:
-          type: object
-    GameDeviceListRow:
-      type: object
-      additionalProperties: false
-      required: [name, deviceIdentifier, role, roleNumber]
-      properties:
-        name:
-          type: string
-          minLength: 1
-          maxLength: 128
-          description: The participant's display name; unique within its role, ignoring case
-        deviceIdentifier:
-          type: string
-          minLength: 1
-          maxLength: 128
-          description: The tracker's Traccar unique ID; unique
-        role:
-          type: string
-          enum: [player, supporter, hunter]
-        roleNumber:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-          description: Unique per role; a member's number (role and number name a member)
-    GameDeviceListDocument:
-      type: object
-      additionalProperties: false
-      required: [devices]
-      properties:
-        devices:
-          type: array
-          maxItems: 1000
-          items:
-            $ref: '#/components/schemas/GameDeviceListRow'
-    GameDeviceList:
-      type: object
-      required: [revision, updatedAt, document]
-      properties:
-        revision:
-          type: integer
-          minimum: 0
-          description: 0 when none is stored
-        updatedAt:
-          type: [string, 'null']
-          format: date-time
-          description: Null when none is stored
-        document:
-          $ref: '#/components/schemas/GameDeviceListDocument'
-    GameDeviceListUpdate:
-      type: object
-      required: [expectedRevision, document]
-      properties:
-        expectedRevision:
-          type: integer
-          minimum: 0
-        document:
-          $ref: '#/components/schemas/GameDeviceListDocument'
     GameSetupGroups:
       type: object
       description: The group name of each role, all different, at most 50 characters
@@ -9167,32 +8661,6 @@ components:
                   noPlayer, tooManyMembers or invalidAccess
               message:
                 type: string
-    GameDeviceListRejection:
-      type: object
-      required: [message, errors]
-      properties:
-        message:
-          type: string
-        errors:
-          type: array
-          items:
-            type: object
-            required: [code, message]
-            properties:
-              index:
-                type: [integer, 'null']
-                description: The failing device's index in devices; null for a rule of the whole list
-              field:
-                type: [string, 'null']
-                enum: [name, deviceIdentifier, role, roleNumber, null]
-              code:
-                type: string
-                description: >-
-                  missingName, invalidName, duplicateName, missingDeviceIdentifier, invalidDeviceIdentifier,
-                  duplicateDeviceIdentifier, missingRole, invalidRole, missingRoleNumber, invalidRoleNumber,
-                  duplicateRoleNumber, noPlayer or tooManyDevices
-              message:
-                type: string
     GameCheckpoint:
       type: object
       properties:
@@ -9235,36 +8703,6 @@ components:
         stateRevision:
           type: [integer, 'null']
           description: Member state revision of a player or supporter (operators and hunters only)
-    GameMemberInput:
-      type: object
-      required: [role, displayName]
-      properties:
-        role:
-          $ref: '#/components/schemas/Role'
-        number:
-          type: [integer, 'null']
-          minimum: 1
-        displayName:
-          type: string
-          maxLength: 128
-    GameMemberName:
-      type: object
-      required: [displayName]
-      properties:
-        displayName:
-          type: string
-    GameMemberAccount:
-      type: object
-      required: [userId]
-      properties:
-        userId:
-          $ref: '#/components/schemas/Id'
-    GameMemberTracker:
-      type: object
-      required: [deviceId]
-      properties:
-        deviceId:
-          $ref: '#/components/schemas/Id'
     GameMirror:
       type: object
       properties:
@@ -9310,38 +8748,6 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/GameGroup'
-    GameMirrorInput:
-      type: object
-      required: [deviceId, sourceMemberId]
-      description: Exactly one of destinationRole and destinationMemberId
-      properties:
-        deviceId:
-          $ref: '#/components/schemas/Id'
-        sourceMemberId:
-          $ref: '#/components/schemas/Id'
-        destinationRole:
-          type: [string, 'null']
-          enum: [player, supporter, hunter, null]
-        destinationMemberId:
-          $ref: '#/components/schemas/NullableId'
-    GameGroupInput:
-      type: object
-      required: [groupId, purpose]
-      properties:
-        groupId:
-          $ref: '#/components/schemas/Id'
-        purpose:
-          type: string
-          enum: [player, supporter, hunter, playerToHunter, supporterToHunter, playerToPlayer, supporterToPlayer,
-                 playerToSupporter, supporterToSupporter, hunterToPlayer, hunterToSupporter]
-        memberId:
-          $ref: '#/components/schemas/NullableId'
-    GameResourceRebind:
-      type: object
-      required: [resourceId]
-      properties:
-        resourceId:
-          $ref: '#/components/schemas/Id'
     GamePlayingFieldRole:
       type: string
       enum: [player, supporter, hunter]
@@ -12778,13 +12184,6 @@ components:
       schema:
         type: integer
         format: int64
-    GameMemberId:
-      name: memberId
-      in: path
-      required: true
-      schema:
-        type: integer
-        format: int64
     GameRequestId:
       name: requestId
       in: path
@@ -12814,27 +12213,11 @@ components:
       schema:
         type: integer
         format: int64
-    GameResourceKind:
-      name: kind
-      in: path
-      required: true
-      description: Unknown kinds answer 404
-      schema:
-        type: string
-        enum: [mirrors, groups]
     GamePlayingFieldGeofenceId:
       name: geofenceId
       in: path
       required: true
       description: The Traccar geofence, not the field's own ID
-      schema:
-        type: integer
-        format: int64
-    GameResourceRowId:
-      name: rowId
-      in: path
-      required: true
-      description: The game resource row, not the Traccar resource
       schema:
         type: integer
         format: int64

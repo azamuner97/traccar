@@ -54,7 +54,7 @@ public class GameControllerServiceTest {
     private DataSource source;
     private GameTransactions transactions;
     private GameSessionService sessions;
-    private GameMemberService members;
+    private GameSetupFixture setup;
     private GameRequestService requests;
     private GameControllerService service;
     private long alice;
@@ -86,7 +86,7 @@ public class GameControllerServiceTest {
         bob = insert("INSERT INTO tc_users (name, email) VALUES ('', 'b@x')");
         transactions = new GameTransactions(source, clock);
         sessions = new GameSessionService(transactions, new ObjectMapper(), publisher);
-        members = new GameMemberService(transactions, Set.of(), publisher);
+        setup = new GameSetupFixture(transactions, new GameMemberService(transactions, Set.of(), publisher), publisher);
         requests = new GameRequestService(transactions, new ObjectMapper(), publisher);
         session = sessions.create("Controller test", 5, 5, JsonNodeFactory.instance.objectNode()).id();
         insert("UPDATE tc_game_sessions SET phase = 'open', openedat = createdat WHERE id = ?", session);
@@ -96,7 +96,7 @@ public class GameControllerServiceTest {
 
     /** A request awaiting the controller, as a member's submission leaves it. */
     private long pending(String status) throws Exception {
-        GameMember hunter = members.plan(session, GameMember.HUNTER, null, "Hunter");
+        GameMember hunter = setup.plan(session, GameMember.HUNTER, "Hunter");
         Instant now = clock.instant();
         return insert("INSERT INTO tc_game_requests (gamesessionid, type, requestermemberid, requesterrole,"
                 + " parameters, status, epoch, createdat, updatedat) VALUES (?, ?, ?, 'hunter', '{}', ?, ?, ?, ?)",

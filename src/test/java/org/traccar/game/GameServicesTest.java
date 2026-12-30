@@ -50,7 +50,7 @@ public abstract class GameServicesTest {
     private GameTransactions transactions;
     private GameSessionService sessions;
     private GameMemberService members;
-    private GameResourceService resources;
+    private GameSetupFixture setup;
     private GameOwnershipService ownership;
 
     /** A new database with the master changelog and model 2 applied. */
@@ -64,7 +64,7 @@ public abstract class GameServicesTest {
         transactions = new GameTransactions(source);
         sessions = new GameSessionService(transactions, mapper);
         members = new GameMemberService(transactions);
-        resources = new GameResourceService(transactions);
+        setup = new GameSetupFixture(transactions, members, GamePublisher.NONE);
         ownership = new GameOwnershipService(transactions);
     }
 
@@ -161,7 +161,7 @@ public abstract class GameServicesTest {
     }
 
     private GameMember plan(long session, String role) throws Exception {
-        return members.plan(session, role, null, role + " " + UUID.randomUUID().toString().substring(0, 8));
+        return setup.plan(session, role, role + " " + UUID.randomUUID().toString().substring(0, 8));
     }
 
     private long grants(long session) throws SQLException {
@@ -307,14 +307,14 @@ public abstract class GameServicesTest {
         int hunterAccount = user();
         int tracker = device();
         long player = plan(session, "player").id();
-        members.bindAccount(session, player, account);
-        members.bindTracker(session, player, tracker);
+        setup.account(session, player, account);
+        setup.tracker(session, player, tracker);
         long supporter = plan(session, "supporter").id();
         long hunter = plan(session, "hunter").id();
-        members.bindAccount(session, hunter, hunterAccount);
+        setup.account(session, hunter, hunterAccount);
         plan(session, "spectator");
-        resources.addMirror(session, device(), player, "hunter", null);
-        resources.addGroup(session, group(), "player", null);
+        setup.mirror(session, device(), player, "hunter", null);
+        setup.group(session, group(), "player", null);
         insert(PLAYING_FIELD, session, geofence(), "Zone");
 
         insert("INSERT INTO tc_game_tracker_keys (gamesessionid, memberid, keyhash, kind, validfrom, activememberid)"
@@ -328,12 +328,8 @@ public abstract class GameServicesTest {
                 + " VALUES (?, 'before', 0, 0, ?, ?)", session, T0, T0);
         execute("INSERT INTO tc_game_session_checkpoints (gamesessionid, component, schemaversion, revision, document,"
                 + " updatedat) VALUES (?, 'monitoring', 1, 1, '{}', ?)", session, T0);
-        execute("INSERT INTO tc_game_session_credentials (gamesessionid, revision, ciphertext) VALUES (?, 1, 'x')",
-                session);
         execute("INSERT INTO tc_game_session_logs (gamesessionid, category, occurredat, message)"
                 + " VALUES (?, 'game', ?, 'message')", session, T0);
-        execute("INSERT INTO tc_game_device_lists (gamesessionid, revision, data, updatedat)"
-                + " VALUES (?, 1, '{\"devices\": []}', ?)", session, T0);
         execute("INSERT INTO tc_game_timetables (gamesessionid, revision, enabled, updatedat)"
                 + " VALUES (?, 1, TRUE, ?)", session, T0);
         execute("INSERT INTO tc_game_timetable_participants (gamesessionid, memberid, ordinal) VALUES (?, ?, 0)",
@@ -458,11 +454,9 @@ public abstract class GameServicesTest {
             "tc_game_member_state", "tc_game_joker_pools", "tc_game_jokers", "tc_game_timetable_entries",
             "tc_game_timetable_slots", "tc_game_timetable_participants", "tc_game_timetable_changes",
             "tc_game_timetables", "tc_game_notification_state", "tc_game_proximity_state", "tc_game_mirrors",
-            "tc_game_session_groups", "tc_game_playing_fields", "tc_game_device_lists",
-            "tc_game_session_members", "tc_game_member_accounts", "tc_game_tracker_keys",
-            "tc_game_app_status", "tc_game_resets",
-            "tc_game_session_access", "tc_game_session_credentials", "tc_game_session_logs", "tc_game_session_state",
-            "tc_game_session_settings");
+            "tc_game_session_groups", "tc_game_playing_fields", "tc_game_session_members",
+            "tc_game_member_accounts", "tc_game_tracker_keys", "tc_game_app_status", "tc_game_resets",
+            "tc_game_session_access", "tc_game_session_logs", "tc_game_session_state", "tc_game_session_settings");
 
     @Test
     void aResetEmptiesTheGameRecordsOfAFullyPopulatedSession() throws Exception {
@@ -538,160 +532,66 @@ public abstract class GameServicesTest {
     // Members -----------------------------------------------------------------------------------------------
 
     @Test
-    void plansMembersWithNumbersThatAreNeverReused() throws Exception {
+    void anotherPersonOrTrackerRevokesGrantsAndAdvancesRevisions() throws Exception {
         long session = session();
-        long before = revision(session);
-
-        GameMember first = members.plan(session, "player", null, "Alice");
-        assertEquals(1, first.number());
-        assertEquals("Alice", first.displayName());
-        assertEquals(GameMember.ACTIVE, first.state());
-        assertNull(first.userId());
-        assertNull(first.trackerId());
-        assertEquals(1L, first.stateRevision());
-        assertEquals(before + 1, revision(session));
-
-        GameMember third = members.plan(session, "player", 3, "Carol");
-        assertEquals(4, members.plan(session, "player", null, "Dave").number());
-        assertEquals(1L, members.plan(session, "supporter", 3, "Supporter").stateRevision());
-        assertNull(members.plan(session, "hunter", null, "Hunter").stateRevision());
-
-        members.retire(session, third.id());
-        assertEquals(409, status(() -> members.plan(session, "player", 3, "Carol again")));
-        assertEquals(5, members.plan(session, "player", null, "Eve").number());
-        assertEquals(400, status(() -> members.plan(session, "referee", null, "Referee")));
-        assertEquals(400, status(() -> members.plan(session, "player", 0, "Zero")));
-        assertEquals(400, status(() -> members.plan(session, "player", null, " ")));
-        assertEquals(404, status(() -> members.plan(-1, "player", null, "Nobody")));
-        assertEquals(6, members.list(session).size());
-    }
-
-    @Test
-    void aSessionHasSeveralSpectatorsWithoutTrackers() throws Exception {
-        long session = session();
-        GameMember spectator = members.plan(session, "spectator", null, "Spectator");
-        assertEquals(1, spectator.number());
-        assertNull(spectator.stateRevision());
-        assertEquals(409, status(() -> members.plan(session, "spectator", 1, "Second spectator")));
-        GameMember second = members.plan(session, "spectator", null, "Second spectator");
-        assertEquals(2, second.number());
-        assertEquals(409, status(() -> members.bindTracker(session, spectator.id(), device())));
-
-        int leaving = user();
-        members.bindAccount(session, second.id(), leaving);
-        assertEquals(GameMember.RETIRED, members.retire(session, second.id()).state());
-        assertTrue(members.find(leaving).isEmpty());
-        assertEquals(3, members.plan(session, "spectator", null, "Third spectator").number());
-
-        int account = user();
-        assertEquals(Long.valueOf(account), members.bindAccount(session, spectator.id(), account).userId());
-        assertNull(members.unbindAccount(session, spectator.id()).userId());
-        assertEquals(GameMember.ACTIVE, members.get(session, spectator.id()).state());
-    }
-
-    @Test
-    void anAccountPlaysInOneOpenSessionAndATrackerIsBoundOncePerSession() throws Exception {
-        long first = session();
-        long second = session();
-        GameMember player = plan(first, "player");
-        GameMember hunter = plan(first, "hunter");
-        GameMember elsewhere = plan(second, "player");
-        int account = user();
-        int tracker = device();
-
-        members.bindAccount(first, player.id(), account);
-        members.bindTracker(first, player.id(), tracker);
-        assertEquals(409, status(() -> members.bindAccount(second, elsewhere.id(), account)));
-        assertEquals(409, status(() -> members.bindAccount(first, hunter.id(), account)));
-        assertEquals(409, status(() -> members.bindTracker(first, hunter.id(), tracker)));
-        assertEquals(Long.valueOf(tracker), members.bindTracker(second, elsewhere.id(), tracker).trackerId());
-
-        assertEquals(400, status(() -> members.bindAccount(first, hunter.id(), -1)));
-        assertEquals(400, status(() -> members.bindTracker(first, hunter.id(), -1)));
-        assertEquals(404, status(() -> members.bindAccount(second, player.id(), user())));
-        int mirror = device();
-        resources.addMirror(first, mirror, player.id(), "hunter", null);
-        assertEquals(409, status(() -> members.bindTracker(first, hunter.id(), mirror)));
-        assertEquals(409, status(() -> members.bindTracker(second, elsewhere.id(), mirror)));
-
-        members.unbindAccount(first, player.id());
-        assertEquals(Long.valueOf(account), members.bindAccount(second, elsewhere.id(), account).userId());
-    }
-
-    @Test
-    void rebindingRevokesGrantsAndAdvancesRevisions() throws Exception {
-        long session = session();
-        int firstAccount = user();
-        int secondAccount = user();
-        int hunterAccount = user();
-        int firstTracker = device();
-        int secondTracker = device();
-        GameMember first = plan(session, "player");
-        GameMember second = plan(session, "supporter");
-        GameMember hunter = plan(session, "hunter");
-        members.bindAccount(session, first.id(), firstAccount);
-        members.bindTracker(session, first.id(), firstTracker);
-        members.bindAccount(session, second.id(), secondAccount);
-        members.bindTracker(session, second.id(), secondTracker);
-        members.bindAccount(session, hunter.id(), hunterAccount);
+        GameMember first = setup.add(session, "player", "First", (long) user());
+        GameMember second = setup.add(session, "supporter", "Second", (long) user());
+        GameMember hunter = setup.add(session, "hunter", "Hunter", (long) user());
         execute("INSERT INTO tc_game_proximity_state (gamesessionid, revision, contenthash, updatedat)"
                 + " VALUES (?, 5, 'hash', ?)", session, T0);
-        execute(GRANT, session, first.id(), second.id(), firstAccount, secondTracker, T0);
-        execute(GRANT, session, second.id(), first.id(), secondAccount, firstTracker, T0);
-        execute(GRANT, session, hunter.id(), second.id(), hunterAccount, secondTracker, T0);
+        execute(GRANT, session, first.id(), second.id(), first.userId(), second.trackerId(), T0);
+        execute(GRANT, session, second.id(), first.id(), second.userId(), first.trackerId(), T0);
+        execute(GRANT, session, hunter.id(), second.id(), hunter.userId(), second.trackerId(), T0);
         long sessionBefore = revision(session);
         long firstBefore = members.get(session, first.id()).stateRevision();
         long secondBefore = members.get(session, second.id()).stateRevision();
 
-        int replacement = device();
-        GameMember rebound = members.bindTracker(session, first.id(), replacement);
-        assertEquals(Long.valueOf(replacement), rebound.trackerId());
+        // A tracker that was deleted in Traccar is made again.
+        execute("DELETE FROM tc_devices WHERE id = ?", first.trackerId());
+        setup.change(session, places -> places);
+        GameMember rebound = members.get(session, first.id());
+        assertNotNull(rebound.trackerId());
+        assertNotEquals(first.trackerId(), rebound.trackerId());
         assertEquals(firstBefore + 1, rebound.stateRevision());
         assertEquals(secondBefore, members.get(session, second.id()).stateRevision());
         assertEquals(sessionBefore + 1, revision(session));
         assertEquals(1, grants(session));
         assertEquals(6, number("SELECT revision FROM tc_game_proximity_state WHERE gamesessionid = ?", session));
 
-        assertEquals(rebound, members.bindTracker(session, first.id(), replacement));
-        assertEquals(sessionBefore + 1, revision(session));
+        setup.change(session, places -> places);
+        assertEquals(rebound, members.get(session, first.id()));
 
-        GameMember unbound = members.unbindAccount(session, first.id());
+        GameMember unbound = setup.person(session, first.id(), null);
         assertNull(unbound.userId());
         assertEquals(firstBefore + 2, unbound.stateRevision());
-        assertEquals(sessionBefore + 2, revision(session));
+        assertEquals(1, grants(session));
         assertEquals(6, number("SELECT revision FROM tc_game_proximity_state WHERE gamesessionid = ?", session));
 
-        GameMember hunterRebound = members.bindAccount(session, hunter.id(), user());
+        GameMember hunterRebound = setup.person(session, hunter.id(), (long) user());
         assertNull(hunterRebound.stateRevision());
         assertEquals(0, grants(session));
-        assertEquals(sessionBefore + 3, revision(session));
         assertEquals(7, number("SELECT revision FROM tc_game_proximity_state WHERE gamesessionid = ?", session));
     }
 
     @Test
-    void bindingChangesTellTheSessionAndBothAccountsAfterCommit() throws Exception {
+    void changesOfPeopleTellTheSessionAndBothAccountsAfterCommit() throws Exception {
         var publisher = new GameTestBase.RecordingPublisher();
-        var published = new GameMemberService(transactions, Set.of(), publisher);
+        var published = new GameSetupFixture(transactions, new GameMemberService(transactions, Set.of(), publisher),
+                publisher);
         var settings = new GameSessionService(transactions, mapper, publisher);
         long session = session();
         int oldAccount = user();
         int newAccount = user();
-        int tracker = device();
-        GameMember player = published.plan(session, "player", null, "Player");
-        GameMember supporter = published.plan(session, "supporter", null, "Supporter");
-        published.bindAccount(session, player.id(), oldAccount);
-        published.bindTracker(session, player.id(), tracker);
-        published.bindAccount(session, supporter.id(), user());
-        published.bindTracker(session, supporter.id(), device());
-        execute(GRANT, session, supporter.id(), player.id(), number(
-                "SELECT userid FROM tc_game_session_members WHERE id = ?", supporter.id()), tracker, T0.plusSeconds(
-                3600));
-        long supporterAccount = number("SELECT userid FROM tc_game_session_members WHERE id = ?", supporter.id());
+        GameMember player = published.add(session, "player", "Player", (long) oldAccount);
+        GameMember supporter = published.add(session, "supporter", "Supporter", (long) user());
+        long supporterAccount = supporter.userId();
+        execute(GRANT, session, supporter.id(), player.id(), supporterAccount, player.trackerId(),
+                T0.plusSeconds(3600));
         publisher.clear();
 
-        // Rebinding the account: the session's members, the account it removed and the one it bound read their
-        // status again; the revoked grant's recipient has its device access recomputed.
-        published.bindAccount(session, player.id(), newAccount);
+        // Another person: the session's members, the account it had and the one it has now read their status again;
+        // the revoked grant's recipient has its device access recomputed.
+        published.person(session, player.id(), (long) newAccount);
         assertEquals(List.of(new GamePublisher.Invalidation(session, GamePublisher.STATUS, null)),
                 publisher.topic(GamePublisher.STATUS));
         assertEquals(Collections.nCopies(2, Set.of((long) oldAccount, (long) newAccount)), publisher.accounts);
@@ -699,10 +599,9 @@ public abstract class GameServicesTest {
         assertEquals(List.of(Set.of(supporterAccount)), publisher.proximityAccess);
         assertEquals(1, publisher.topic(GamePublisher.PROXIMITY).size());
 
-        // A failed binding publishes nothing.
+        // A refused change publishes nothing.
         publisher.clear();
-        assertThrows(jakarta.ws.rs.WebApplicationException.class,
-                () -> published.bindAccount(session, player.id(), supporterAccount));
+        assertThrows(GameSetup.Rejected.class, () -> published.person(session, player.id(), supporterAccount));
         assertTrue(publisher.invalidations.isEmpty());
         assertTrue(publisher.accounts.isEmpty());
 
@@ -723,38 +622,37 @@ public abstract class GameServicesTest {
     }
 
     @Test
-    void bindingHooksRunInsideTheBindingTransaction() throws Exception {
+    void bindingHooksRunInsideTheTransactionOfTheSetup() throws Exception {
         long session = session();
         int account = user();
-        int tracker = device();
-        GameMember player = plan(session, "player");
-        GameMember target = plan(session, "player");
-        members.bindAccount(session, player.id(), account);
-        members.bindTracker(session, target.id(), tracker);
-        execute(GRANT, session, player.id(), target.id(), account, tracker, T0);
+        GameMember player = setup.add(session, "player", "Player", (long) account);
+        GameMember target = setup.add(session, "player", "Target", null);
+        execute(GRANT, session, player.id(), target.id(), account, target.trackerId(), T0);
         long before = revision(session);
         Long state = members.get(session, player.id()).stateRevision();
 
         List<String> seen = new ArrayList<>();
-        GameMemberService recording = new GameMemberService(transactions, Set.of((transaction, old, current) -> {
-            seen.add(old.userId() + " -> " + current.userId());
-            assertEquals(0, transaction.first("SELECT COUNT(*) FROM tc_game_proximity_grants WHERE gamesessionid = ?",
-                    rows -> rows.getLong(1), session).orElseThrow());
-        }));
-        GameMemberService failing = new GameMemberService(transactions, Set.of((transaction, old, current) -> {
-            throw new IllegalStateException("Hook failed");
-        }));
+        var recording = new GameSetupFixture(transactions, new GameMemberService(transactions,
+                Set.of((transaction, old, current) -> {
+                    seen.add(old.userId() + " -> " + current.userId() + " " + current.state());
+                    assertEquals(0, transaction.first("SELECT COUNT(*) FROM tc_game_proximity_grants"
+                            + " WHERE gamesessionid = ?", rows -> rows.getLong(1), session).orElseThrow());
+                })), GamePublisher.NONE);
+        var failing = new GameSetupFixture(transactions, new GameMemberService(transactions,
+                Set.of((transaction, old, current) -> {
+                    throw new IllegalStateException("Hook failed");
+                })), GamePublisher.NONE);
 
-        assertThrows(IllegalStateException.class, () -> failing.unbindAccount(session, player.id()));
+        assertThrows(IllegalStateException.class, () -> failing.person(session, player.id(), null));
         assertEquals(Long.valueOf(account), members.get(session, player.id()).userId());
         assertEquals(1, grants(session));
         assertEquals(before, revision(session));
         assertEquals(state, members.get(session, player.id()).stateRevision());
 
-        recording.unbindAccount(session, player.id());
-        assertEquals(List.of(account + " -> null"), seen);
+        recording.person(session, player.id(), null);
+        assertEquals(List.of(account + " -> null active"), seen);
         recording.retire(session, target.id());
-        assertEquals(List.of(account + " -> null", "null -> null"), seen);
+        assertEquals(List.of(account + " -> null active", "null -> null retired"), seen);
         assertEquals(before + 2, revision(session));
     }
 
@@ -762,46 +660,29 @@ public abstract class GameServicesTest {
     void retiringClearsTheAccountAndKeepsTheMemberWithItsTracker() throws Exception {
         long session = session();
         int account = user();
-        int tracker = device();
-        GameMember player = plan(session, "player");
-        GameMember other = plan(session, "player");
-        members.bindAccount(session, player.id(), account);
-        members.bindTracker(session, player.id(), tracker);
-        execute(GRANT, session, other.id(), player.id(), user(), tracker, T0);
+        GameMember player = setup.add(session, "player", "Player", (long) account);
+        GameMember other = setup.add(session, "player", "Other", null);
+        execute(GRANT, session, other.id(), player.id(), user(), player.trackerId(), T0);
         long before = revision(session);
         long state = members.get(session, player.id()).stateRevision();
 
-        GameMember retired = members.retire(session, player.id());
+        GameMember retired = setup.retire(session, player.id());
         assertEquals(GameMember.RETIRED, retired.state());
         assertNotNull(retired.retiredAt());
         assertNull(retired.userId());
-        assertEquals(tracker, retired.trackerId());
+        assertEquals(player.trackerId(), retired.trackerId());
         assertNull(retired.activeTrackerId());
         assertEquals(state + 1, retired.stateRevision());
         assertEquals(0, grants(session));
         assertEquals(before + 1, revision(session));
 
-        assertEquals(retired, members.retire(session, player.id()));
-        assertEquals(before + 1, revision(session));
-        assertEquals(409, status(() -> members.bindAccount(session, player.id(), account)));
-        assertEquals(409, status(() -> members.bindTracker(session, player.id(), tracker)));
-        assertEquals(409, status(() -> members.rename(session, player.id(), "New name")));
-        assertEquals(Long.valueOf(account), members.bindAccount(session, other.id(), account).userId());
-        assertEquals(409, status(() -> members.bindTracker(session, other.id(), tracker)));
+        // The account is free for another member; the retired one stays as it is.
+        assertEquals(Long.valueOf(account), setup.person(session, other.id(), (long) account).userId());
         assertEquals(retired, members.get(session, player.id()));
-    }
-
-    @Test
-    void renamesDisplayNames() throws Exception {
-        long session = session();
-        GameMember member = plan(session, "hunter");
-        long before = revision(session);
-        assertEquals("Renamed", members.rename(session, member.id(), "Renamed").displayName());
-        assertEquals(before + 1, revision(session));
-        members.rename(session, member.id(), "Renamed");
-        assertEquals(before + 1, revision(session));
-        assertEquals(400, status(() -> members.rename(session, member.id(), "x".repeat(129))));
-        assertEquals(404, status(() -> members.rename(session, -1, "Nobody")));
+        assertThrows(GameSetup.Rejected.class, () -> setup.change(session, places -> {
+            places.add(new GameSetup.Place(player.id(), "player", player.number(), "Player", null));
+            return places;
+        }));
     }
 
     @Test
@@ -809,9 +690,10 @@ public abstract class GameServicesTest {
         long session = session();
         int account = user();
         int tracker = device();
-        GameMember hunter = members.plan(session, "hunter", 2, "Hunter Two");
-        members.bindAccount(session, hunter.id(), account);
-        members.bindTracker(session, hunter.id(), tracker);
+        plan(session, "hunter");
+        GameMember hunter = setup.plan(session, "hunter", "Hunter Two");
+        setup.account(session, hunter.id(), account);
+        setup.tracker(session, hunter.id(), tracker);
 
         assertEquals(new GameMemberService.Membership(session, hunter.id(), "hunter", 2, (long) tracker, "Hunter Two"),
                 members.membership(account));
@@ -819,149 +701,8 @@ public abstract class GameServicesTest {
         assertTrue(members.find(stranger).isEmpty());
         assertThrows(ForbiddenException.class, () -> members.membership(stranger));
 
-        members.retire(session, hunter.id());
+        setup.retire(session, hunter.id());
         assertTrue(members.find(account).isEmpty());
-    }
-
-    // Resource rows -----------------------------------------------------------------------------------------
-
-    @Test
-    void mirrorsFollowTheMirroringTopology() throws Exception {
-        long session = session();
-        long other = session();
-        GameMember player = plan(session, "player");
-        GameMember supporter = plan(session, "supporter");
-        GameMember hunter = plan(session, "hunter");
-        GameMember spectator = plan(session, "spectator");
-        GameMember foreign = plan(other, "player");
-        long before = revision(session);
-
-        GameResource.Mirror toHunters = resources.addMirror(session, device(), player.id(), "hunter", null);
-        assertEquals(GameResource.ACTIVE, toHunters.state());
-        assertEquals("hunter", toHunters.destinationRole());
-        assertEquals(before + 1, revision(session));
-        GameResource.Mirror toPlayer = resources.addMirror(session, device(), hunter.id(), null, player.id());
-        assertEquals(player.id(), toPlayer.destinationMemberId());
-        resources.addMirror(session, device(), supporter.id(), "supporter", null);
-        resources.addMirror(session, device(), hunter.id(), null, supporter.id());
-
-        assertEquals(400, status(() -> resources.addMirror(session, device(), player.id(), null, null)));
-        assertEquals(400, status(() -> resources.addMirror(session, device(), player.id(), "hunter", hunter.id())));
-        assertEquals(400, status(() -> resources.addMirror(session, device(), player.id(), "spectator", null)));
-        assertEquals(400, status(() -> resources.addMirror(session, device(), player.id(), null, supporter.id())));
-        assertEquals(400, status(() -> resources.addMirror(session, device(), hunter.id(), "player", null)));
-        assertEquals(400, status(() -> resources.addMirror(session, device(), hunter.id(), null, spectator.id())));
-        assertEquals(400, status(() -> resources.addMirror(session, device(), spectator.id(), "hunter", null)));
-        assertEquals(400, status(() -> resources.addMirror(session, device(), foreign.id(), "hunter", null)));
-        assertEquals(400, status(() -> resources.addMirror(session, -1, supporter.id(), "hunter", null)));
-        assertEquals(409, status(() -> resources.addMirror(session, device(), player.id(), "hunter", null)));
-        assertEquals(409, status(() -> resources.addMirror(other, toHunters.deviceId(), foreign.id(), "hunter",
-                null)));
-        int tracker = device();
-        members.bindTracker(other, foreign.id(), tracker);
-        assertEquals(409, status(() -> resources.addMirror(session, tracker, supporter.id(), "hunter", null)));
-        members.retire(session, supporter.id());
-        assertEquals(409, status(() -> resources.addMirror(session, device(), supporter.id(), "player", null)));
-        assertEquals(4, resources.mirrors(session).size());
-    }
-
-    @Test
-    void groupPurposesAreValidatedAndUniquePerSession() throws Exception {
-        long session = session();
-        long other = session();
-        GameMember player = plan(session, "player");
-        GameMember supporter = plan(session, "supporter");
-        GameMember hunter = plan(session, "hunter");
-
-        for (String purpose : GameResourceService.SESSION_GROUP_PURPOSES) {
-            GameResource.Group added = resources.addGroup(session, group(), purpose, null);
-            assertEquals(purpose, added.purpose());
-            assertNull(added.memberId());
-        }
-        assertEquals(409, status(() -> resources.addGroup(session, group(), "player", null)));
-        assertEquals(409, status(() -> resources.addGroup(session, group(), "supporterToSupporter", null)));
-        resources.addGroup(other, group(), "player", null);
-
-        // The unique constraint cannot see duplicates without a member, so the service has to.
-        execute("INSERT INTO tc_game_session_groups (gamesessionid, purpose, state) VALUES (?, 'player', 'active')",
-                other);
-
-        GameResource.Group perPlayer = resources.addGroup(session, group(), "hunterToPlayer", player.id());
-        assertEquals(player.id(), perPlayer.memberId());
-        resources.addGroup(session, group(), "hunterToSupporter", supporter.id());
-        assertEquals(409, status(() -> resources.addGroup(session, group(), "hunterToPlayer", player.id())));
-        assertEquals(400, status(() -> resources.addGroup(session, group(), "hunterToPlayer", supporter.id())));
-        assertEquals(400, status(() -> resources.addGroup(session, group(), "hunterToPlayer", hunter.id())));
-        assertEquals(400, status(() -> resources.addGroup(session, group(), "hunterToPlayer", null)));
-        assertEquals(400, status(() -> resources.addGroup(session, group(), "player", player.id())));
-        assertEquals(400, status(() -> resources.addGroup(session, group(), "referees", null)));
-        assertEquals(400, status(() -> resources.addGroup(session, -1, "hunterToPlayer", plan(session, "player")
-                .id())));
-        assertEquals(409, status(() -> resources.addGroup(session, perPlayer.groupId().intValue(), "hunterToPlayer",
-                plan(session, "player").id())));
-        GameMember retired = plan(session, "player");
-        members.retire(session, retired.id());
-        assertEquals(409, status(() -> resources.addGroup(session, group(), "hunterToPlayer", retired.id())));
-        assertEquals(GameResourceService.SESSION_GROUP_PURPOSES.size() + 2, resources.groups(session).size());
-    }
-
-    @Test
-    void resourceRowsRetireAndAreRemovedAfterCleanup() throws Exception {
-        long session = session();
-        GameMember player = plan(session, "player");
-        int deletedGroup = group();
-        List<GameResource> rows = List.of(
-                resources.addGroup(session, deletedGroup, "hunter", null),
-                resources.addMirror(session, device(), player.id(), "hunter", null));
-
-        for (GameResource row : rows) {
-            long before = revision(session);
-            assertEquals(409, status(() -> resources.remove(row.kind(), session, row.id())), row.toString());
-            assertEquals(GameResource.RETIRING, resources.retire(row.kind(), session, row.id()).state());
-            assertEquals(before + 1, revision(session));
-            resources.retire(row.kind(), session, row.id());
-            assertEquals(before + 1, revision(session));
-            assertEquals(409, status(() -> resources.rebind(row.kind(), session, row.id(), 1)));
-            assertEquals(row, resources.reactivate(row.kind(), session, row.id()));
-            resources.reactivate(row.kind(), session, row.id());
-            assertEquals(before + 2, revision(session));
-            resources.retire(row.kind(), session, row.id());
-            assertEquals(404, status(() -> resources.retire(row.kind(), session + 1_000_000, row.id())));
-        }
-
-        // A retiring row keeps its place until cleanup removes it.
-        assertEquals(409, status(() -> resources.addGroup(session, group(), "hunter", null)));
-        assertEquals(409, status(() -> resources.addMirror(session, device(), player.id(), "hunter", null)));
-
-        execute("DELETE FROM tc_groups WHERE id = ?", deletedGroup);
-        assertEquals(409, status(() -> resources.reactivate(GameResource.Kind.GROUP, session, rows.get(0).id())));
-        for (GameResource row : rows) {
-            resources.remove(row.kind(), session, row.id());
-            assertEquals(404, status(() -> resources.remove(row.kind(), session, row.id())));
-        }
-        assertTrue(resources.groups(session).isEmpty());
-        assertTrue(resources.mirrors(session).isEmpty());
-
-        GameResource.Group group = resources.addGroup(session, group(), "hunter", null);
-        GameResource.Mirror mirror = resources.addMirror(session, device(), player.id(), "hunter", null);
-
-        int replacement = group();
-        long before = revision(session);
-        assertEquals(Long.valueOf(replacement),
-                resources.rebind(GameResource.Kind.GROUP, session, group.id(), replacement).resourceId());
-        assertEquals(before + 1, revision(session));
-        resources.rebind(GameResource.Kind.GROUP, session, group.id(), replacement);
-        assertEquals(before + 1, revision(session));
-        int tracker = device();
-        members.bindTracker(session, player.id(), tracker);
-        assertEquals(409, status(() -> resources.rebind(GameResource.Kind.MIRROR, session, mirror.id(), tracker)));
-        assertEquals(409, status(() -> resources.rebind(GameResource.Kind.GROUP, session, group.id(),
-                resources.addGroup(session, group(), "player", null).groupId())));
-        assertEquals(400, status(() -> resources.rebind(GameResource.Kind.GROUP, session, group.id(), -1)));
-
-        members.retire(session, player.id());
-        resources.retire(GameResource.Kind.MIRROR, session, mirror.id());
-        assertEquals(409, status(() -> resources.reactivate(GameResource.Kind.MIRROR, session, mirror.id())));
     }
 
     // Ownership ---------------------------------------------------------------------------------------------
@@ -977,14 +718,14 @@ public abstract class GameServicesTest {
         int ownedGeofence = geofence();
         GameMember player = plan(first, "player");
         GameMember elsewhere = plan(second, "player");
-        members.bindAccount(first, player.id(), account);
-        members.bindTracker(first, player.id(), tracker);
-        members.bindTracker(second, elsewhere.id(), tracker);
-        GameResource.Mirror mirror = resources.addMirror(first, mirrorDevice, player.id(), "hunter", null);
-        GameResource.Group group = resources.addGroup(first, ownedGroup, "player", null);
+        setup.account(first, player.id(), account);
+        setup.tracker(first, player.id(), tracker);
+        setup.tracker(second, elsewhere.id(), tracker);
+        GameResource.Mirror mirror = setup.mirror(first, mirrorDevice, player.id(), "hunter", null);
+        GameResource.Group group = setup.group(first, ownedGroup, "player", null);
         insert(PLAYING_FIELD, first, ownedGeofence, "Zone");
-        resources.retire(GameResource.Kind.GROUP, first, group.id());
-        resources.retire(GameResource.Kind.MIRROR, first, mirror.id());
+        setup.retiring(GameResource.Kind.GROUP, first, group.id());
+        setup.retiring(GameResource.Kind.MIRROR, first, mirror.id());
         int unrelated = device();
 
         GameOwnershipService.Owned owned = ownership.owned();
@@ -1003,8 +744,8 @@ public abstract class GameServicesTest {
             assertTrue(ownership.owned().geofences().contains((long) ownedGeofence), planned);
         }
 
-        resources.remove(GameResource.Kind.GROUP, first, group.id());
-        members.retire(first, player.id());
+        execute("DELETE FROM tc_game_session_groups WHERE id = ?", group.id());
+        setup.retire(first, player.id());
         owned = ownership.owned();
         assertFalse(owned.groups().contains((long) ownedGroup));
         assertFalse(owned.users().contains((long) account));
@@ -1012,7 +753,7 @@ public abstract class GameServicesTest {
         assertTrue(owned.devices().contains((long) mirrorDevice));
 
         // The retired member keeps the tracker, so it stays owned until its session is deleted.
-        members.unbindTracker(second, elsewhere.id());
+        setup.untracked(second, elsewhere.id());
         assertTrue(ownership.owned().devices().contains((long) tracker));
         sessions.delete(first);
         execute("DELETE FROM tc_geofences WHERE id = ?", ownedGeofence);

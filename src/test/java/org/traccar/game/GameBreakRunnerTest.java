@@ -36,7 +36,7 @@ public abstract class GameBreakRunnerTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override

@@ -19,7 +19,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -30,19 +29,20 @@ import java.util.TreeSet;
  * hunter of the session may access the tracker of an active player or supporter: neither directly nor through a
  * group, at any nesting depth. Spectators keep their real access by design.
  *
- * <p>The rule is checked where access or jokers are granted: joker grants and planned breaks (409), and binding
- * changes, permission grants and device and group moves (422, because 409 means a revision conflict there). Only
- * access a change adds is refused, so a change never fails for access that existed before it. A break does not start
- * while a hunter could see the participant's tracker (409), whatever gave that access.
+ * <p>The rule is checked where access or jokers are granted: joker grants and planned breaks (409), and permission
+ * grants and device and group moves (422, because 409 means a revision conflict there). Of those only access that the
+ * change adds is refused, so a change never fails for access that existed before it. A break does not start while a
+ * hunter could see the participant's tracker (409), whatever gave that access.
  *
- * <p>It counts who plays now, so it holds in open sessions. The opening checks it against the links it derived (409).
+ * <p>It counts who plays now, so it holds in open sessions. The opening and every setup check it against the links
+ * they derived (409).
  */
 @Singleton
-public class GameAccessRule implements GameBindingHook {
+public class GameAccessRule {
 
     public static final Set<String> MIRROR_ONLY_TYPES = Set.of(GameJokerRepository.BREAK,
             GameJokerRepository.FAKE_PING);
-    /** Status of refused binding, permission, device and group changes. */
+    /** Status of refused permission, device and group changes. */
     public static final int REFUSED = 422;
 
     /** A change checked before it is made: new user permissions and new parents of devices and groups. */
@@ -195,8 +195,8 @@ public class GameAccessRule implements GameBindingHook {
 
     /**
      * Refuses a change after which the links the server derived itself would break the rule (409): the opening of a
-     * session, and a group that is added to an open one. In a session that is not open a joker grant always passes, so
-     * this is where a switch for real trackers and those jokers meet; the text names the switches.
+     * session, and its setup. In a session that is not open a joker grant always passes, so this is where a switch for
+     * real trackers and those jokers meet; the text names the switches.
      */
     static void checkDerived(GameTransaction transaction, long sessionId, String action) throws SQLException {
         if (!required(transaction, sessionId)) {
@@ -226,34 +226,6 @@ public class GameAccessRule implements GameBindingHook {
 
     private static jakarta.ws.rs.WebApplicationException refused(String message) {
         return new jakarta.ws.rs.WebApplicationException(message, REFUSED);
-    }
-
-    /**
-     * A binding change of a protected session must not add hunter access to a real participant tracker: a hunter's
-     * new account that sees one, or a participant's new tracker that a hunter sees (422).
-     */
-    @Override
-    public void bindingChanged(GameTransaction transaction, GameMember before, GameMember after) throws Exception {
-        if (!after.active() || Objects.equals(before.openUserId(), after.openUserId())
-                && Objects.equals(before.trackerId(), after.trackerId())) {
-            return;
-        }
-        long sessionId = after.gameSessionId();
-        if (!required(transaction, sessionId)) {
-            return;
-        }
-        List<Violation> added = new ArrayList<>();
-        for (Violation violation : violations(transaction, sessionId, Change.NONE)) {
-            if (violation.hunterMemberId() == after.id()
-                    && !Objects.equals(before.openUserId(), after.openUserId())
-                    || violation.participantMemberId() == after.id()
-                            && !Objects.equals(before.trackerId(), after.trackerId())) {
-                added.add(violation);
-            }
-        }
-        if (!added.isEmpty()) {
-            throw refused(message(transaction, sessionId, added, "The binding cannot be changed"));
-        }
     }
 
     /** Refuses a permission, device or group change that would break the rule in any protected session (422). */

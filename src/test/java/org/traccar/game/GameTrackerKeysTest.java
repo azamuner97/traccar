@@ -58,6 +58,7 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -238,6 +239,16 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
         return text("SELECT TRIM(status) FROM tc_devices WHERE id = ?", cast.devices.get(name));
     }
 
+    /** Adds a new member to the cast. */
+    private void take(String name, GameMember member) {
+        cast.members.put(name, member.id());
+        cast.devices.put(name, member.trackerId());
+    }
+
+    private String uniqueId(String name) throws Exception {
+        return text("SELECT uniqueid FROM tc_devices WHERE id = ?", cast.devices.get(name));
+    }
+
     private void assertSecret(String... secrets) {
         assertTrue(output.stream().anyMatch(line -> line.contains("****")));
         for (String secret : secrets) {
@@ -317,12 +328,8 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
         String former = key("Ben", "phone-1");
         clock.set(T0.plusMillis(60_700));
         long account = cast.account("Ben");
-        members.retire(cast.session, cast.members.get("Ben"));
-        long hunter = plan(cast.session, "hunter", "New Ben").id();
-        members.bindTracker(cast.session, hunter, device());
-        members.bindAccount(cast.session, hunter, account);
-        cast.members.put("New Ben", hunter);
-        cast.devices.put("New Ben", number("SELECT trackerid FROM tc_game_session_members WHERE id = ?", hunter));
+        setup.retire(cast.session, cast.members.get("Ben"));
+        take("New Ben", setup.add(cast.session, "hunter", "New Ben", account));
         clock.set(T0.plusSeconds(120));
         String key = key("New Ben", "phone-1");
         for (int second : List.of(0, 30, 59, 60)) {
@@ -334,7 +341,7 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
 
         // Somebody else on a member that had a key: strict.
         key("Anna", "phone-2");
-        members.bindAccount(cast.session, cast.members.get("Anna"), user());
+        setup.person(cast.session, cast.members.get("Anna"), (long) user());
         clock.set(T0.plusSeconds(180));
         assertFalse(counts("Anna", key("Anna", "phone-3"), T0.plusSeconds(179)));
     }
@@ -342,11 +349,8 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
     @Test
     void theFirstSimulationOfAPlaceholderStartsWithIt() throws Exception {
         clock.set(T0.plusSeconds(60));
-        long place = plan(cast.session, "player", "Place").id();
-        members.bindTracker(cast.session, place, device());
-        cast.members.put("Place", place);
-        cast.devices.put("Place", number("SELECT trackerid FROM tc_game_session_members WHERE id = ?", place));
-        members.unbindAccount(cast.session, cast.members.get("Carl"));
+        take("Place", setup.add(cast.session, "player", "Place", null));
+        setup.person(cast.session, cast.members.get("Carl"), null);
         clock.set(T0.plusSeconds(120));
         String key = key("Place", null);
         assertTrue(counts("Place", key, T0.plusSeconds(60)));
@@ -366,6 +370,63 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
         assertNull(online("Anna"));
         lookupFails = false;
         assertTrue(counts("Anna", key, T0));
+    }
+
+    /** The ID of a tracker is no key: it is refused, also on the connection of its phone, which goes on. */
+    @Test
+    void uploadsWithTheIdOfATrackerAreRefused() throws Exception {
+        String key = key("Anna", "phone-1");
+        assertTrue(counts("Anna", key, T0));
+        long devices = number("SELECT COUNT(*) FROM tc_devices");
+        execute("UPDATE tc_devices SET status = NULL WHERE id = ?", cast.devices.get("Anna"));
+        clearInvocations(commands);
+        received.clear();
+        output.clear();
+        for (String name : List.of("Anna", "Hugo", "Anna>hunter")) {
+            assertEquals(400, form(uniqueId(name), T0));
+            assertEquals(404, json(uniqueId(name), T0));
+            assertEquals(400, post("application/x-www-form-urlencoded", "notificationToken=stolen&id="
+                    + uniqueId(name) + "&notificationToken=stolen"));
+            assertNull(online(name));
+        }
+        assertTrue(received.isEmpty());
+        assertEquals(devices, number("SELECT COUNT(*) FROM tc_devices"));
+        verifyNoInteractions(commands);
+        // The connection log names what was sent, as for every device; the refusal names only the number.
+        List<String> refusals = output.stream().filter(line -> line.startsWith("Refused upload")).toList();
+        assertEquals(9, refusals.size());
+        assertTrue(refusals.getFirst().contains("game device " + cast.devices.get("Anna")), refusals.getFirst());
+        assertNotNull(connections.getDeviceSession(cast.devices.get("Anna")));
+        assertTrue(counts("Anna", key, T0.plusSeconds(1)));
+        assertEquals("online", online("Anna"));
+    }
+
+    @Test
+    void whatWasRecordedBeforeTheNewestResetIsDiscarded() throws Exception {
+        String anna = key("Anna", "phone-1");
+        Cast other = cast;
+        cast = openCast();
+        String elsewhere = key("Anna", "phone-2");
+        Cast playing = cast;
+        cast = other;
+
+        var resets = new GameResetService(transactions, new GameProximityService(transactions, publisher), publisher);
+        for (int second : List.of(60, 120)) {
+            clock.set(T0.plusSeconds(second).plusMillis(700));
+            resets.reset(cast.session, UUID.randomUUID().toString(), operator);
+            execute("UPDATE tc_devices SET status = NULL WHERE id = ?", cast.devices.get("Anna"));
+            assertFalse(counts("Anna", anna, T0.plusSeconds(second - 1)));
+            assertNull(online("Anna"));
+            assertTrue(counts("Anna", anna, T0.plusSeconds(second)));
+        }
+        // A key made after the reset takes what its phone stored since the reset, and nothing before.
+        clock.set(T0.plusSeconds(180));
+        String newer = key("Anna", "phone-1");
+        assertFalse(counts("Anna", newer, T0.plusSeconds(119)));
+        assertTrue(counts("Anna", newer, T0.plusSeconds(120)));
+        // Another session was not reset.
+        cast = playing;
+        assertTrue(counts("Anna", elsewhere, T0));
     }
 
     @Test
@@ -469,9 +530,9 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
         String ben = key("Ben", "phone-2");
         String carl = key("Carl", null);
         clock.advance(Duration.ofSeconds(60));
-        members.retire(cast.session, cast.members.get("Anna"));
-        members.bindAccount(cast.session, cast.members.get("Ben"), user());
-        members.bindAccount(cast.session, cast.members.get("Carl"), user());
+        setup.retire(cast.session, cast.members.get("Anna"));
+        setup.person(cast.session, cast.members.get("Ben"), (long) user());
+        setup.person(cast.session, cast.members.get("Carl"), (long) user());
         for (String name : List.of("Anna", "Ben")) {
             String key = name.equals("Anna") ? anna : ben;
             assertTrue(counts(name, key, T0.plusSeconds(60)));
@@ -479,7 +540,7 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
         }
         // The simulation of a place goes on when somebody gets it.
         assertTrue(counts("Carl", carl, T0.plusSeconds(61)));
-        members.retire(cast.session, cast.members.get("Carl"));
+        setup.retire(cast.session, cast.members.get("Carl"));
         assertFalse(counts("Carl", carl, T0.plusSeconds(61)));
     }
 
@@ -508,7 +569,7 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
     @Test
     void onlyAdministratorsReadTheUniqueIdOfATracker() throws Exception {
         var mirrors = new GameMirrorDevices(source, MainModule.provideObjectMapper());
-        members.retire(cast.session, cast.members.get("Ben"));
+        setup.retire(cast.session, cast.members.get("Ben"));
         for (String name : List.of("Anna", "Ben", "Hugo", "Anna>hunter")) {
             assertTrue(mirrors.hidden(cast.devices.get(name)), name);
         }
@@ -518,7 +579,7 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
         // The raw log of a connection carries the ID and the positions of its trackers.
         var player = mock(ConnectionManager.UpdateListener.class);
         connections.addListener(cast.account("Anna"), player);
-        assertEquals(200, form(text("SELECT uniqueid FROM tc_devices WHERE id = ?", cast.devices.get("Anna")), T0));
+        assertTrue(counts("Anna", key("Anna", "phone-1"), T0));
         verify(player, never()).onUpdateLog(any());
         var shown = org.mockito.ArgumentCaptor.forClass(org.traccar.model.Device.class);
         connections.updateDevice(true, storage.getObject(org.traccar.model.Device.class,

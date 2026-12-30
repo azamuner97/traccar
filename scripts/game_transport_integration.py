@@ -24,7 +24,7 @@ from game_sessions_integration import Game, positions_since, report_fix
 
 API_VERSION = 26
 ADMIN = (api.EMAIL, api.PASSWORD)
-HUNTERS = "the hunters"
+HUNTERS = api.GROUP_NAMES["hunter"]
 
 RULES = {
     "publicTransport": {"active": True, "limit": "stations", "player_amount": 6, "supporter_amount": 6,
@@ -220,11 +220,11 @@ class Transport(Game):
         """Uploads a new real position of the person's tracker, without waiting until it is stored; returns its
         latitude."""
         self.latitude[who] = round(self.latitude[who] + 0.001, 6)
-        api.upload(self.trackers[who]["uniqueId"], self.latitude[who], 8.3)
+        api.upload(self.member_id(who), self.latitude[who], 8.3)
         return self.latitude[who]
 
     def mirrored(self, who, since):
-        return positions_since(self.mirrors[who]["id"], since)
+        return positions_since(self.mirrors[who], since)
 
     def assert_sends(self, who):
         since = datetime.now(timezone.utc) - timedelta(seconds=2)
@@ -236,7 +236,7 @@ class Transport(Game):
         since = datetime.now(timezone.utc) - timedelta(seconds=2)
         self.latitude[who] = round(self.latitude[who] + 0.001, 6)
         latitude = self.latitude[who]
-        report_fix(self.trackers[who], latitude, 8.3)
+        report_fix(self.members[who], latitude, 8.3)
         time.sleep(2.5)
         received = self.mirrored(who, since)
         assert all(item["latitude"] != latitude for item in received), (who, latitude, received)
@@ -317,7 +317,7 @@ def audit_start(game):
     latest = {who: game.move(who) for who in ("anna", "ben", "sue")}
     for who, latitude in latest.items():
         poll(lambda: [item["latitude"] for item in api.request(
-            "GET", f"/positions?deviceId={game.trackers[who]['id']}")][-1:] == [latitude],
+            "GET", f"/positions?deviceId={game.members[who]['trackerId']}")][-1:] == [latitude],
             f"{who}'s first position was not stored", seconds=15)
     document = game.own("anna")
     assert document["running"] is True and document["role"] == "player", document
@@ -901,8 +901,8 @@ def main():
               "operator entries with preview and revisions, late, slow and repeated taps, refusals, reminders, reset, "
               "what each role reads, log events and the server's alerts.")
     finally:
-        fixtures.remove()
         api.delete_game_sessions()
+        fixtures.remove()
         api.release_controller()
         api.delete_admin(admin_id)
 

@@ -33,7 +33,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override
@@ -71,10 +71,10 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         GameMember hunter2 = bound(session, GameMember.HUNTER);
         for (GameMember member : List.of(anna, ben, sue)) {
             for (String role : List.of(GameMember.HUNTER, GameMember.PLAYER, GameMember.SUPPORTER)) {
-                resources.addMirror(session, device(), member.id(), role, null);
+                setup.mirror(session, device(), member.id(), role, null);
             }
             for (GameMember source : List.of(hunter, hunter2)) {
-                resources.addMirror(session, device(), source.id(), null, member.id());
+                setup.mirror(session, device(), source.id(), null, member.id());
             }
         }
         return new Game(session, anna, ben, sue, hunter, hunter2);
@@ -326,7 +326,7 @@ public abstract class GameOneOffPingTest extends GameTestBase {
         var mirror = resources.mirrors(game.session()).stream()
                 .filter(item -> item.sourceMemberId() == sue.id()
                         && GameMember.PLAYER.equals(item.destinationRole())).findFirst().orElseThrow();
-        resources.retire(GameResource.Kind.MIRROR, game.session(), mirror.id());
+        setup.retiring(GameResource.Kind.MIRROR, game.session(), mirror.id());
         var failed = deliver(game, manual(sue, List.of("hunters", "players"))).pings().getFirst();
         assertEquals(GamePingEngine.FAILED, failed.status());
         assertEquals(GamePingEngine.NO_MIRROR, failed.reason());

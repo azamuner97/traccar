@@ -114,7 +114,7 @@ public abstract class GamePlayingFieldsTest extends GameTestBase {
                 json("{\"local_tz\": \"Europe/Zurich\", \"game_settings\": {}}")).id());
         for (var group : Map.of("player", "Anarchist:in", "supporter", "Unterstützer:in", "hunter", "Tschugger")
                 .entrySet()) {
-            resources.addGroup(session, insert("INSERT INTO tc_groups (name) VALUES (?)", group.getValue()),
+            setup.group(session, insert("INSERT INTO tc_groups (name) VALUES (?)", group.getValue()),
                     group.getKey(), null);
         }
         if (running != Running.NEVER_STARTED) {
@@ -145,8 +145,8 @@ public abstract class GamePlayingFieldsTest extends GameTestBase {
     }
 
     private GameMember member(long session, String role, String name) throws Exception {
-        GameMember member = members.bindAccount(session, plan(session, role, name).id(), user());
-        return GameMember.SPECTATOR.equals(role) ? member : members.bindTracker(session, member.id(), device());
+        GameMember member = setup.account(session, plan(session, role, name).id(), user());
+        return GameMember.SPECTATOR.equals(role) ? member : setup.tracker(session, member.id(), device());
     }
 
     /** Starts the game execution as the server does; a second call is a restart of the server. */
@@ -948,24 +948,23 @@ public abstract class GamePlayingFieldsTest extends GameTestBase {
 
         long account = game.anna().userId();
         long tracker = game.anna().trackerId();
-        members.bindAccount(game.session(), game.anna().id(), user());
-        members.bindTracker(game.session(), game.anna().id(), device());
+        setup.person(game.session(), game.anna().id(), (long) user());
+        replacedTracker(game.session(), game.anna());
         assertLinks(game, shown, "Anna Ben Dora Sam", "");
         assertLinks(game, active, "Anna Ben Dora Sam", "Anna Ben Dora");
         assertEquals(0, number("SELECT COUNT(*) FROM tc_user_geofence WHERE userid = ?", account));
         assertEquals(0, number("SELECT COUNT(*) FROM tc_device_geofence WHERE deviceid = ?", tracker));
 
-        members.unbindTracker(game.session(), game.anna().id());
-        members.unbindAccount(game.session(), game.anna().id());
+        setup.person(game.session(), game.anna().id(), null);
         GameMember ben = game.ben();
-        members.retire(game.session(), ben.id());
+        setup.retire(game.session(), ben.id());
         assertLinks(game, shown, "Dora Sam", "");
-        assertLinks(game, active, "Dora Sam", "Dora");
+        assertLinks(game, active, "Dora Sam", "Anna Dora");
         assertEquals(0, number("SELECT COUNT(*) FROM tc_user_geofence WHERE userid = ?", ben.userId()));
         assertEquals(0, number("SELECT COUNT(*) FROM tc_device_geofence WHERE deviceid = ?", ben.trackerId()));
         // A retired member gets neither a link nor a message from a later change.
         change(game, shown, "active");
-        assertLinks(game, shown, "Dora Sam", "Dora");
+        assertLinks(game, shown, "Dora Sam", "Anna Dora");
         assertLinks(game, active, "", "");
         assertEquals(Set.of("Dora"), told(game).keySet());
     }
@@ -1071,7 +1070,8 @@ public abstract class GamePlayingFieldsTest extends GameTestBase {
         GamePublisher server = new GameServerPublisher(transactions, cache, mock(ConnectionManager.class),
                 mock(GamePushOutbox.class));
         var fields = new GamePlayingFieldService(transactions, server);
-        var binding = new GameMemberService(transactions, Set.of(new GamePlayingFieldLinks(server)), server);
+        var binding = new GameSetupFixture(transactions, new GameMemberService(transactions,
+                Set.of(new GamePlayingFieldLinks(server)), server), server);
         Game game = game();
         long tracker = game.anna().trackerId();
         cache.addDevice(tracker, this);
@@ -1087,7 +1087,7 @@ public abstract class GamePlayingFieldsTest extends GameTestBase {
 
         long replacement = device();
         cache.addDevice(replacement, this);
-        binding.bindTracker(game.session(), game.anna().id(), replacement);
+        binding.tracker(game.session(), game.anna().id(), replacement);
         assertEquals(List.of(), evaluated(cache, tracker));
         assertEquals(List.of(square(48)), evaluated(cache, replacement));
 

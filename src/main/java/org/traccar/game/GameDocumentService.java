@@ -18,11 +18,10 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Revisioned documents of a session that only operators read: generated credentials (encrypted with the server's
- * key) and component checkpoints.
+ * The component checkpoints of a session: revisioned documents that only operators read.
  *
  * <p>Every write names the revision it was based on (0 for a document that does not exist yet). Retrying the write
- * that already succeeded (expected revision + 1, identical content) answers the current revision; any other
+ * that already succeeded (expected revision + 1, identical content) answers the stored checkpoint; any other
  * mismatch answers 409. Checkpoints hold internal recovery information only: losing them changes no game outcome
  * (plan §2.1), so they may also be deleted.
  */
@@ -31,23 +30,17 @@ public class GameDocumentService {
 
     public static final int MAX_DOCUMENT_LENGTH = 8 * 1024 * 1024;
 
-    public record Document(long revision, JsonNode document) {
-    }
-
     public record Checkpoint(String component, int schemaVersion, long revision, JsonNode document,
                              Instant updatedAt) {
     }
 
     private final GameTransactions transactions;
     private final ObjectMapper objectMapper;
-    private final GameCredentialCipher cipher;
 
     @Inject
-    public GameDocumentService(GameTransactions transactions, ObjectMapper objectMapper,
-                               GameCredentialCipher cipher) {
+    public GameDocumentService(GameTransactions transactions, ObjectMapper objectMapper) {
         this.transactions = transactions;
         this.objectMapper = objectMapper;
-        this.cipher = cipher;
     }
 
     /** Serializes a JSON object document, refusing anything else and documents over the size limit. */
@@ -66,38 +59,6 @@ public class GameDocumentService {
         if (GameSessionRepository.find(transaction, sessionId).isEmpty()) {
             throw GameErrors.notFound("Game session not found");
         }
-    }
-
-    // Credentials -------------------------------------------------------------------------------------------
-
-    /** The decrypted credentials document; 503 when the server's key is missing or wrong. */
-    public Document credentials(long sessionId) throws Exception {
-        return transactions.read(transaction -> {
-            sessionExists(transaction, sessionId);
-            Optional<GameDocumentRepository.Stored> stored = GameDocumentRepository.credentials(transaction, sessionId);
-            return stored.isEmpty() ? new Document(0, JsonNodeFactory.instance.objectNode())
-                    : new Document(stored.get().revision(),
-                            objectMapper.readTree(cipher.decrypt(stored.get().text())));
-        });
-    }
-
-    public long updateCredentials(long sessionId, long expectedRevision, JsonNode credentials) throws Exception {
-        String serialized = serialize(objectMapper, credentials, "Credentials");
-        return transactions.write(transaction -> {
-            transaction.lockSession(sessionId);
-            Optional<GameDocumentRepository.Stored> stored = GameDocumentRepository.credentials(transaction, sessionId);
-            long current = stored.map(GameDocumentRepository.Stored::revision).orElse(0L);
-            if (expectedRevision != current) {
-                if (expectedRevision + 1 == current
-                        && objectMapper.readTree(cipher.decrypt(stored.get().text())).equals(credentials)) {
-                    return current;
-                }
-                throw GameErrors.revisionConflict("Credentials", current);
-            }
-            GameDocumentRepository.putCredentials(transaction, sessionId, current + 1, cipher.encrypt(serialized));
-            transaction.bumpSession();
-            return current + 1;
-        });
     }
 
     // Checkpoints -------------------------------------------------------------------------------------------

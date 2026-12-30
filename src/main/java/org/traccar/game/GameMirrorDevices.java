@@ -21,13 +21,12 @@ import java.util.Set;
 import java.util.function.UnaryOperator;
 
 /**
- * Tells which Traccar devices are mirrors. Only the ping engine writes positions of a mirror, so the tracker
- * protocols refuse it, and its {@code uniqueId}, which contains the real tracker's, is shown to administrators only,
- * as is that of the members' trackers, retired members included.
+ * Tells which Traccar devices are mirrors, and which are trackers of members, retired ones included. Only the game
+ * writes positions of a mirror, and a tracker takes only uploads with a key, so the tracker protocols refuse the
+ * {@code uniqueId} of both, and only administrators are shown it.
  *
- * <p>A device is a mirror when a session has a mirror row for it, or when it has the attribute {@link #MARKER}. The
- * Tool creates every mirror with that attribute and adds the row later, so the attribute protects a mirror that has
- * no row.
+ * <p>A device is a mirror when a session has a mirror row for it, or when it has the attribute {@link #MARKER}, which
+ * every mirror gets when it is created and which goes on protecting one without a row.
  *
  * <p>Answers come from the database (one lookup by the device's ID) instead of a cache, so a device that becomes a
  * mirror, or stops being one, is judged correctly from the commit on.

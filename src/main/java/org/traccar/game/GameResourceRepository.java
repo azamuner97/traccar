@@ -22,14 +22,14 @@ public final class GameResourceRepository {
     private GameResourceRepository() {
     }
 
-    /** The row table, its Traccar ID column, and the Traccar table that column references. */
-    private record Table(String name, String column, String traccarTable) {
+    /** The row table and its Traccar ID column. */
+    private record Table(String name, String column) {
     }
 
     private static Table table(GameResource.Kind kind) {
         return switch (kind) {
-            case MIRROR -> new Table("tc_game_mirrors", "deviceid", "tc_devices");
-            case GROUP -> new Table("tc_game_session_groups", "groupid", "tc_groups");
+            case MIRROR -> new Table("tc_game_mirrors", "deviceid");
+            case GROUP -> new Table("tc_game_session_groups", "groupid");
         };
     }
 
@@ -48,28 +48,6 @@ public final class GameResourceRepository {
 
     // Any kind ----------------------------------------------------------------------------------------------
 
-    public static Optional<? extends GameResource> find(
-            GameTransaction transaction, GameResource.Kind kind, long sessionId, long id) throws SQLException {
-        String where = " WHERE gamesessionid = ? AND id = ?";
-        return switch (kind) {
-            case MIRROR -> transaction.first(MIRRORS + where, GameResourceRepository::mirror, sessionId, id);
-            case GROUP -> transaction.first(GROUPS + where, GameResourceRepository::group, sessionId, id);
-        };
-    }
-
-    /** The session row that owns a Traccar resource, in any session. */
-    public static Optional<Long> owner(GameTransaction transaction, GameResource.Kind kind, long resourceId)
-            throws SQLException {
-        Table table = table(kind);
-        return transaction.first("SELECT gamesessionid FROM " + table.name() + " WHERE " + table.column() + " = ?",
-                rows -> rows.getLong(1), resourceId);
-    }
-
-    public static boolean traccarExists(GameTransaction transaction, GameResource.Kind kind, long resourceId)
-            throws SQLException {
-        return transaction.exists("SELECT 1 FROM " + table(kind).traccarTable() + " WHERE id = ?", resourceId);
-    }
-
     public static void setState(GameTransaction transaction, GameResource.Kind kind, long sessionId, long id,
                                 String state) throws SQLException {
         transaction.update("UPDATE " + table(kind).name() + " SET state = ? WHERE gamesessionid = ? AND id = ?",
@@ -83,23 +61,11 @@ public final class GameResourceRepository {
                 + " WHERE gamesessionid = ? AND id = ?", resourceId, sessionId, id);
     }
 
-    public static void delete(GameTransaction transaction, GameResource.Kind kind, long sessionId, long id)
-            throws SQLException {
-        transaction.update("DELETE FROM " + table(kind).name() + " WHERE gamesessionid = ? AND id = ?",
-                sessionId, id);
-    }
-
     // Mirrors -----------------------------------------------------------------------------------------------
 
     public static List<GameResource.Mirror> mirrors(GameTransaction transaction, long sessionId) throws SQLException {
         return transaction.list(MIRRORS + " WHERE gamesessionid = ? ORDER BY id", GameResourceRepository::mirror,
                 sessionId);
-    }
-
-    /** The mirror row of a device, in any session. */
-    public static Optional<GameResource.Mirror> mirrorByDevice(GameTransaction transaction, long deviceId)
-            throws SQLException {
-        return transaction.first(MIRRORS + " WHERE deviceid = ?", GameResourceRepository::mirror, deviceId);
     }
 
     /** The mirror of a route: a source member to a role, or to one member. */

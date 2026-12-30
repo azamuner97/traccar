@@ -58,7 +58,7 @@ public abstract class GameSentPositionTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override
@@ -100,10 +100,10 @@ public abstract class GameSentPositionTest extends GameTestBase {
                 bound(session, GameMember.SPECTATOR));
         for (GameMember member : game.participants()) {
             for (String role : List.of(GameMember.HUNTER, GameMember.PLAYER, GameMember.SUPPORTER)) {
-                resources.addMirror(session, device(), member.id(), role, null);
+                setup.mirror(session, device(), member.id(), role, null);
             }
             for (GameMember hunter : List.of(game.hunter(), game.hunter2())) {
-                resources.addMirror(session, device(), hunter.id(), null, member.id());
+                setup.mirror(session, device(), hunter.id(), null, member.id());
             }
             trackerPosition(member.trackerId(), 47.0, 8.0, T0.minusSeconds(5));
         }
@@ -831,10 +831,10 @@ public abstract class GameSentPositionTest extends GameTestBase {
         send(game, manual(anna, ALL));
         assertEquals(1, own(anna).entries().size());
         long account = anna.userId();
-        members.retire(game.session(), anna.id());
+        setup.retire(game.session(), anna.id());
         assertEquals(403, status(() -> sent.sent(account, null, null)));
         GameMember planned = plan(game.session(), GameMember.SUPPORTER);
-        GameMember changed = members.bindAccount(game.session(), planned.id(), account);
+        GameMember changed = setup.account(game.session(), planned.id(), account);
         assertEquals(List.of(), own(changed).entries());
         assertEquals(List.of(), own(changed).latest());
         assertEquals(List.of(), track(changed));

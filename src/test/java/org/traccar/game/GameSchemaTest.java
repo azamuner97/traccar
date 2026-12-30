@@ -27,11 +27,11 @@ public abstract class GameSchemaTest {
 
     private static final Instant T0 = Instant.parse("2026-01-15T12:00:00Z");
     private static final List<String> ACTIVE_TABLES = List.of(
-            "tc_game_sessions", "tc_game_session_settings", "tc_game_session_credentials",
-            "tc_game_session_checkpoints", "tc_game_session_logs", "tc_game_controller_history",
+            "tc_game_sessions", "tc_game_session_settings", "tc_game_session_checkpoints", "tc_game_session_logs",
+            "tc_game_controller_history",
             "tc_game_session_members", "tc_game_mirrors", "tc_game_session_groups", "tc_game_playing_fields",
             "tc_game_tracker_keys", "tc_game_app_status", "tc_game_resets",
-            "tc_game_device_lists", "tc_game_timetables", "tc_game_timetable_entries",
+            "tc_game_timetables", "tc_game_timetable_entries",
             "tc_game_timetable_slots", "tc_game_timetable_participants", "tc_game_timetable_changes",
             "tc_game_requests",
             "tc_game_jokers", "tc_game_joker_pools", "tc_game_joker_reservations", "tc_game_joker_ledger",
@@ -1042,6 +1042,29 @@ public abstract class GameSchemaTest {
             assertEquals(311, number(connection, links, "open", "player"));
             // Two operators and two accounts outside the game keep all, one player keeps one device and one all.
             assertEquals(4 * 3 + 1 + 3 + 2, number(connection, "SELECT COUNT(*) FROM tc_user_device"));
+        }
+    }
+
+    /** Device lists and passwords of the Tool go with the upgrade, their sessions stay and can be deleted. */
+    @Test
+    void theUpgradeDropsDeviceListsAndCredentials() throws Exception {
+        DataSource database = emptyDatabase();
+        GameSchemaFixture.gameBefore(database, "tc_game_device_lists-drop");
+        List<String> dropped = List.of("tc_game_device_lists", "tc_game_session_credentials");
+        long session;
+        try (Connection connection = database.getConnection()) {
+            session = session(connection);
+            execute(connection, "INSERT INTO tc_game_device_lists (gamesessionid, revision, data, updatedat)"
+                    + " VALUES (?, 1, '{}', ?)", session, T0);
+            execute(connection, "INSERT INTO tc_game_session_credentials (gamesessionid, revision, ciphertext)"
+                    + " VALUES (?, 1, 'x')", session);
+        }
+        GameSchemaFixture.apply(database, GameSchemaFixture.MASTER);
+        try (Connection connection = database.getConnection()) {
+            for (String table : dropped) {
+                assertThrows(SQLException.class, () -> number(connection, "SELECT COUNT(*) FROM " + table), table);
+            }
+            assertEquals(1, execute(connection, "DELETE FROM tc_game_sessions WHERE id = ?", session));
         }
     }
 

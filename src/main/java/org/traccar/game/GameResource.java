@@ -9,23 +9,19 @@ package org.traccar.game;
 /**
  * A Traccar resource that a game session owns: a mirror device or a group (plan §1).
  *
- * <p>A row is {@code active} while the game uses it and {@code retiring} after the game stopped using it and before
- * cleanup removed it. Both states keep the Traccar resource owned. The Traccar ID is null after the resource was
- * deleted in Traccar ({@code ON DELETE SET NULL}).
+ * <p>A row is {@code active} while the game uses it. A session set up before the server did it can have rows in the
+ * state {@code retiring}: they still own the Traccar resource, but nobody sees it, until the next setup takes them
+ * into use again. The Traccar ID is null after the resource was deleted in Traccar ({@code ON DELETE SET NULL}).
  */
 public sealed interface GameResource permits GameResource.Mirror, GameResource.Group {
 
     String ACTIVE = "active";
-    String RETIRING = "retiring";
 
     enum Kind { MIRROR, GROUP }
 
     long id();
 
     long gameSessionId();
-
-    /** The Traccar device or group ID. */
-    Long resourceId();
 
     String state();
 
@@ -40,11 +36,6 @@ public sealed interface GameResource permits GameResource.Mirror, GameResource.G
                   Long destinationMemberId, String state) implements GameResource {
 
         @Override
-        public Long resourceId() {
-            return deviceId;
-        }
-
-        @Override
         public Kind kind() {
             return Kind.MIRROR;
         }
@@ -53,11 +44,6 @@ public sealed interface GameResource permits GameResource.Mirror, GameResource.G
     /** A Traccar group with its purpose; per-member purposes name the member. */
     record Group(long id, long gameSessionId, Long groupId, String purpose, Long memberId, String state)
             implements GameResource {
-
-        @Override
-        public Long resourceId() {
-            return groupId;
-        }
 
         @Override
         public Kind kind() {

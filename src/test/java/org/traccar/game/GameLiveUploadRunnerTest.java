@@ -37,7 +37,7 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override
@@ -80,10 +80,10 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
         GameMember hunter2 = bound(session, GameMember.HUNTER);
         for (GameMember member : List.of(anna, ben, sue)) {
             for (String role : List.of(GameMember.HUNTER, GameMember.PLAYER, GameMember.SUPPORTER)) {
-                resources.addMirror(session, device(), member.id(), role, null);
+                setup.mirror(session, device(), member.id(), role, null);
             }
             for (GameMember source : List.of(hunter, hunter2)) {
-                resources.addMirror(session, device(), source.id(), null, member.id());
+                setup.mirror(session, device(), source.id(), null, member.id());
             }
         }
         return new Game(session, anna, ben, sue, hunter, hunter2);
@@ -392,7 +392,7 @@ public abstract class GameLiveUploadRunnerTest extends GameTestBase {
                 .get("endReason").asText());
 
         // A retirement ends them too.
-        members.retire(game.session(), game.sue().id());
+        setup.retire(game.session(), game.sue().id());
         assertEquals(GameLiveEvents.RETIRED, upload(game, sueLive).endReason());
         assertEquals(GameLiveEvents.RETIRED, upload(game, sueRelay).endReason());
 

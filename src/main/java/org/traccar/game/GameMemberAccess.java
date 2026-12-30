@@ -46,30 +46,12 @@ import java.util.TreeSet;
 final class GameMemberAccess {
 
     /** What belonged to the session until this change: its links go. */
-    record Former(Set<Long> accounts, Set<Long> devices, Set<Long> groups) {
+    record Former(Set<Long> accounts, Set<Long> devices) {
 
-        static final Former NONE = new Former(Set.of(), Set.of(), Set.of());
+        static final Former NONE = new Former(Set.of(), Set.of());
 
         static Former accounts(Set<Long> accounts) {
-            return new Former(accounts, Set.of(), Set.of());
-        }
-
-        /** The account and the tracker that a member had and does not have any more. */
-        static Former of(GameMember before, GameMember after) {
-            // Not openUserId: an account that never played can have links that somebody else made.
-            return new Former(gone(before.userId(), after.userId()), gone(before.trackerId(), after.trackerId()),
-                    Set.of());
-        }
-
-        /** The device or group of a resource row that was replaced. */
-        static Former of(GameResource resource) {
-            Set<Long> ids = resource.resourceId() == null ? Set.of() : Set.of(resource.resourceId());
-            return resource.kind() == GameResource.Kind.MIRROR ? new Former(Set.of(), ids, Set.of())
-                    : new Former(Set.of(), Set.of(), ids);
-        }
-
-        private static Set<Long> gone(Long before, Long after) {
-            return before == null || before.equals(after) ? Set.of() : Set.of(before);
+            return new Former(accounts, Set.of());
         }
     }
 
@@ -260,10 +242,8 @@ final class GameMemberAccess {
         Set<Long> devices = new HashSet<>(former.devices());
         access.members.stream().map(GameMember::trackerId).filter(Objects::nonNull).forEach(devices::add);
         access.mirrors.stream().map(GameResource.Mirror::deviceId).filter(Objects::nonNull).forEach(devices::add);
-        Set<Long> sessionGroups = new HashSet<>();
-        access.groups.stream().map(GameResource.Group::groupId).filter(Objects::nonNull).forEach(sessionGroups::add);
-        Set<Long> groups = new HashSet<>(former.groups());
-        groups.addAll(sessionGroups);
+        Set<Long> groups = new HashSet<>();
+        access.groups.stream().map(GameResource.Group::groupId).filter(Objects::nonNull).forEach(groups::add);
 
         Set<Long> retired = access.retiredDevices();
         Set<Long> ungrouped = ungroup(transaction, retired);
@@ -281,7 +261,7 @@ final class GameMemberAccess {
         for (long account : accounts) {
             Set<Long> stored = storedGroups.getOrDefault(account, Set.of());
             if (administrators.contains(account)) {
-                write(transaction, Property.GROUP, account, stored, sessionGroups, sessionGroups, changed);
+                write(transaction, Property.GROUP, account, stored, groups, groups, changed);
                 write(transaction, Property.DEVICE, account, storedDevices.getOrDefault(account, Set.of()),
                         retired, retired, changed);
                 continue;

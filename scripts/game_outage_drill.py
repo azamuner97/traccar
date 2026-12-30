@@ -87,18 +87,14 @@ def main(tool_source, gap):
             raise RuntimeError("Another Tool controls the development server; release control before the drill.")
         api.CONTROLLER["epoch"] = snapshot.epoch
         session_id = api.create_game_session("drill", {"pings_per_speedhunt": 1, "break_duration_minutes": 0.25})
-        members, credentials, trackers = {}, {}, {}
+        credentials, people = {}, []
         for key, role in (("anna", "player"), ("ben", "player"), ("hunter", "hunter")):
-            members[key] = api.plan(session_id, role, key)
-            user, credentials[key] = fixtures.account("d-" + api.PREFIX[-16:] + "-" + key, readonly=True)
-            api.bind_account(session_id, members[key]["id"], user["id"])
-            trackers[key] = fixtures.device(api.PREFIX + "-" + key)
-            members[key] = api.bind_tracker(session_id, members[key]["id"], trackers[key]["id"])
+            user, credentials[key] = fixtures.person("d-" + api.PREFIX[-16:] + "-" + key)
+            people.append((role, key, user["id"]))
+        members = dict(zip(credentials, api.add_members(session_id, *people)))
         # Anna's hunters' mirror and the hunter's mirror relayed to Ben.
-        to_hunters = fixtures.device(api.PREFIX + "-anna-to-hunters", attributes={"traccarToolMirror": True})
-        api.add_mirror(session_id, to_hunters["id"], members["anna"]["id"], destination_role="hunter")
-        to_ben = fixtures.device(api.PREFIX + "-hunter-to-ben", attributes={"traccarToolMirror": True})
-        api.add_mirror(session_id, to_ben["id"], members["hunter"]["id"], destination_member_id=members["ben"]["id"])
+        to_hunters = api.copy_of(session_id, members["anna"]["id"], role="hunter")
+        to_ben = api.copy_of(session_id, members["hunter"]["id"], member_id=members["ben"]["id"])
         for member_id, joker in ((None, "speedhunt"), (members["ben"]["id"], "hunterPositions"),
                                  (members["ben"]["id"], "break")):
             api.request("POST", f"/game-sessions/{session_id}/jokers/change", {
@@ -144,10 +140,10 @@ def main(tool_source, gap):
         dropped = time.monotonic()
         gap_started = datetime.now(timezone.utc)
         api.CONTROLLER["epoch"] = None
-        api.upload(trackers["anna"]["uniqueId"], 47.01, 8.01)
-        api.upload(trackers["hunter"]["uniqueId"], 47.11, 8.11)
+        api.upload(members["anna"]["id"], 47.01, 8.01)
+        api.upload(members["hunter"]["id"], 47.11, 8.11)
         time.sleep(15)
-        api.upload(trackers["anna"]["uniqueId"], 47.02, 8.02)
+        api.upload(members["anna"]["id"], 47.02, 8.02)
         time.sleep(17)
         assert api.request("GET", "/game-controller")["active"] is False
         assert api.request("GET", f"/game-sessions/{session_id}/state")["state"] == "running"
@@ -183,11 +179,11 @@ def main(tool_source, gap):
         def positions(device_id, since):
             return api.request("GET", f"/positions?deviceId={device_id}&from={api.iso(since)}"
                                       f"&to={api.iso(minutes=1)}")
-        shared = positions(to_hunters["id"], gap_started)
+        shared = positions(to_hunters, gap_started)
         assert [item["latitude"] for item in shared][:1] == [47.01] and shared[-1]["latitude"] == 47.02, shared
         assert len(shared) >= 5, len(shared)
         # A relayed position keeps the hunter's own fix time (whole seconds), sent at the start of the gap.
-        relayed = positions(to_ben["id"], gap_started - timedelta(seconds=5))
+        relayed = positions(to_ben, gap_started - timedelta(seconds=5))
         assert relayed and all(item["latitude"] == 47.11 for item in relayed), relayed
         status = api.request("GET", "/game-status", credentials=credentials["hunter"])["status"]
         anna = next(item for item in status["participants"] if item["memberId"] == members["anna"]["id"])
@@ -262,8 +258,8 @@ def main(tool_source, gap):
                     api.request("PUT", f"/game-sessions/{session_id}/state", {"state": "stopped"}, epoch=False)
             except Exception as error:  # noqa: BLE001 - cleanup continues
                 print(f"Stopping the drill game failed: {error}")
-        fixtures.remove()
         api.delete_game_sessions()
+        fixtures.remove()
         lease.release()
         api.CONTROLLER["epoch"] = None
         api.delete_admin(admin_id)

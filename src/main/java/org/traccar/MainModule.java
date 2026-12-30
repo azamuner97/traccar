@@ -30,7 +30,6 @@ import io.netty.util.HashedWheelTimer;
 import io.netty.util.Timer;
 import org.apache.velocity.app.VelocityEngine;
 import org.glassfish.jersey.client.ClientProperties;
-import org.traccar.game.GameAccessRule;
 import org.traccar.game.GameBindingHook;
 import org.traccar.game.GamePlanInvalidation;
 import org.traccar.game.GamePlayingFieldLinks;
@@ -147,7 +146,6 @@ public class MainModule extends AbstractModule {
         bind(GamePublisher.class).to(GameServerPublisher.class);
         Multibinder<GameBindingHook> gameBindingHooks = Multibinder.newSetBinder(binder(), GameBindingHook.class);
         gameBindingHooks.addBinding().to(GamePlanInvalidation.class);
-        gameBindingHooks.addBinding().to(GameAccessRule.class);
         gameBindingHooks.addBinding().to(GamePlayingFieldLinks.class);
         gameBindingHooks.addBinding().to(GameTrackerKeys.class);
     }

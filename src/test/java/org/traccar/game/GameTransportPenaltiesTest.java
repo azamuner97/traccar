@@ -115,7 +115,7 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
                 named(session, GameMember.HUNTER, "Hugo"), named(session, GameMember.SPECTATOR, "Sam"));
         for (GameMember member : List.of(game.anna(), game.ben(), game.carl())) {
             for (String role : List.of(GameMember.HUNTER, GameMember.PLAYER)) {
-                resources.addMirror(session, device(), member.id(), role, null);
+                setup.mirror(session, device(), member.id(), role, null);
             }
             trackerPosition(member.trackerId(), 46.0, 7.0, clock.instant());
         }
@@ -126,8 +126,8 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
 
     private GameMember named(long session, String role, String name) throws Exception {
         GameMember member = plan(session, role, name);
-        member = members.bindAccount(session, member.id(), user());
-        return GameMember.SPECTATOR.equals(role) ? member : members.bindTracker(session, member.id(), device());
+        member = setup.account(session, member.id(), user());
+        return GameMember.SPECTATOR.equals(role) ? member : setup.tracker(session, member.id(), device());
     }
 
     /** Starts the game execution as the server does; a second call is a restart of the server. */
@@ -1265,7 +1265,7 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
         long ride = enter(game.anna(), PT, 10);
         seconds(1);
         publisher.clear();
-        members.retire(game.session(), game.anna().id());
+        setup.retire(game.session(), game.anna().id());
         assertEquals(List.of(GameTransport.WITHDRAWN, PENALIZED), violations(game).stream()
                 .map(GameTransport.Violation::state).toList());
         assertEquals(clock.instant(), entry(game, ride).leftAt());
@@ -1592,7 +1592,7 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
         assertEquals(0, restarted.markInterrupted());
         assertEquals(0, restarted.sendQueued());
         // Hunters and spectators get theirs with the first position; members without an account get none.
-        members.unbindAccount(game.session(), game.spectator().id());
+        setup.person(game.session(), game.spectator().id(), null);
         publisher.clear();
         seconds(1);
         assertEquals(1, publisher.pushes.size());
@@ -1603,7 +1603,7 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
     void aNameThatTwoPeopleShareIsShownWithItsGroup() throws Exception {
         Game game = game();
         GameMember twin = named(game.session(), GameMember.SUPPORTER, "anna");
-        resources.addMirror(game.session(), device(), twin.id(), GameMember.HUNTER, null);
+        setup.mirror(game.session(), device(), twin.id(), GameMember.HUNTER, null);
         trackerPosition(twin.trackerId(), 46.0, 7.0, clock.instant());
         enter(game.anna(), PT, 10);
         enter(twin, PT, 10);

@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -162,13 +163,12 @@ public abstract class GamePhasesTest extends GameCastTestBase {
         assertEquals(first.session, statuses.status(first.account("Anna")).gameSessionId());
         assertMarkers();
 
-        // The same when a binding of an open session would bring somebody from another one.
+        // The same when the setup of an open session would bring somebody from another one.
         phases.close(first.session, operator);
         phases.open(second.session, operator);
         assertEquals(second.session, statuses.status(first.account("Anna")).gameSessionId());
         Cast third = openCast();
-        answer = refused(409, () -> members.bindAccount(third.session, third.members.get("Ben"),
-                first.account("Anna")));
+        answer = refused(409, () -> setup.person(third.session, third.members.get("Ben"), first.account("Anna")));
         assertEquals("peopleInOtherSession", answer.get("code").asText());
         assertEquals("Anna A", answer.path("people").path(0).path("name").asText());
         assertEquals(third.account("Ben"), members.get(third.session, third.members.get("Ben")).userId());
@@ -219,7 +219,7 @@ public abstract class GamePhasesTest extends GameCastTestBase {
                 refused(403, () -> statuses.status(anna)).get("sessionName").asText());
         // A person who left an open session is in none.
         phases.open(next.session, operator);
-        members.unbindAccount(next.session, next.members.get("Anna"));
+        setup.person(next.session, next.members.get("Anna"), null);
         assertEquals(stranger, refused(403, () -> statuses.status(anna)));
     }
 
@@ -230,20 +230,20 @@ public abstract class GamePhasesTest extends GameCastTestBase {
         execute("UPDATE tc_users SET name = 'First' WHERE id = ?", cast.account("Ben"));
         int second = user();
         execute("UPDATE tc_users SET name = 'Second' WHERE id = ?", second);
-        members.unbindAccount(cast.session, ben);
-        members.bindAccount(cast.session, ben, cast.account("Ben"));
+        setup.person(cast.session, ben, null);
+        setup.account(cast.session, ben, cast.account("Ben"));
         assertEquals(0, number("SELECT COUNT(*) FROM tc_game_member_accounts WHERE memberid = ?", ben));
 
         phases.open(cast.session, operator);
         clock.advance(Duration.ofMinutes(1));
-        members.bindAccount(cast.session, ben, second);
+        setup.account(cast.session, ben, second);
         assertMarkers();
         clock.advance(Duration.ofMinutes(1));
         phases.close(cast.session, operator);
         clock.advance(Duration.ofMinutes(1));
         phases.open(cast.session, operator);
         clock.advance(Duration.ofMinutes(1));
-        members.retire(cast.session, ben);
+        setup.retire(cast.session, ben);
         assertMarkers();
         phases.close(cast.session, operator);
         phases.open(cast.session, operator);
@@ -263,7 +263,7 @@ public abstract class GamePhasesTest extends GameCastTestBase {
     void anAccountDeletedInTraccarLeavesNoOpenHistoryRowAtTheNextChange() throws Exception {
         Cast cast = openCast();
         execute("DELETE FROM tc_users WHERE id = ?", cast.account("Ben"));
-        members.bindAccount(cast.session, cast.members.get("Ben"), user());
+        setup.account(cast.session, cast.members.get("Ben"), user());
         assertMarkers();
     }
 
@@ -273,11 +273,11 @@ public abstract class GamePhasesTest extends GameCastTestBase {
         assertEquals(2, statuses.status(cast.account("Sue")).number());
         assertEquals(4, ((GameStatus.SpectatorView) statuses.status(cast.account("Sue")).status()).participants()
                 .size());
-        members.retire(cast.session, cast.members.get("Sam"));
+        setup.retire(cast.session, cast.members.get("Sam"));
         assertEquals(List.of(), cast.links("Sam"));
         assertEquals("noGame", refused(403, () -> statuses.status(cast.account("Sam"))).get("code").asText());
         assertEquals(3, cast.links("Sue").size());
-        assertEquals(3, members.plan(cast.session, "spectator", null, "Third").number());
+        assertEquals(3, setup.plan(cast.session, "spectator", "Third").number());
     }
 
     @Test
@@ -291,25 +291,19 @@ public abstract class GamePhasesTest extends GameCastTestBase {
         String linked = "SELECT COUNT(*) FROM tc_device_geofence WHERE deviceid = ?";
         assertEquals(1, number(linked, tracker));
 
-        members.retire(cast.session, cast.members.get("Anna"));
+        setup.retire(cast.session, cast.members.get("Anna"));
         assertEquals(tracker, members.get(cast.session, cast.members.get("Anna")).trackerId());
-        // It is not checked against the fields, is nobody's status, and cannot be given to anybody else.
+        // It is not checked against the fields and is nobody's status; who comes back gets another one.
         assertEquals(0, number(linked, tracker));
         assertEquals(3, ((GameStatus.SpectatorView) statuses.status(cast.account("Sam")).status()).participants()
                 .size());
-        assertStatus(409, () -> members.bindTracker(cast.session, cast.members.get("Ben"), tracker));
-        long renewed = members.plan(cast.session, "player", null, "Anna again").id();
-        members.bindAccount(cast.session, renewed, cast.account("Anna"));
-        long replacement = device();
-        members.bindTracker(cast.session, renewed, replacement);
+        long replacement = setup.add(cast.session, "player", "Anna again", cast.account("Anna")).trackerId();
+        assertNotEquals(tracker, replacement);
         assertEquals(replacement, statuses.status(cast.account("Anna")).trackerId());
         assertEquals(1, number(linked, replacement));
         fields.changeState(cast.session, field, new GamePlayingFieldService.StateInput(2L, "hidden"), "Operator");
         fields.changeState(cast.session, field, new GamePlayingFieldService.StateInput(3L, "active"), "Operator");
         assertEquals(0, number(linked, tracker));
-        // In another session the tracker is free.
-        Cast other = cast();
-        members.bindTracker(other.session, other.members.get("Anna"), tracker);
     }
 
     @Test

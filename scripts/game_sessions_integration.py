@@ -2,9 +2,8 @@
 
 Creates a temporary administrator and temporary members' accounts, exercises the game-session, controller, member,
 request, joker, timetable and status endpoints directly and, with ``--tool-source``, through Traccar Tool's model-2
-services, and removes every fixture afterwards. Requires the full Docker profile with
-``TRACCAR_GAME_SESSIONS_CREDENTIAL_KEY`` set in ``.env``; see ``game_notification_integration.py`` for the
-environment variables. Pushes use the ``traccar`` notificator, and no fixture account has push tokens, so the
+services, and removes every fixture afterwards. Requires the full Docker profile; see
+``game_notification_integration.py`` for the environment variables. Pushes use the ``traccar`` notificator, and no fixture account has push tokens, so the
 notificator sends nothing.
 """
 
@@ -12,7 +11,6 @@ import argparse
 import base64
 from datetime import datetime, timedelta, timezone
 import json
-import secrets
 import sys
 import time
 import urllib.error
@@ -82,40 +80,36 @@ def timetable_entries(session_id):
 
 
 class Game:
-    """A stored session with members, accounts, trackers and hunter mirrors, as the Tool's device setup leaves it."""
+    """An open session with members, their people, trackers and copies, as the Tool sets it up."""
 
     def __init__(self, fixtures, label, settings, roster):
         self.fixtures = fixtures
         self.id = api.create_game_session(label, settings)
         self.label = label
-        self.members, self.users, self.credentials, self.trackers, self.mirrors = {}, {}, {}, {}, {}
-        self.relay_mirrors = {}
+        self.members, self.users, self.credentials = {}, {}, {}
+        # Device IDs: each member's tracker, and the copy of a participant that the hunters see.
+        self.trackers, self.mirrors = {}, {}
+        self.add_all(roster)
+
+    def add_all(self, roster):
+        people = []
         for key, role, name in roster:
-            self.add(key, role, name)
+            self.users[key], self.credentials[key] = self.fixtures.person(f"{api.PREFIX}-{self.label}-{key}")
+            people.append((role, name, self.users[key]["id"]))
+        for (key, role, _name), member in zip(roster, api.add_members(self.id, *people)):
+            self.members[key] = member
+            if member["trackerId"]:
+                self.trackers[key] = member["trackerId"]
+            if role in ("player", "supporter"):
+                self.mirrors[key] = api.copy_of(self.id, member["id"], role="hunter")
 
     def add(self, key, role, name):
-        member = api.plan(self.id, role, name)
-        user, credentials = self.fixtures.account(f"{api.PREFIX}-{self.label}-{key}", readonly=True)
-        api.bind_account(self.id, member["id"], user["id"])
-        if role != "spectator":
-            tracker = self.fixtures.device(f"{api.PREFIX}-{self.label}-{key}")
-            member = api.bind_tracker(self.id, member["id"], tracker["id"])
-            self.trackers[key] = tracker
-        if role in ("player", "supporter"):
-            mirror = self.fixtures.device(f"{api.PREFIX}-{self.label}-{key}-to-hunters",
-                                          attributes={"traccarToolMirror": True})
-            api.add_mirror(self.id, mirror["id"], member["id"], destination_role="hunter")
-            self.mirrors[key] = mirror
-        self.members[key], self.users[key], self.credentials[key] = member, user, credentials
-        return member
+        self.add_all([(key, role, name)])
+        return self.members[key]
 
     def relay_mirror(self, key):
-        """The device that shows a player or supporter the hunter's position; made when first needed."""
-        if key not in self.relay_mirrors:
-            mirror = self.fixtures.device(f"{api.PREFIX}-hunter-to-{key}", attributes={"traccarToolMirror": True})
-            api.add_mirror(self.id, mirror["id"], self.member_id("hunter"), destination_member_id=self.member_id(key))
-            self.relay_mirrors[key] = mirror
-        return self.relay_mirrors[key]
+        """The device ID of the copy that shows a player or supporter the hunter's position."""
+        return api.copy_of(self.id, self.member_id("hunter"), member_id=self.member_id(key))
 
     def member_id(self, key):
         return self.members[key]["id"]
@@ -235,63 +229,64 @@ def _refused_body(method, path, body, expected):
     raise AssertionError(f"{method} {path} was accepted, expected {expected}")
 
 
-def audit_device_list(user_credentials):
-    """The device list (phase 5): an empty list without one, the stored trimmed list, the idempotent retry, 409,
-    422 with every failing row, 400 for a malformed body, nothing applied to members, operator-only access,
-    fencing on the running session, and deletion with its session."""
-    session_id = api.create_game_session("device-list")
-    path = f"/game-sessions/{session_id}/device-list"
-    assert api.request("GET", path) == {"revision": 0, "updatedAt": None, "document": {"devices": []}}
+def audit_setup(fixtures, user_credentials):
+    """The setup call: who plays what, saved as a whole with its trackers and copies, a dry run, 409, 422 with every
+    broken rule, operators only, fenced while the session is open, and what the deletion takes with it."""
+    session = api.request("POST", "/game-sessions", {"name": api.PREFIX + "-setup", "schemaVersion": 5,
+                                                     "config": {"game_settings": {}}})
+    session_id = session["id"]
+    api.GAME_SESSION_IDS.append(session_id)
+    path = f"/game-sessions/{session_id}/setup"
+    empty = api.request("GET", path)
+    assert (empty["revision"], empty["phase"], empty["members"]) == (0, "prepared", []), empty
     api.request("GET", path, credentials=user_credentials, expected=403)
-    devices = [{"name": " Anna ", "deviceIdentifier": "4711 ", "role": "player", "roleNumber": 1},
-               {"name": "Hugo", "deviceIdentifier": "h-1", "role": "hunter", "roleNumber": 3}]
-    stored = api.request("PUT", path, {"expectedRevision": 0, "document": {"devices": devices}})
-    assert stored["revision"] == 1 and stored["updatedAt"], stored
-    assert stored["document"]["devices"][0] == {"name": "Anna", "deviceIdentifier": "4711", "role": "player",
-                                                "roleNumber": 1}, stored
-    assert api.request("GET", path) == stored
-    aggregate = api.request("GET", f"/game-sessions/{session_id}")["revision"]
-    # The same write again (its answer lost): the stored list, no new revision.
-    assert api.request("PUT", path, {"expectedRevision": 0, "document": {"devices": devices}}) == stored
-    assert api.request("GET", f"/game-sessions/{session_id}")["revision"] == aggregate
-    api.request("PUT", path, {"expectedRevision": 0, "document": {"devices": devices[:1]}}, expected=409)
-    refused = _refused_body("PUT", path, {"expectedRevision": 1, "document": {"devices": [
-        {"name": "Hugo", "deviceIdentifier": "h-1", "role": "hunter", "roleNumber": 1},
-        {"name": "hugo", "deviceIdentifier": "h-1", "role": "Hunter", "roleNumber": 0}]}}, 422)
-    assert refused["message"] == "The device list was rejected", refused
-    assert [(item["index"], item["field"], item["code"]) for item in refused["errors"]] == [
-        (1, "name", "duplicateName"), (1, "deviceIdentifier", "duplicateDeviceIdentifier"),
-        (1, "role", "invalidRole"), (1, "roleNumber", "invalidRoleNumber"), (None, "role", "noPlayer")], refused
-    # Names are unique within a group, ignoring case: two hunters cannot share a name.
-    refused = _refused_body("PUT", path, {"expectedRevision": 1, "document": {"devices": [
-        {"name": "Anna", "deviceIdentifier": "4711", "role": "player", "roleNumber": 1},
-        {"name": "Hugo", "deviceIdentifier": "h-1", "role": "hunter", "roleNumber": 1},
-        {"name": "hugo", "deviceIdentifier": "h-2", "role": "hunter", "roleNumber": 2}]}}, 422)
-    assert [(item["index"], item["field"], item["code"]) for item in refused["errors"]] == [
-        (2, "name", "duplicateName")], refused
-    api.request("PUT", path, {"expectedRevision": 1, "document": {"devices": [], "extra": 1}}, expected=400)
-    assert api.request("GET", path)["revision"] == 1, "a refused list stores nothing"
-    # The list is the desired one: saving it plans no member.
-    assert api.request("GET", f"/game-sessions/{session_id}/members") == []
-    # On the running session a write needs the controlling Tool's epoch, like other configuration documents.
-    api.execute(session_id)
-    update = {"expectedRevision": 1, "document": {"devices": devices[:1]}}
-    api.request("PUT", path, update, epoch=False, expected=423)
-    assert api.request("PUT", path, update)["revision"] == 2
-    # The same name in different groups is fine.
-    shared = [{"name": "Anna", "deviceIdentifier": "4711", "role": "player", "roleNumber": 1},
-              {"name": "anna", "deviceIdentifier": "h-1", "role": "hunter", "roleNumber": 1}]
-    stored = api.request("PUT", path, {"expectedRevision": 2, "document": {"devices": shared}})
-    assert stored["revision"] == 3 and stored["document"]["devices"] == shared, stored
-    api.stop_game(session_id)
-    api.request("DELETE", f"/game-sessions/{session_id}", expected=204)
-    api.GAME_SESSION_IDS.remove(session_id)
+    user, _credentials = fixtures.person(api.PREFIX + "-setup-anna")
+    places = [{"role": "player", "number": 1, "displayName": " Anna ", "personId": user["id"]},
+              {"role": "hunter", "number": 3, "displayName": "Hugo", "personId": None}]
+    wanted = {"expectedRevision": 0, "groups": api.GROUP_NAMES, "realDeviceAccess": [], "members": places}
+    known = len(api.request("GET", "/devices"))
+    rehearsed = api.request("PUT", path + "?dryRun=true", wanted, epoch=False)
+    assert [(item["action"], item["memberId"]) for item in rehearsed["changes"]] == [("create", None)] * 2, rehearsed
+    assert api.request("GET", path) == empty and len(api.request("GET", "/devices")) == known, "a dry run changed something"
+    # A session that is only prepared needs no lease.
+    stored = api.request("PUT", path, wanted, epoch=False)
+    assert [(item["displayName"], item["number"], item["personId"], item["trackerId"] is not None)
+            for item in stored["members"]] == [("Anna", 1, user["id"], True), ("Hugo", 3, None, True)], stored
+    tracker = stored["members"][0]["trackerId"]
+    device = api.request("GET", f"/devices/{tracker}")
+    assert device["name"] == "Players 1 (Anna)" and device["attributes"]["traccarToolRole"] == "player", device
+    api.copy_of(session_id, stored["members"][0]["id"], role="hunter")
+    api.request("PUT", path, wanted, expected=409)
+
+    refused = _refused_body("PUT", path, {**wanted, "expectedRevision": 1, "members": [
+        {**places[1], "number": 1}, {**places[1], "displayName": "hugo", "number": 1, "role": "Hunter"},
+        {**places[1], "displayName": "HUGO", "number": 0}]}, 422)
+    assert {(item["index"], item["field"], item["code"]) for item in refused["errors"]} == {
+        (None, "members", "noPlayer"), (1, "role", "invalidRole"), (2, "displayName", "duplicateName"),
+        (2, "number", "invalidNumber")}, refused
+    assert api.request("GET", path)["revision"] == 1, "a refused setup stores nothing"
+
+    api.request("POST", f"/game-sessions/{session_id}/open", {})
+    api.request("PUT", path, {**wanted, "expectedRevision": 1}, epoch=False, expected=423)
+    api.rename(session_id, stored["members"][0]["id"], "Anna B.")
+    assert api.request("GET", f"/devices/{tracker}")["name"] == "Players 1 (Anna B.)"
+    # The setup is the only way to members, trackers, copies and groups.
+    for method, former in (("POST", "members"), ("PUT", "device-list"), ("PUT", "credentials"),
+                           ("POST", "resources/mirrors"), ("POST", "resources/groups")):
+        for status in (404, 405):
+            try:
+                api.request(method, f"/game-sessions/{session_id}/{former}", {}, expected=status)
+                break
+            except AssertionError:
+                assert status == 404, former
+    api.delete_session(session_id)
     api.request("GET", path, expected=404)
-    assert api.sql(f"SELECT COUNT(*) FROM tc_game_device_lists WHERE gamesessionid = {int(session_id)}") == "0"
+    api.request("GET", f"/devices/{tracker}", expected=404)
+    assert len(api.request("GET", "/devices")) == known, "the deletion left devices"
 
 
 def audit_http(fixtures, user_credentials):
-    """Admin-only access, revisions, encryption at rest, timetable identity by member, logs, cascading deletion."""
+    """Admin-only access, revisions, timetable identity by member, logs, cascading deletion."""
     api.request("GET", "/game-sessions", credentials=user_credentials, expected=403)
     api.request("GET", "/game-sessions/capabilities", credentials=user_credentials, expected=403)
     assert api.request("GET", "/game-sessions/capabilities") == {"apiVersion": 26}
@@ -299,25 +294,16 @@ def audit_http(fixtures, user_credentials):
     api.request("POST", "/game-sessions", {"name": api.PREFIX + "-http", "schemaVersion": 5, "config": {}},
                 expected=409)
     stored = api.request("GET", f"/game-sessions/{session_id}")
-    assert stored["revision"] == 1 and stored["settings"]["revision"] == 1, stored
+    assert stored["phase"] == "open" and stored["settings"]["revision"] == 1, stored
     update = {"expectedRevision": 1, "schemaVersion": 5, "document": {"game_settings": {"pings_per_speedhunt": 5}}}
     assert api.request("PUT", f"/game-sessions/{session_id}/config", update)["settings"]["revision"] == 2
     assert api.request("PUT", f"/game-sessions/{session_id}/config", update)["settings"]["revision"] == 2
     api.request("PUT", f"/game-sessions/{session_id}/config",
                 {**update, "document": {"game_settings": {"pings_per_speedhunt": 6}}}, expected=409)
 
-    secret = "audit-" + secrets.token_hex(8)
-    api.request("PUT", f"/game-sessions/{session_id}/credentials",
-                {"expectedRevision": 0, "document": {"user_passwords": {"player": secret}}})
-    ciphertext = api.sql(f"SELECT ciphertext FROM tc_game_session_credentials WHERE gamesessionid={session_id};")
-    assert ciphertext.startswith("v1:") and secret not in ciphertext, "Credentials are not encrypted at rest"
-    assert api.request("GET", f"/game-sessions/{session_id}/credentials")["document"]["user_passwords"][
-        "player"] == secret
-
     # The server timetable: cells keyed by slot and member, so a rename never moves them and edits keep IDs.
-    anna = api.plan(session_id, "player", "Anna")
-    ben = api.plan(session_id, "player", "Ben")
-    hunter = api.plan(session_id, "hunter", "Hugo")
+    anna, ben, hunter = api.add_members(session_id, ("player", "Anna", None), ("player", "Ben", None),
+                                        ("hunter", "Hugo", None))
     timetable = f"/game-sessions/{session_id}/timetable"
     at = _iso((datetime.now(timezone.utc) + timedelta(hours=1)).replace(microsecond=0))
     changes = columns(session_id, anna["id"], ben["id"]) + [
@@ -335,7 +321,7 @@ def audit_http(fixtures, user_credentials):
     timetable_changes(session_id, [], base=0, expected=409)
     second = timetable_changes(session_id, [{"type": "setCell", "slotId": slot, "memberId": anna["id"],
                                              "content": "47.1,8.5|2h"}])
-    api.request("PUT", f"/game-sessions/{session_id}/members/{anna['id']}/name", {"displayName": "Anna B."})
+    api.rename(session_id, anna["id"], "Anna B.")
     read = api.request("GET", timetable)
     assert [entry["id"] for entry in read["slots"][0]["entries"]] == ids, read
     assert read["slots"][0]["entries"][0]["content"] == "47.1,8.5|2H", read
@@ -365,17 +351,17 @@ def audit_http(fixtures, user_credentials):
         == [("tool", "audit-1", entry["message"], entry["data"])], stored
     # The toggle above wrote a timetable execution event; events list only the server's own rows.
     events = api.request("GET", logs + "?events=true")["items"]
-    assert [(item["category"], item["data"]["type"], item["data"]["state"]) for item in events] \
-        == [("timetable", "execution", "on")], events
+    assert all(item["source"] == "server" for item in events), events
+    assert [(item["data"]["type"], item["data"]["state"]) for item in events if item["category"] == "timetable"] \
+        == [("execution", "on")], events
     generation = api.request("POST", f"/game-notifications/session/{session_id}", {})["generation"]
     api.request("POST", "/game-notifications", {"gameSessionId": session_id, "generation": generation, "alert": {
         "id": "audit-1", "type": "notificationTest", "audience": "session", "occurredAt": api.iso(),
         "timeZone": "UTC", "message": "Audit"}})
-    api.request("DELETE", f"/game-sessions/{session_id}", expected=204)
-    api.GAME_SESSION_IDS.remove(session_id)
+    api.delete_session(session_id)
     for table in ("tc_game_notifications", "tc_game_timetable_entries", "tc_game_timetable_slots",
                   "tc_game_timetable_participants", "tc_game_timetables", "tc_game_session_members",
-                  "tc_game_session_logs", "tc_game_session_credentials", "tc_game_session_settings"):
+                  "tc_game_session_logs", "tc_game_session_settings"):
         assert api.sql(f"SELECT COUNT(*) FROM {table} WHERE gamesessionid={session_id};") == "0", table
     api.request("GET", f"/game-sessions/{session_id}", expected=404)
 
@@ -386,7 +372,7 @@ def stored_device(device_id):
     return api.request("GET", f"/devices/{device_id}")
 
 
-def audit_controller(fixtures, user_id, user_credentials):
+def audit_controller(fixtures):
     """Lease, fencing of game and standard endpoints, drift, takeover, effects, the push outbox and expiry."""
     lease = api.request("GET", "/game-controller")
     assert lease["active"] and lease["epoch"] == api.CONTROLLER["epoch"]
@@ -396,20 +382,13 @@ def audit_controller(fixtures, user_id, user_credentials):
                 epoch=False, expected=423)
 
     session_id = api.create_game_session("controller")
-    real = fixtures.device(api.PREFIX + "-ctl-real")
-    mirror = fixtures.device(api.PREFIX + "-ctl-mirror", attributes={"traccarToolMirror": True})
-    # Member and resource writes always need the epoch; configuration of a session that is not running does not.
-    api.request("POST", f"/game-sessions/{session_id}/members", {"role": "player", "displayName": "Anna"},
-                epoch=False, expected=423)
-    anna = api.plan(session_id, "player", "Anna")
-    api.request("PUT", f"/game-sessions/{session_id}/members/{anna['id']}/account", {"userId": user_id},
-                epoch=False, expected=423)
-    api.bind_account(session_id, anna["id"], user_id)
-    api.bind_tracker(session_id, anna["id"], real["id"])
-    api.request("POST", f"/game-sessions/{session_id}/resources/mirrors", {
-        "deviceId": mirror["id"], "sourceMemberId": anna["id"], "destinationRole": "hunter"},
-        epoch=False, expected=423)
-    api.add_mirror(session_id, mirror["id"], anna["id"], destination_role="hunter")
+    user, user_credentials = fixtures.person(api.PREFIX + "-ctl-anna")
+    user_id = user["id"]
+    # The setup of an open session always needs the epoch; its settings do not while no game runs.
+    anna, _hugo = api.add_members(session_id, ("player", "Anna", user_id), ("hunter", "Hugo", None))
+    api.rename(session_id, anna["id"], "Late", epoch=False, expected=423)
+    real = api.request("GET", f"/devices/{anna['trackerId']}")
+    mirror = api.request("GET", f"/devices/{api.copy_of(session_id, anna['id'], role='hunter')}")
     api.request("PUT", f"/game-sessions/{session_id}/config",
                 {"expectedRevision": 1, "schemaVersion": 5, "document": {"game_settings": {}}}, epoch=False)
     api.execute(session_id)
@@ -437,7 +416,8 @@ def audit_controller(fixtures, user_id, user_credentials):
     api.request("POST", "/permissions", {"UserId": user_id, "DeviceId": real["id"]}, epoch=False, expected=423)
     api.request("POST", "/permissions", {"userId": str(user_id), "deviceId": str(real["id"])}, epoch=False,
                 expected=423)
-    # Members update their own account (preferences) while a Tool controls the game.
+    # Members who may write update their own account (preferences) while a Tool controls the game.
+    api.sql(f"UPDATE tc_users SET readonly = 0 WHERE id = {user_id};")
     own = api.request("GET", f"/users/{user_id}", credentials=user_credentials)
     updated = api.request("PUT", f"/users/{user_id}", {**own, "attributes": {
         **(own.get("attributes") or {}), "auditPreference": "kept"}}, credentials=user_credentials)
@@ -452,7 +432,7 @@ def audit_controller(fixtures, user_id, user_credentials):
 
     # Effects: a ping intent's mirror position becomes latest and the device shows as online; repeats are not
     # applied. The server reads Anna's tracker and resolves her hunters' mirror itself (phase 4).
-    report_fix(real, 47.1, 8.5)
+    report_fix(anna, 47.1, 8.5)
     intent = {"path": "manual", "sourceMemberId": anna["id"], "audiences": ["hunters"]}
     delivery = {"deliveryId": "audit-" + uuid4().hex, "pings": [intent],
                 "pushes": [{"memberId": anna["id"], "subject": "Audit", "message": "Speedhunt started",
@@ -490,8 +470,7 @@ def audit_controller(fixtures, user_id, user_credentials):
                            epoch=False)
     assert takeover["lease"]["epoch"] == epoch + 1
     assert api.request("GET", f"/game-sessions/{session_id}/state")["state"] == "running"
-    api.request("PUT", f"/game-sessions/{session_id}/members/{anna['id']}/name", {"displayName": "Late"},
-                epoch=epoch, expected=423)
+    api.rename(session_id, anna["id"], "Late", epoch=epoch, expected=423)
     api.request("POST", "/game-controller/renew", {"instanceId": api.CONTROLLER["instance"]},
                 epoch=epoch, expected=423)
     # Resuming the old epoch is refused: another Tool acquired control since.
@@ -514,7 +493,7 @@ def audit_controller(fixtures, user_id, user_credentials):
     assert any(item["event"] == "gameStopped" for item in acquired["drift"]), acquired["drift"]
     events = api.request("GET", f"/game-sessions/{session_id}/logs?events=true")["items"]
     assert [item["data"]["type"] for item in events if item["category"] == "game"] \
-        == ["gameStarted", "gameStopped"], events
+        == ["sessionOpened", "gameStarted", "gameStopped"], events
     control = [item["data"]["type"] for item in events if item["category"] == "control"]
     assert "takenOver" in control and "released" in control, events
 
@@ -524,18 +503,18 @@ def audit_controller(fixtures, user_id, user_credentials):
     expiring = api.CONTROLLER["epoch"]
     time.sleep(api.request("GET", "/game-controller")["leaseSeconds"] + 2)
     assert api.request("GET", "/game-controller")["state"] == "expired"
-    api.request("PUT", f"/game-sessions/{session_id}/members/{anna['id']}/name", {"displayName": "Late"},
-                epoch=expiring, expected=423)
+    api.rename(session_id, anna["id"], "Late", epoch=expiring, expected=423)
     # Nobody acquired control since: the expired epoch is resumed without a takeover.
     assert api.acquire_controller(resume=expiring)["lease"]["epoch"] == expiring + 1
     events = api.sql("SELECT event FROM tc_game_controller_history ORDER BY id DESC LIMIT 20").split()
     for event in ("expired", "acquired", "takeover", "takenOver", "released", "gameStarted",
                   "gameStopped", "unfencedEdit"):
         assert event in events, (event, events)
-    # Deleting the session leaves the Traccar resources it managed.
-    api.request("DELETE", f"/game-sessions/{session_id}", expected=204)
-    api.GAME_SESSION_IDS.remove(session_id)
-    assert stored_device(mirror["id"])["id"] == mirror["id"]
+    # Deleting the session deletes its trackers and copies, and nothing else.
+    api.delete_session(session_id)
+    for device in (real, mirror):
+        api.request("GET", f"/devices/{device['id']}", expected=404)
+    assert stored_device(unowned["id"])["id"] == unowned["id"]
 
 
 # Requests, jokers, breaks and fakes ----------------------------------------------------------------------------
@@ -558,8 +537,8 @@ def audit_requests(game, tool_source):
     assert refusal("/game-requests", submission, game.credentials["hunter"]) == NO_SPEEDHUNT_JOKER
     game.change(None, "speedhunt", 2)
     pending = game.submit("hunter", submission)
-    # Hunters see participants by their game label (role and number), never their names.
-    assert pending["status"] == "pending" and pending["targetLabel"] == "Player 1", pending
+    # Hunters see participants by their game label (group and number), never their names.
+    assert pending["status"] == "pending" and pending["targetLabel"] == "Players 1", pending
     game.submit("hunter", submission, expected=409)
     assert game.requests("anna") == [] and game.requests("ben") == []
     pool = game.inventory("hunter", "speedhunt")
@@ -640,8 +619,9 @@ def audit_jokers(game):
     # latest position and writes it with its own fix time; the request succeeds in the same transaction.
     relay = game.relay_mirror("anna")
     game.claim(request["id"])
-    fix_time = (datetime.now(timezone.utc) - timedelta(minutes=3)).replace(microsecond=0)
-    report_fix(game.trackers["hunter"], 47.3, 8.6, fix_time)
+    fix_time = datetime.now(timezone.utc).replace(microsecond=0)
+    time.sleep(3)
+    report_fix(game.members["hunter"], 47.3, 8.6, fix_time)
     outcome = game.effects(pings=[{"path": "relay", "recipientMemberId": game.member_id("anna"),
                                    "onDelivered": {"requests": [{"id": request["id"], "status": "succeeded",
                                                                  "message": "Positions sent."}]},
@@ -652,7 +632,7 @@ def audit_jokers(game):
     assert relayed["requests"] == [{"id": request["id"], "status": "succeeded"}], relayed
     assert relayed["positions"][0]["latest"], relayed
     assert relayed["positions"][0]["fixTime"].startswith(_iso(fix_time)[:19]), relayed
-    position = api.request("GET", f"/positions?id={stored_device(relay['id'])['positionId']}")[0]
+    position = api.request("GET", f"/positions?id={stored_device(relay)['positionId']}")[0]
     assert position["fixTime"].startswith(_iso(fix_time)[:19]) and position["latitude"] == 47.3, position
     assert game.operator_request(request["id"])["status"] == "succeeded"
     inventory = game.inventory("anna", "hunterPositions")
@@ -1060,7 +1040,7 @@ def audit_break_timers(game):
         api.acquire_controller(resume=epoch)
     assert api.CONTROLLER["epoch"] == epoch + 1
     api.config(game.id, {"pings_per_speedhunt": 4, "break_duration_minutes": 15})
-    api.request("POST", f"/game-sessions/{game.id}/members/{dora}/retire", {})
+    api.retire(game.id, dora)
     game.reconcile()
 
 
@@ -1073,41 +1053,38 @@ def audit_mirror_only_access(game):
     view = fixtures.group(api.PREFIX + "-hunter-view")
     tracker = game.trackers["anna"]
     hunter_id, player_id = game.users["hunter"]["id"], game.users["ben"]["id"]
-    device = api.request("GET", f"/devices/{tracker['id']}")
-    second_user, _ = fixtures.account(api.PREFIX + "-hunter2")
+    device = api.request("GET", f"/devices/{tracker}")
     try:
-        api.request("PUT", f"/devices/{tracker['id']}", {**device, "groupId": real["id"]})
+        api.request("PUT", f"/devices/{tracker}", {**device, "groupId": real["id"]})
         # Direct access, access inherited from a parent group, and moves into a group a hunter sees are refused.
-        api.request("POST", "/permissions", {"userId": hunter_id, "deviceId": tracker["id"]}, expected=422)
-        api.request("POST", "/permissions", {"UserId": hunter_id, "DeviceId": tracker["id"]}, expected=422)
-        api.request("POST", "/permissions/bulk", [{"USERID": str(hunter_id), "DEVICEID": str(tracker["id"])}],
+        api.request("POST", "/permissions", {"userId": hunter_id, "deviceId": tracker}, expected=422)
+        api.request("POST", "/permissions", {"UserId": hunter_id, "DeviceId": tracker}, expected=422)
+        api.request("POST", "/permissions/bulk", [{"USERID": str(hunter_id), "DEVICEID": str(tracker)}],
                     expected=422)
         api.request("POST", "/permissions", {"userId": hunter_id, "groupId": parent["id"]}, expected=422)
         api.request("POST", "/permissions", {"userId": hunter_id, "groupId": view["id"]}, expected=204)
         group = api.request("GET", f"/groups/{real['id']}")
         api.request("PUT", f"/groups/{real['id']}", {**group, "groupId": view["id"]}, expected=422)
-        api.request("PUT", f"/devices/{tracker['id']}", {**device, "groupId": view["id"]}, expected=422)
+        api.request("PUT", f"/devices/{tracker}", {**device, "groupId": view["id"]}, expected=422)
         # Other members keep their real access.
         api.request("POST", "/permissions", {"userId": player_id, "groupId": parent["id"]}, expected=204)
         api.request("DELETE", "/permissions", {"userId": player_id, "groupId": parent["id"]}, expected=204)
 
-        # Access granted behind the server's back blocks new break jokers and bindings that add a hunter with it.
-        api.sql(f"INSERT INTO tc_user_device(userid,deviceid) VALUES({hunter_id},{tracker['id']});")
+        # Nor does the setup give the hunters real trackers; a refused one changes nothing.
+        before = api.request("GET", f"/game-sessions/{game.id}/setup")
+        api.setup(game.id, lambda places: None, access=[{"viewer": "hunter", "target": "player"}], expected=409)
+        assert api.request("GET", f"/game-sessions/{game.id}/setup") == before
+        # Access granted behind the server's back blocks new break and fake jokers.
+        api.sql(f"INSERT INTO tc_user_device(userid,deviceid) VALUES({hunter_id},{tracker});")
         refusal(f"/game-sessions/{game.id}/jokers/change", {
             "memberId": game.member_id("anna"), "type": "break", "quantity": 1})
         refusal(f"/game-sessions/{game.id}/jokers/change", {
             "memberId": game.member_id("anna"), "type": "fakePing", "quantity": 1})
         game.change("anna", "hunterPositions", 1)
         game.change("anna", "hunterPositions", -1)
-        api.sql(f"INSERT INTO tc_user_device(userid,deviceid) VALUES({second_user['id']},{tracker['id']});")
-        hunter2 = api.plan(game.id, "hunter", "Hunter 2")
-        api.bind_account(game.id, hunter2["id"], second_user["id"], expected=422)
-        assert api.member(game.id, hunter2["id"])["userId"] is None, "a refused binding changes nothing"
-        api.request("POST", f"/game-sessions/{game.id}/members/{hunter2['id']}/retire", {})
     finally:
-        api.sql(f"DELETE FROM tc_user_device WHERE userid IN ({hunter_id},{second_user['id']}) "
-                f"AND deviceid={tracker['id']};")
-        api.request("PUT", f"/devices/{tracker['id']}", {**device, "groupId": 0})
+        api.sql(f"DELETE FROM tc_user_device WHERE userid = {hunter_id} AND deviceid = {tracker};")
+        api.request("PUT", f"/devices/{tracker}", device)
 
 
 def audit_timetable_fakes(game):
@@ -1179,23 +1156,23 @@ def audit_timetable_fakes(game):
     # The guarded positions and fake operations of the Tool-run timetable are gone.
     mirror = game.mirrors["anna"]
     game.effects(operations=[{"type": "fakeUsed", "reservationId": first}], expected=400)
-    game.effects(positions=[{"deviceId": mirror["id"], "latitude": 1, "longitude": 1, "fakeReservationId": first,
+    game.effects(positions=[{"deviceId": mirror, "latitude": 1, "longitude": 1, "fakeReservationId": first,
                              "fallbackLatitude": 47.3, "fallbackLongitude": 8.3}], expected=400)  # no positions at all
     timetable_changes(game.id, [{"type": "removeSlot", "slotId": slot} for slot in slots.values()])
     game.reconcile()
 
 
-def report_fix(device, latitude, longitude, fix_time=None):
-    """Uploads a tracker position through the OsmAnd port and waits until the server holds it as the latest."""
+def report_fix(member, latitude, longitude, fix_time=None):
+    """Uploads a member's position through the OsmAnd port and waits until the server holds it as the latest."""
     extra = {"timestamp": fix_time.isoformat()} if fix_time is not None else {}
-    api.upload(device["uniqueId"], latitude, longitude, **extra)
+    api.upload(member["id"], latitude, longitude, **extra)
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        latest = api.request("GET", f"/positions?deviceId={device['id']}")
+        latest = api.request("GET", f"/positions?deviceId={member['trackerId']}")
         if latest and latest[-1]["latitude"] == latitude:
             return latest[-1]
         time.sleep(0.2)
-    raise AssertionError(f"Position {latitude} of {device['uniqueId']} was not stored")
+    raise AssertionError(f"Position {latitude} of {member['displayName']} was not stored")
 
 
 def wait_until(moment):
@@ -1238,7 +1215,7 @@ def audit_timetable_execution(game):
         assert not api.request("GET", "/game-controller")["active"]
         wait_until(due - timedelta(seconds=15))
         for key, latitude in (("anna", 46.95), ("ben", 46.96)):
-            api.upload(game.trackers[key]["uniqueId"], latitude, 7.45)
+            api.upload(game.member_id(key), latitude, 7.45)
         deadline = time.time() + 75
         while time.time() < deadline:
             read = api.request("GET", timetable)
@@ -1250,9 +1227,9 @@ def audit_timetable_execution(game):
         outcomes = {item["memberId"]: (item["status"], item.get("reason")) for item in slot["entries"]}
         assert outcomes == {anna: ("sent", None), ben: ("sent", None)}, outcomes  # Sue's blank cell is no cell
         # The hunters received Anna's fake, never her real position; Ben's real position.
-        hunters = api.request("GET", f"/positions?deviceId={game.mirrors['anna']['id']}")
+        hunters = api.request("GET", f"/positions?deviceId={game.mirrors['anna']}")
         assert [item["latitude"] for item in hunters] == [PRIVATE_LATITUDE], hunters
-        assert api.request("GET", f"/positions?deviceId={game.mirrors['ben']['id']}")[0]["latitude"] == 46.96
+        assert api.request("GET", f"/positions?deviceId={game.mirrors['ben']}")[0]["latitude"] == 46.96
         events = api.request("GET", f"/game-sessions/{game.id}/logs?events=true&after={last}")["items"]
         timetable_events = [item for item in events if item["category"] == "timetable"]
         assert [item["data"]["type"] for item in timetable_events] == [
@@ -1304,12 +1281,12 @@ def audit_live_uploads(game):
     api.release_controller()
     try:
         assert not api.request("GET", "/game-controller")["active"]
-        api.upload(game.trackers["anna"]["uniqueId"], 46.91, 7.41)
-        api.upload(game.trackers["hunter"]["uniqueId"], 46.92, 7.42)
+        api.upload(game.member_id("anna"), 46.91, 7.41)
+        api.upload(game.member_id("hunter"), 46.92, 7.42)
         deadline = time.time() + 30
         while time.time() < deadline:
-            shared = positions_since(game.mirrors["anna"]["id"], since)
-            relayed = positions_since(relay_mirror["id"], since)
+            shared = positions_since(game.mirrors["anna"], since)
+            relayed = positions_since(relay_mirror, since)
             # Wait for the uploaded fixes themselves: the first ticks may still share the previous fix while the
             # server processes the new one.
             if len(shared) >= 2 and shared[-1]["latitude"] == 46.91 and relayed \
@@ -1322,11 +1299,11 @@ def audit_live_uploads(game):
         shares = game.status("hunter")["status"]["liveShares"]
         assert [(item["memberId"], item["reason"]) for item in shares] == [(anna, "Audit share")], shares
         # A new position goes out with the next tick, still without a lease; the joker is used once.
-        api.upload(game.trackers["anna"]["uniqueId"], 46.93, 7.43)
+        api.upload(game.member_id("anna"), 46.93, 7.43)
         deadline = time.time() + 15
-        while time.time() < deadline and positions_since(game.mirrors["anna"]["id"], since)[-1]["latitude"] != 46.93:
+        while time.time() < deadline and positions_since(game.mirrors["anna"], since)[-1]["latitude"] != 46.93:
             time.sleep(1)
-        assert positions_since(game.mirrors["anna"]["id"], since)[-1]["latitude"] == 46.93
+        assert positions_since(game.mirrors["anna"], since)[-1]["latitude"] == 46.93
         time.sleep(3)
         assert game.inventory("ben", "hunterPositions")["used"] == used + 1
     finally:
@@ -1384,7 +1361,7 @@ def audit_speedhunt_fakes(game):
         bound = [item for item in game.own_jokers(key)["reservations"] if (item.get("fake") or {}).get("bound")]
         assert len(bound) == 1 and "boundRunId" not in bound[0]["fake"], bound
     # Ping 2 is a static ping intent: the server reads Anna's real position and gives her hunters' mirror her fake.
-    report_fix(game.trackers["anna"], 47.0, 8.0)
+    report_fix(game.members["anna"], 47.0, 8.0)
     anna = game.member_id("anna")
     delivered = game.effects(pings=[{
         "path": "speedhunt", "sourceMemberId": anna, "audiences": ["hunters"],
@@ -1416,7 +1393,7 @@ def audit_retired_target(game):
     pending = game.submit("hunter", {"type": "speedhuntStaticPing", "targetMemberId": zoe["id"],
                                      "baseRevision": game.revision("zoe")})
     assert refusal("/game-requests", {"type": "jokerBreak"}, game.credentials["ben"]) == BREAK_UNAVAILABLE
-    api.request("POST", f"/game-sessions/{game.id}/members/{zoe['id']}/retire", {})
+    api.retire(game.id, zoe["id"])
     assert not game.status("ben")["status"]["speedhunt"]["active"]
     assert game.operator_request(pending["id"])["status"] == "expired"
     state = api.request("GET", f"/game-sessions/{game.id}/snapshot")["state"]
@@ -1639,7 +1616,7 @@ def audit_one_off_pings(tool_source, game):
     client = tool_api(tool_source)
     deliveries = SessionEffects(client, game.id, epoch_provider=lambda: api.CONTROLLER["epoch"])
     clock = SimpleNamespace(now=lambda: datetime.now(timezone.utc))
-    trackers = {game.trackers[key]["id"]: game.member_id(key) for key in game.trackers}
+    trackers = {game.trackers[key]: game.member_id(key) for key in game.trackers}
     logs = []
     context = WordingContext()
 
@@ -1647,8 +1624,8 @@ def audit_one_off_pings(tool_source, game):
         logs.append((kind, title, detail))
 
     sue, hunter = game.member_id("sue"), game.member_id("hunter")
-    report_fix(game.trackers["sue"], 47.31, 8.31)
-    report_fix(game.trackers["hunter"], 47.41, 8.41)
+    report_fix(game.members["sue"], 47.31, 8.31)
+    report_fix(game.members["hunter"], 47.41, 8.41)
 
     # A manual ping: the server reads Sue's tracker; an operator coordinate for Ben needs no position.
     manual = ManualUploadService(
@@ -1656,12 +1633,12 @@ def audit_one_off_pings(tool_source, game):
         prepare_targets=lambda _device: {"hunters": True, "players": False, "supporters": False},
         has_any_target=lambda _device, config: any(config.values()),
         record=record, wording=lambda: context)
-    sue_device = {"id": game.trackers["sue"]["id"], "name": "Sue"}
-    ben_device = {"id": game.trackers["ben"]["id"], "name": "Ben"}
+    sue_device = {"id": game.trackers["sue"], "name": "Sue"}
+    ben_device = {"id": game.trackers["ben"], "name": "Ben"}
     results = manual.upload([ManualUploadSelection(sue_device), ManualUploadSelection(ben_device, (46.71, 7.71))])
     assert [item.uploaded for item in results] == [True, True], logs
-    assert api.request("GET", f"/positions?deviceId={game.mirrors['sue']['id']}")[-1]["latitude"] == 47.31
-    assert api.request("GET", f"/positions?deviceId={game.mirrors['ben']['id']}")[-1]["latitude"] == 46.71
+    assert api.request("GET", f"/positions?deviceId={game.mirrors['sue']}")[-1]["latitude"] == 47.31
+    assert api.request("GET", f"/positions?deviceId={game.mirrors['ben']}")[-1]["latitude"] == 46.71
     assert logs == [("manual.sent", "Manual ping sent", "To hunters"),
                     ("manual.sent", "Manual ping sent", "A chosen location (46.71000, 7.71000) to hunters")], logs
 
@@ -1682,7 +1659,7 @@ def audit_one_off_pings(tool_source, game):
     assert first.delivered == ("hunters",) and first.operation("pingDelivered")["number"] == 1, first
     fake = speedhunt(2, "operatorFake", (46.61, 7.61))
     assert fake.fake_audiences == ("hunters",) and fake.operation("pingDelivered")["source"] == "operatorFake"
-    assert api.request("GET", f"/positions?deviceId={game.mirrors['sue']['id']}")[-1]["latitude"] == 46.61
+    assert api.request("GET", f"/positions?deviceId={game.mirrors['sue']}")[-1]["latitude"] == 46.61
     sue_status = game.participant("hunter", "sue")["speedhunt"]
     assert sue_status["running"] and sue_status["pings"] == 2, sue_status
     game.end_run("sue")
@@ -1693,7 +1670,7 @@ def audit_one_off_pings(tool_source, game):
     state = HunterRelayRuntimeState()
     relay = HunterRelayActionService(
         state, clock=clock, deliver=lambda pings: deliveries.deliver(pings=pings), members=trackers.get,
-        hunters=lambda: [{"id": game.trackers["hunter"]["id"], "name": "Hunter"}],
+        hunters=lambda: [{"id": game.trackers["hunter"], "name": "Hunter"}],
         counters_changed=lambda _device: None, record=record, local_tz=timezone.utc)
     logs.clear()
     before = max(item["id"] for item in client.events_after(game.id))
@@ -1704,7 +1681,7 @@ def audit_one_off_pings(tool_source, game):
     sent = [entry_from_row(item, context) for item in client.events_after(game.id, before)]
     assert [(item.type, item.title) for item in sent] == [("relay.sent", "Hunter positions sent")], sent
     assert "one joker used" in sent[0].detail, sent
-    assert api.request("GET", f"/positions?deviceId={relay_mirror['id']}")[-1]["latitude"] == 47.41
+    assert api.request("GET", f"/positions?deviceId={relay_mirror}")[-1]["latitude"] == 47.41
     assert game.inventory("sue", "hunterPositions")["used"] == 1
     records = [item for item in api.request("GET", f"/game-sessions/{game.id}/snapshot")["state"]["relays"]
                if item["recipientMemberId"] == sue]
@@ -1712,12 +1689,12 @@ def audit_one_off_pings(tool_source, game):
 
     # A group hunter ping Sue asked for: her own group by default, then both participant groups.
     ben, others = game.member_id("ben"), ("anna", "ben")
-    mirrors = {key: game.relay_mirror(key)["id"] for key in ("sue", *others)}
+    mirrors = {key: game.relay_mirror(key) for key in ("sue", *others)}
     game.change("sue", "groupHunterPing", 2)
     assert game.own_jokers("sue")["groupHunterPingRecipients"] == "ownGroup"
 
     def group_ping(latitude):
-        report_fix(game.trackers["hunter"], latitude, 8.41)
+        report_fix(game.members["hunter"], latitude, 8.41)
         asked = game.submit("sue", {"type": "jokerGroupHunterPing"})
         game.claim(asked["id"])
         outcome = ping_outcomes(deliveries.deliver(pings=[{
@@ -1784,7 +1761,7 @@ def audit_one_off_pings(tool_source, game):
                                epoch_provider=lambda: api.CONTROLLER["epoch"])
     game.change("sue", "hunterPositions", 1)
     used = game.inventory("sue", "hunterPositions")["used"]
-    report_fix(game.trackers["hunter"], 47.42, 8.42)
+    report_fix(game.members["hunter"], 47.42, 8.42)
 
     try:
         uncertain.deliver(pings=[{"path": "relay", "recipientMemberId": sue, "onDelivered": {"jokers": [{
@@ -1803,7 +1780,7 @@ def audit_one_off_pings(tool_source, game):
     assert recorded.delivered == ("hunters",) and recorded.jokers[0]["memberId"] == sue, recorded
     assert posted == [lost_id], "the delivery was looked up, never posted again"
     assert game.inventory("sue", "hunterPositions")["used"] == used + 1, "the joker was used once"
-    assert api.request("GET", f"/positions?deviceId={relay_mirror['id']}")[-1]["latitude"] == 47.42
+    assert api.request("GET", f"/positions?deviceId={relay_mirror}")[-1]["latitude"] == 47.42
 
     game.reconcile()
 
@@ -1841,13 +1818,13 @@ def audit_tool_requests(tool_source, game):
     from traccar_game_manager.domain.game.settings import normalize_game_settings
 
     client, gateway = tool_gateway(tool_source, game)
-    report_fix(game.trackers["ben"], 47.21, 8.21)
+    report_fix(game.members["ben"], 47.21, 8.21)
     member_id = game.member_id("ben")
     executed, logs = [], []
 
     class Actions:
         def participant(self, target):
-            return {"id": game.trackers["ben"]["id"], "name": "Ben", "caught": False} if target == member_id \
+            return {"id": game.trackers["ben"], "name": "Ben", "caught": False} if target == member_id \
                 else None
 
         def check(self, kind, item, parameters):
@@ -1891,7 +1868,7 @@ def audit_tool_requests(tool_source, game):
         == ("succeeded", "Ping 1 of 4 sent.", "Ping 1 von 4 gesendet."), (done, logs)
     assert executed == ["speedhuntStaticPing"]
     # The ping and the request's completion were one delivery: the hunters' mirror shows Ben's real position.
-    assert api.request("GET", f"/positions?deviceId={game.mirrors['ben']['id']}")[-1]["latitude"] == 47.21
+    assert api.request("GET", f"/positions?deviceId={game.mirrors['ben']}")[-1]["latitude"] == 47.21
     ben = game.participant("hunter", "ben")["speedhunt"]
     assert ben["running"] and ben["pings"] == 1, ben
     game.end_run("ben")
@@ -1913,7 +1890,7 @@ def run_break_through_tool(tool_source, game, seconds):
     client, gateway = tool_gateway(tool_source, game)
     settings = normalize_game_settings({})
     breaks = BreakService({}, clock=Clock())
-    tracker = game.trackers["anna"]["id"]
+    tracker = game.trackers["anna"]
     logs = []
 
     class Actions:
@@ -1956,7 +1933,7 @@ def run_break_through_tool(tool_source, game, seconds):
 
 
 def audit_tool(tool_source):
-    """Create, save, reload, plan members and delete a session through the Tool's repository."""
+    """Create, save, reload and delete a session through the Tool's repository."""
     sys.path.insert(0, tool_source)
     from traccar_game_manager.domain.game.session_log import new_entry
     from traccar_game_manager.domain.session.document import validate_session_document
@@ -1973,19 +1950,13 @@ def audit_tool(tool_source):
     jobs = ServerJobQueue()
     repository = ServerSessionRepository(client, server=server, jobs=jobs)
     name = api.PREFIX + "-tool"
-    draft = default_session_template(name)
-    draft["user_passwords"]["player"] = "player-" + secrets.token_hex(4)
-    session = repository.create(name, validate_session_document(draft, name))
+    session = repository.create(name, validate_session_document(default_session_template(name), name))
     session_id = repository.session_id(name)
     api.GAME_SESSION_IDS.append(session_id)
     session["game_settings"]["pings_per_speedhunt"] = 7
     repository.save(name, session)
-    repository.plan_members(name, {"anna-tracker": {"role": "player", "number": 1, "display_name": "Anna"},
-                                   "ben-tracker": {"role": "player", "number": 2, "display_name": "Ben"},
-                                   "hunter-tracker": {"role": "hunter", "number": 1, "display_name": "H"}})
-    members = api.request("GET", f"/game-sessions/{session_id}/members")
-    assert sorted((item["role"], item["number"], item["displayName"]) for item in members) == [
-        ("hunter", 1, "H"), ("player", 1, "Anna"), ("player", 2, "Ben")], members
+    api.request("POST", f"/game-sessions/{session_id}/open", {})
+    api.add_members(session_id, ("player", "Anna", None), ("player", "Ben", None), ("hunter", "H", None))
     logs = ServerSessionLogStore(client, jobs, repository.session_id)
     entry = new_entry("field.exit", "Left the playing field", at=datetime.now(timezone.utc), key="audit-1")
     logs.store(name, entry)
@@ -1993,15 +1964,15 @@ def audit_tool(tool_source):
     assert jobs.drain_events() == []
     reloaded = ServerSessionRepository(client, server=server, jobs=ServerJobQueue()).load(name)
     assert reloaded["game_settings"]["pings_per_speedhunt"] == 7
-    assert reloaded["user_passwords"]["player"] == draft["user_passwords"]["player"]
-    assert "device_list_path" not in reloaded, "The device list is a server document, not a local path"
-    assert "game_status" not in reloaded
+    assert {(item["role"], item["number"], item["display_name"]) for item in reloaded["members"]} == {
+        ("player", 1, "Anna"), ("player", 2, "Ben"), ("hunter", 1, "H")}, reloaded["members"]
     stored = api.request("GET", f"/game-sessions/{session_id}")
     assert api.PASSWORD not in json.dumps(stored), "The Traccar admin password must not be stored centrally"
     logs.prefetch(name)
     assert [(row["source"], row["key"], row["message"], row["data"]["type"]) for row in logs.rows(name)
             if row["source"] == "tool"] == [("tool", "audit-1", entry.title, "field.exit")], logs.rows(name)
-    assert repository.delete(name)
+    repository.delete(name)
+    api.request("GET", f"/game-sessions/{session_id}", expected=404)
     api.GAME_SESSION_IDS.remove(session_id)
     jobs.close(5)
 
@@ -2011,15 +1982,13 @@ def main(tool_source=None):
         sys.path.insert(0, tool_source)
     api.wait_for_server()
     admin_id = api.create_admin()
-    user_email = api.PREFIX + "-user@example.invalid"
-    user_password = secrets.token_hex(24)
-    user_id = api.create_user(api.PREFIX + "-user", user_email, user_password, False)
     fixtures = api.Fixtures()
     try:
         api.acquire_controller()
-        audit_http(fixtures, (user_email, user_password))
-        audit_device_list((user_email, user_password))
-        audit_controller(fixtures, user_id, (user_email, user_password))
+        _user, credentials = fixtures.person(api.PREFIX + "-user")
+        audit_http(fixtures, credentials)
+        audit_setup(fixtures, credentials)
+        audit_controller(fixtures)
         game = Game(fixtures, "game", {"pings_per_speedhunt": 4},
                     [("hunter", "hunter", "Hunter"), ("anna", "player", "Anna"), ("ben", "player", "Ben"),
                      ("sue", "supporter", "Sue"), ("spectator", "spectator", "Spectator")])
@@ -2039,12 +2008,12 @@ def main(tool_source=None):
         if tool_source:
             audit_one_off_pings(tool_source, game)
             audit_tool(tool_source)
-        print("MySQL/HTTP game-session audit passed: admin-only access, API version 26 (operator break stops and length changes), the device list (stored "
-              "trimmed, retry, 409, 422 with every failing row, fenced while running, deleted with its session), "
+        print("MySQL/HTTP game-session audit passed: admin-only access, API version 26 (operator break stops and length changes), the setup (as a whole, "
+              "dry run, 409, 422 with every broken rule, fenced while open, deleted with its session), "
               "one-off pings as "
               "intents through the Tool (manual, speedhunt static and operator fake, relay with its joker and "
               "record, a lost answer reconciled by lookup), revision conflicts and "
-              "idempotent retries, credential encryption at rest, timetable changesets (cells keyed by slot and "
+              "idempotent retries, timetable changesets (cells keyed by slot and "
               "member, canonical content, 422 rejections, retries), logs, "
               "cascading deletion, controller lease with fenced game and standard endpoints (path and body IDs, "
               "Jersey path numbers, permission keys as the resource reads them), push fencing and the outbox, "
@@ -2055,7 +2024,7 @@ def main(tool_source=None):
               "jokers, catch and release, planned and cancelled breaks, break timers the server runs while no "
               "lease is held (a break ended at its deadline, a planned break waiting for a Live Ping and starting "
               "with its full duration, events caught up by ID), mirror-only hunter "
-              "access for permissions, group and device moves and bindings, timetable fakes (released on moves, "
+              "access for permissions, group and device moves and the setup, timetable fakes (released on moves, "
               "ineligible content and cancellation), a timetable slot the server executes while no lease is held "
               "(fake used, events caught up by ID, completion), a live upload and a live relay the server runs while "
               "no lease is held (joker used with the first delivering tick, live share kept, events, stops), "
@@ -2065,10 +2034,9 @@ def main(tool_source=None):
               + (", plus the Tool's request processor, break service and repository round trip." if tool_source
                  else "."))
     finally:
-        fixtures.remove()
         api.delete_game_sessions()
+        fixtures.remove()
         api.release_controller()
-        api.sql(f"DELETE FROM tc_users WHERE id={user_id} AND email=" + api.literal(user_email) + ";")
         api.delete_admin(admin_id)
 
 

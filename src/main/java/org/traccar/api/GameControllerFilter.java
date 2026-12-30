@@ -43,13 +43,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Fences mutations with the game controller lease.
  * <ul>
  * <li>Game endpoints that change execution state require the current {@code controllerEpoch}: effects, the game reset,
- * opening and closing, simulation keys, members, resource rows, checkpoints, requests and jokers of any session, every
- * write of the running session (its game state, {@code running}, its timetable changes and execution toggle), and every
- * write of game notifications and proximity except what an app reports: a shown alert and its language.
- * Configuration edits of a stored session that is not running (settings, credentials, playing fields, the device
- * list, timetable changes and toggle, logs) and session creation need only their revision check; the game state is
- * checked again under the session lock ({@link GameUnfencedWrites}), so an edit that meets a game started meanwhile
- * answers 423. Without a controller nobody changes a running session, while the server's own execution goes on.</li>
+ * opening and closing, simulation keys, checkpoints, requests and jokers of any session, the setup of an open
+ * session, every write of the running session (its game state, {@code running}, its timetable changes and execution
+ * toggle), and every write of game notifications and proximity except what an app reports: a shown alert and its
+ * language. Configuration edits of a stored session that is not running (settings, the setup, playing fields, timetable
+ * changes and toggle, logs) and session creation need only their revision check; the game state is checked again under
+ * the session lock ({@link GameUnfencedWrites}), so an edit that meets a game started meanwhile answers 423. Without a
+ * controller nobody changes a running session, while the server's own execution goes on.</li>
  * <li>The game state ({@code PUT game-sessions/{id}/state}) is fenced, with one exception: without an epoch, any
  * administrator may stop a game while no lease is active ({@link GameExecutionService#change} accepts only a stop
  * then, and records who stopped it). Other accounts get the resource's 403 whatever the lease, so they cannot tell
@@ -82,8 +82,7 @@ public class GameControllerFilter implements ContainerRequestFilter, ContainerRe
     /** Parts of a session path fenced whatever session they name: exact parts, and first segments. */
     private static final Set<String> ALWAYS_FENCED_PARTS = Set.of("effects", "reset", "open", "close",
             "simulation-keys");
-    private static final Set<String> ALWAYS_FENCED_SEGMENTS = Set.of(
-            "members", "resources", "checkpoints", "requests", "jokers");
+    private static final Set<String> ALWAYS_FENCED_SEGMENTS = Set.of("checkpoints", "requests", "jokers");
     private static final Set<List<String>> APP_REPORTS = Set.of(
             List.of("game-notifications", "shown"), List.of("game-notifications", "language"));
     private static final String STATE_PART = "state";

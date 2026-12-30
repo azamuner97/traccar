@@ -30,7 +30,7 @@ public abstract class GameTimetableTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override
@@ -365,7 +365,7 @@ public abstract class GameTimetableTest extends GameTestBase {
         // Retiring cancels the member's editable cells and keeps the column; the plan revision advances.
         long revision = timetables.get(game.session()).revision();
         publisher.clear();
-        members.retire(game.session(), game.anna().id());
+        setup.retire(game.session(), game.anna().id());
         var read = timetables.get(game.session());
         assertEquals(revision + 1, read.revision());
         assertTrue(slot(game.session(), future).entries().isEmpty());
@@ -375,10 +375,10 @@ public abstract class GameTimetableTest extends GameTestBase {
         assertFalse(publisher.topic(GamePublisher.TIMETABLE).isEmpty());
         assertEquals(List.of("inactiveMember"), rejected(game.session(), set(future, null, game.anna(), "p")));
         // Another role is another member (retire, plan, bind), planned anew.
-        members.retire(game.session(), game.carla().id());
+        setup.retire(game.session(), game.carla().id());
         GameMember renewed = plan(game.session(), GameMember.PLAYER, "Carla again");
-        members.bindAccount(game.session(), renewed.id(), game.carla().userId());
-        members.bindTracker(game.session(), renewed.id(), device());
+        setup.account(game.session(), renewed.id(), game.carla().userId());
+        setup.tracker(game.session(), renewed.id(), device());
         apply(game.session(), column(renewed, null), set(future, null, renewed, "2H"));
         assertEquals("2H", entry(timetables, game.session(), future, renewed.id()).content());
     }
@@ -432,7 +432,7 @@ public abstract class GameTimetableTest extends GameTestBase {
         // Retiring releases the member's fakes on the cells it cancels.
         long retired = armFake(game.session(), game.anna(), entry(timetables, game.session(),
                 result.slots().get("retire"), game.anna().id()).id(), 46.5, 7.5);
-        members.retire(game.session(), game.anna().id());
+        setup.retire(game.session(), game.anna().id());
         assertEquals(GameJokerRepository.RELEASED, reservationStatus(retired));
         assertEquals(GameJokerRepository.RELEASED, reservationStatus(fakes.get("eligible")));
         assertEquals(List.of(), reconcile(game.session()));

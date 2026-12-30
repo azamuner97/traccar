@@ -11,6 +11,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -197,7 +198,7 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
 
         // Another phone plays Anna: the old account sees nothing any more, the new one all of it.
         int replacement = user();
-        members.bindAccount(cast.session, anna, replacement);
+        setup.person(cast.session, anna, (long) replacement);
         assertEquals(List.of(), cast.links("Anna"));
         assertEquals(before.get("Anna"), cast.links(replacement));
         assertEquals(1, publisher.access.size());
@@ -205,18 +206,19 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
                 .map(GamePublisher.AccessLink::userId).toList()));
         assertTrue(publisher.access.getFirst().contains(new GamePublisher.AccessLink(cast.account("Anna"),
                 Device.class, cast.devices.get("Anna"), false)));
-        members.bindAccount(cast.session, anna, cast.account("Anna"));
+        setup.person(cast.session, anna, cast.account("Anna"));
         assertEquals(before, actual(cast));
 
-        // Another tracker: the account sees it instead of the former one.
+        // Another tracker, because another session uses hers: the account sees it instead of the former one.
         long former = cast.devices.get("Anna");
-        cast.devices.put("Anna", (long) device());
-        members.bindTracker(cast.session, anna, cast.devices.get("Anna"));
+        replacedTracker(cast.session, members.get(cast.session, anna));
+        cast.read();
+        assertNotEquals(former, cast.devices.get("Anna"));
         assertEquals(before, actual(cast));
         assertEquals(0, number("SELECT COUNT(*) FROM tc_user_device WHERE deviceid = ?", former));
 
         // Anna leaves: she sees nothing, and nobody sees a copy of her as a single device.
-        members.retire(cast.session, anna);
+        setup.retire(cast.session, anna);
         assertEquals(List.of(), cast.links("Anna"));
         assertFalse(cast.links("Ben").contains("device Anna>player"));
         assertFalse(cast.links("Carl").contains("device Anna>supporter"));
@@ -229,21 +231,21 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
         Cast cast = openCast();
         Map<String, List<String>> before = actual(cast);
 
-        resources.retire(GameResource.Kind.MIRROR, cast.session, cast.rows.get("Anna>player"));
+        setup.retiring(GameResource.Kind.MIRROR, cast.session, cast.rows.get("Anna>player"));
         assertFalse(cast.links("Ben").contains("device Anna>player"));
-        resources.reactivate(GameResource.Kind.MIRROR, cast.session, cast.rows.get("Anna>player"));
+        setup.change(cast.session, places -> places);
         assertEquals(before, actual(cast));
-        long former = cast.devices.get("Anna>player");
-        cast.devices.put("Anna>player", (long) device());
-        resources.rebind(GameResource.Kind.MIRROR, cast.session, cast.rows.get("Anna>player"),
-                cast.devices.get("Anna>player"));
+        // A copy and a group that were deleted in Traccar are made again.
+        execute("DELETE FROM tc_devices WHERE id = ?", cast.devices.get("Anna>player"));
+        setup.change(cast.session, places -> places);
+        cast.read();
         assertEquals(before, actual(cast));
-        assertEquals(0, number("SELECT COUNT(*) FROM tc_user_device WHERE deviceid = ?", former));
 
-        resources.retire(GameResource.Kind.GROUP, cast.session, cast.rows.get("playerToHunter"));
+        setup.retiring(GameResource.Kind.GROUP, cast.session, cast.rows.get("playerToHunter"));
         assertEquals(List.of("group hunter", "group supporterToHunter"), cast.links("Hugo"));
-        resources.remove(GameResource.Kind.GROUP, cast.session, cast.rows.get("playerToHunter"));
-        cast.addGroup("playerToHunter", "playerToHunter", null);
+        execute("DELETE FROM tc_groups WHERE id = ?", cast.groups.get("playerToHunter"));
+        setup.change(cast.session, places -> places);
+        cast.read();
         assertEquals(before, actual(cast));
     }
 
@@ -269,12 +271,10 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
         assertNotNull(sessions.get(cast.session).openedAt());
 
         // A group cannot bring the access later either: with the switch on, the real group is missing at first.
-        resources.retire(GameResource.Kind.GROUP, cast.session, cast.rows.get("player"));
-        resources.remove(GameResource.Kind.GROUP, cast.session, cast.rows.get("player"));
+        execute("DELETE FROM tc_game_session_groups WHERE id = ?", cast.rows.get("player"));
         access(cast, allSwitches.stream().filter(item -> !item.target().equals("supporter"))
                 .collect(java.util.stream.Collectors.toSet()));
-        long group = cast.groups.get("player");
-        assertStatus(409, () -> resources.addGroup(cast.session, group, "player", null));
+        assertStatus(409, () -> setup.change(cast.session, places -> places));
         assertFalse(cast.links("Hugo").contains("group player"));
     }
 
@@ -290,8 +290,8 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
         try {
             Cast cast = openCast();
             groupsOf(cast, "Anna>hunter", cast.groups.get("playerToHunter"));
-            members.retire(cast.session, cast.members.get("Anna"));
-            members.retire(cast.session, cast.members.get("Hugo"));
+            setup.retire(cast.session, cast.members.get("Anna"));
+            setup.retire(cast.session, cast.members.get("Hugo"));
 
             Set<String> shown = Set.of("Anna", "Anna>player", "Anna>supporter", "Anna>hunter", "Hugo", "Hugo>Anna",
                     "Hugo>Ben", "Hugo>Carl", "Hugo>Cleo");
@@ -311,8 +311,7 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
                             && entry.getKey().contains(cast.account("Hera"))));
 
             // Anna hunts now: the group of the copies for hunters has none of her.
-            long hunter = plan(cast.session, "hunter").id();
-            members.bindAccount(cast.session, hunter, cast.account("Anna"));
+            setup.add(cast.session, "hunter", "Anna", cast.account("Anna"));
             assertEquals(COPIES.get("Hugo"), cast.links("Anna"));
         } finally {
             execute("UPDATE tc_users SET administrator = FALSE WHERE id = ?", admin);
@@ -328,8 +327,8 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
             execute("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", cast.account(name),
                     cast.devices.get("Anna"));
         }
-        members.bindAccount(cast.session, cast.members.get("Sam"), user());
-        members.retire(cast.session, cast.members.get("Sue"));
+        setup.person(cast.session, cast.members.get("Sam"), (long) user());
+        setup.retire(cast.session, cast.members.get("Sue"));
         assertEquals(List.of(), cast.links("Sam"));
         assertEquals(List.of(), cast.links("Sue"));
     }
@@ -340,9 +339,9 @@ public abstract class GameMemberAccessTest extends GameCastTestBase {
         execute("UPDATE tc_users SET administrator = TRUE WHERE id = ?", admin);
         Cast cast = openCast();
         Cast other = cast();
-        members.retire(cast.session, cast.members.get("Anna"));
+        setup.retire(cast.session, cast.members.get("Anna"));
         assertEquals(cast.groups.size() + 4 + other.groups.size(), cast.links(admin).size());
-        members.bindAccount(cast.session, cast.members.get("Sue"), admin);
+        setup.account(cast.session, cast.members.get("Sue"), admin);
         execute("UPDATE tc_users SET administrator = FALSE WHERE id = ?", admin);
         members.administratorChanged(admin);
         assertEquals(COPIES.get("Sue"), cast.links(admin));

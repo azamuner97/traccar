@@ -37,7 +37,7 @@ public abstract class GameHunterProximityTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override
@@ -223,7 +223,7 @@ public abstract class GameHunterProximityTest extends GameTestBase {
     @Test
     void aMemberWithoutATrackerGetsNoJoker() throws Exception {
         Game game = game();
-        GameMember sue = members.unbindTracker(game.session(), game.sue().id());
+        GameMember sue = setup.untracked(game.session(), game.sue().id());
         assertNull(sue.trackerId());
         jokers.change(game.session(), new GameJokerService.Change(sue.id(), GameJokerRepository.HUNTER_PROXIMITY, 1,
                 null, null), "Operator");
@@ -373,7 +373,7 @@ public abstract class GameHunterProximityTest extends GameTestBase {
         // A caught member starts none.
         assertStatus(409, () -> jokers.startHunterProximity(game.session(), game.anna().id(), null, true,
                 "Operator"));
-        members.retire(game.session(), game.ben().id());
+        setup.retire(game.session(), game.ben().id());
         GameState.HunterProximity retired = row(game, bens.id());
         assertEquals(GameState.ENDED, retired.state());
         assertEquals(GameHunterProximityRepository.RETIRED, retired.endReason());

@@ -20,8 +20,10 @@ web app pinned by the `traccar-web` submodule.
   compares it with the session and creates, renames or retires what differs:
   members, trackers, mirrors, groups and links, all of it or nothing. A dry run
   answers the same differences, warnings and refusals without a change
-  (`GameSetupService`). It is not possible in a closed session. A tracker that
-  another session uses too stays unchanged; the member gets a new one.
+  (`GameSetupService`). It is not possible in a closed session. Operators are told
+  with `game-sessions`. A tracker that
+  another session uses too stays unchanged; the member gets a new one. Nothing
+  else changes members, mirrors and groups of a session.
 - **Deleting a session deletes its data in Traccar.** Trackers, mirrors and
   groups that no other session uses go with their positions and events. A request
   works for a few seconds and answers 202 with the devices that are left; repeat
@@ -47,24 +49,26 @@ web app pinned by the `traccar-web` submodule.
   planned times of playing fields even if the Tool disconnects. The Tool sends
   one-off ping intents to the server, which applies the game rules and routes
   positions to the appropriate mirror devices.
-- **Mirrors are protected.** Only the game writes a mirror's positions: uploads for
-  it over any tracker protocol are answered like those of an unknown device and
-  change nothing. Only administrators receive a mirror's `uniqueId`, which
-  contains the real tracker's (`GameMirrorDevices`). A device is a mirror when a
-  session has a mirror row for it, or when its attribute `traccarToolMirror` is
-  `true`; the Tool creates every mirror with it. Members cannot remove it, nor
-  delete a mirror or its positions.
-- **Tracker keys.** The own phone app uploads positions with a secret key in place
-  of a device ID (`mhk_…`, OsmAnd protocol, stored as SHA-256, `GameTrackerKeys`).
-  A position counts if it was recorded between the key's start and end and between
-  the first opening and the closing of the session, even if it arrives later. A new
-  key of the same phone starts with its old one, so stored positions still count;
-  the first key of a member starts when the person became this member; any other key
-  starts when it is made. Every other upload with such an ID is answered with 200 and discarded, so
-  that no phone repeats it forever. Keys are masked in the protocol log and in
-  forwarded raw data. Each member has one current key: another phone, the
-  simulation, a retirement or a new person ends it. Only administrators receive the
-  `uniqueId` of members' trackers, as of mirrors.
+- **Trackers and mirrors are protected.** Uploads with the `uniqueId` of a mirror
+  or of a member's tracker, retired members included, are answered like those of an
+  unknown device over any tracker protocol, also with automatic registration, and
+  change nothing: only the game writes a mirror's positions, and a tracker takes
+  only uploads with a key. Only administrators receive these IDs
+  (`GameMirrorDevices`, `ConnectionManager`). A device is a mirror when a session
+  has a mirror row for it, or when its attribute `traccarToolMirror` is `true`; the
+  server creates every mirror with it. Members cannot remove it, nor delete a mirror
+  or its positions.
+- **Tracker keys.** The own phone app uploads positions with a secret key in
+  place of a device ID (`mhk_…`, OsmAnd protocol, stored as SHA-256,
+  `GameTrackerKeys`). A position counts if it was recorded between the key's
+  start and end, between the first opening and the closing of the session, and
+  since the newest reset of its game, even if it arrives later. A new key of the
+  same phone starts with its old one, so stored positions still count; the first
+  key of a member starts when the person became this member; any other key
+  starts when it is made. Every other upload with such an ID is answered with
+  200 and discarded, so that no phone repeats it forever. Keys are masked in the
+  protocol log and in forwarded raw data. Each member has one current key:
+  another phone, the simulation, a retirement or a new person ends it.
 - **Phones.** The app reads what it needs from `/api/game-app/config`, makes its
   phone ready and reports failed permissions. Operators see per member whether the
   phone is ready, incomplete, lost or was never ready, with hints about Wi-Fi, data
@@ -130,7 +134,8 @@ web app pinned by the `traccar-web` submodule.
   until it sends again, and their positions and events from before the reset are
   deleted: a request works for a few seconds and answers 202 with the devices
   that are left; repeat it with the same `resetId` until 200. What arrived after
-  the reset stays, and devices that another session uses too are left alone
+  the reset stays, but what a phone recorded before it and sends later is
+  discarded. Devices that another session uses too are left alone
   (`GameResetService`).
 - **Session log.** One log per session holds the controlling Tool's entries and
   the server's own events: game state, Silenthunt-Pings, timetable edits, live

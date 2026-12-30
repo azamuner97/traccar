@@ -86,7 +86,7 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
         if (!tracker.covers(position.getFixTime().toInstant())) {
             return discard(channel);
         }
-        if (getDeviceSession(channel, remoteAddress, tracker.uniqueId()) == null) {
+        if (getTrackerSession(channel, remoteAddress, tracker) == null) {
             // The lookup failed, so the phone has to repeat the upload.
             sendResponse(channel, HttpResponseStatus.BAD_REQUEST);
             return DISCARDED;

@@ -11,19 +11,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
-/**
- * Revisioned session documents: credentials (tc_game_session_credentials), the device list (tc_game_device_lists) and
- * component checkpoints (tc_game_session_checkpoints). Revision 0 means that a document does not exist yet.
- */
+/** Component checkpoints of a session (tc_game_session_checkpoints). Revision 0 means that one does not exist yet. */
 public final class GameDocumentRepository {
-
-    /** A stored document: its revision and its text (ciphertext for credentials). */
-    public record Stored(long revision, String text) {
-    }
-
-    /** A stored document with the time of its last write. */
-    public record StoredAt(long revision, String text, Instant updatedAt) {
-    }
 
     /** A stored checkpoint row. */
     public record CheckpointRow(String component, int schemaVersion, long revision, String document,
@@ -31,38 +20,6 @@ public final class GameDocumentRepository {
     }
 
     private GameDocumentRepository() {
-    }
-
-    // Credentials -------------------------------------------------------------------------------------------
-
-    public static Optional<Stored> credentials(GameTransaction transaction, long sessionId) throws SQLException {
-        return transaction.first("SELECT revision, ciphertext FROM tc_game_session_credentials"
-                + " WHERE gamesessionid = ?", rows -> new Stored(rows.getLong(1), rows.getString(2)), sessionId);
-    }
-
-    public static void putCredentials(GameTransaction transaction, long sessionId, long revision, String ciphertext)
-            throws SQLException {
-        if (transaction.update("UPDATE tc_game_session_credentials SET revision = ?, ciphertext = ?"
-                + " WHERE gamesessionid = ?", revision, ciphertext, sessionId) == 0) {
-            transaction.update("INSERT INTO tc_game_session_credentials (gamesessionid, revision, ciphertext)"
-                    + " VALUES (?, ?, ?)", sessionId, revision, ciphertext);
-        }
-    }
-
-    // Device list -------------------------------------------------------------------------------------------
-
-    public static Optional<StoredAt> deviceList(GameTransaction transaction, long sessionId) throws SQLException {
-        return transaction.first("SELECT revision, data, updatedat FROM tc_game_device_lists WHERE gamesessionid = ?",
-                rows -> new StoredAt(rows.getLong(1), rows.getString(2), GameTime.get(rows, "updatedat")), sessionId);
-    }
-
-    public static void putDeviceList(GameTransaction transaction, long sessionId, long revision, String data)
-            throws SQLException {
-        if (transaction.update("UPDATE tc_game_device_lists SET revision = ?, data = ?, updatedat = ?"
-                + " WHERE gamesessionid = ?", revision, data, transaction.now(), sessionId) == 0) {
-            transaction.update("INSERT INTO tc_game_device_lists (gamesessionid, revision, data, updatedat)"
-                    + " VALUES (?, ?, ?, ?)", sessionId, revision, data, transaction.now());
-        }
     }
 
     // Checkpoints -------------------------------------------------------------------------------------------

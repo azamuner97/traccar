@@ -55,12 +55,6 @@ public class GameSetupService {
                 sessionId).orElseThrow(() -> GameErrors.notFound("Game session not found"));
     }
 
-    /** Whoever changes a member of the locked session makes updates that do not know of it outdated. */
-    static void changed(GameTransaction transaction) throws SQLException {
-        transaction.update("UPDATE tc_game_sessions SET setuprevision = setuprevision + 1 WHERE id = ?",
-                transaction.session());
-    }
-
     public GameSetup.View get(long sessionId) throws Exception {
         return transactions.read(transaction -> view(transaction, sessionId, List.of(), List.of()));
     }
@@ -153,9 +147,12 @@ public class GameSetupService {
             GameSessionAccess.replace(transaction, sessionId, plan.switches());
             devices.publish(publisher);
             settle();
-            changed(transaction);
+            transaction.update("UPDATE tc_game_sessions SET setuprevision = setuprevision + 1 WHERE id = ?",
+                    sessionId);
             transaction.bumpSession();
             GameMemberService.publishStatus(transaction, publisher, sessionId);
+            // Other operators have the session open too, and it can be one that tells its members nothing.
+            transaction.afterCommit(() -> publisher.operators(GameSessionService.SESSIONS_INVALIDATION));
             return view(transaction, sessionId, changes, warnings(plan));
         }
 
@@ -271,7 +268,7 @@ public class GameSetupService {
             }
             accounts.remove(null);
             playing.remove(null);
-            GameMemberAccess.sync(transaction, publisher, new GameMemberAccess.Former(accounts, replaced, Set.of()));
+            GameMemberAccess.sync(transaction, publisher, new GameMemberAccess.Former(accounts, replaced));
             GameAccessRule.checkDerived(transaction, sessionId, "The setup cannot be changed");
             for (GameMember member : changed) {
                 members.settle(transaction, member);

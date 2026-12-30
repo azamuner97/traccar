@@ -158,7 +158,7 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
         session = session();
         player = bound(session, "player");
         mirror = device();
-        resources.addMirror(session, mirror, player.id(), "hunter", null);
+        setup.mirror(session, mirror, player.id(), "hunter", null);
         tracker = device();
         member = user();
         administrator = user();
@@ -450,7 +450,7 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
     }
 
     @Test
-    void aTrackerStillUploads() throws Exception {
+    void anOrdinaryDeviceStillUploads() throws Exception {
         Client client = new Client();
         for (int i = 0; i < 2; i++) {
             assertEquals(OK, client.upload(uniqueId(tracker)));
@@ -459,8 +459,55 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
         assertEquals(Device.STATUS_ONLINE, stored(tracker).getStatus());
         assertNotNull(stored(tracker).getLastUpdate());
         assertNotNull(connections.getDeviceSession(tracker));
-        // The member's own tracker, the mirror's source, is no mirror either.
-        assertEquals(OK, new Client().upload(uniqueId(player.trackerId())));
+        // In protocols that name the device once, too.
+        Client binary = new Client();
+        for (String[] ids : List.of(new String[] {"0", uniqueId(tracker)}, new String[0])) {
+            assertEquals(tracker, connections.getDeviceSession(
+                    mock(Protocol.class), binary.channel, binary.address, ids).getDeviceId());
+        }
+    }
+
+    /** Only uploads with a key write positions of a member's tracker, whoever learned its ID. */
+    @Test
+    void uploadsWithTheIdOfAMembersTrackerAreRefused() throws Exception {
+        config.setString(Keys.DATABASE_REGISTER_UNKNOWN, "true");
+        config.setString(Keys.DATABASE_REGISTER_UNKNOWN_REGEX, ".*");
+        try {
+            GameMember retired = setup.retire(session, bound(session, "hunter").id());
+            assertFalse(retired.active());
+            var listener = listen(member);
+            var administratorListener = listen(administrator);
+            for (long device : List.of(player.trackerId(), retired.trackerId())) {
+                allow(member, device);
+                allow(administrator, device);
+                String before = json.writeValueAsString(stored(device));
+                long devices = number("SELECT COUNT(*) FROM tc_devices");
+                clearInvocations(administratorListener);
+
+                Client client = new Client();
+                assertEquals(BAD_REQUEST, client.upload(uniqueId(device)));
+                connections.updateLog(client.record());
+                assertNull(client.received());
+                // Every other protocol asks here, by one or several IDs, and later by the connection alone.
+                Client binary = new Client();
+                for (String[] ids : List.of(new String[] {uniqueId(device)},
+                        new String[] {"unknown-first", uniqueId(device)}, new String[0])) {
+                    assertNull(connections.getDeviceSession(
+                            mock(Protocol.class), binary.channel, binary.address, ids));
+                }
+
+                assertEquals(before, json.writeValueAsString(stored(device)));
+                assertEquals(devices, number("SELECT COUNT(*) FROM tc_devices"));
+                assertNull(connections.getDeviceSession(device));
+                // Only administrators learn which ID was refused.
+                verify(administratorListener).onUpdateLog(any());
+            }
+            verify(listener, never()).onUpdateLog(any());
+            verify(listener, never()).onUpdateDevice(any());
+            verifyNoInteractions(notifications, commands);
+        } finally {
+            config.setString(Keys.DATABASE_REGISTER_UNKNOWN, "false");
+        }
     }
 
     @Test
@@ -468,7 +515,7 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
         Client open = new Client();
         assertEquals(OK, open.upload(uniqueId(tracker)));
         assertNotNull(open.received());
-        var row = resources.addMirror(session, tracker, player.id(), "player", null);
+        var row = setup.mirror(session, tracker, player.id(), "player", null);
         Device before = stored(tracker);
         clearInvocations(notifications, commands);
 
@@ -483,9 +530,9 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
         assertEquals(json.writeValueAsString(before), json.writeValueAsString(stored(tracker)));
         verifyNoInteractions(notifications, commands);
 
-        resources.retire(GameResource.Kind.MIRROR, session, row.id());
+        setup.retiring(GameResource.Kind.MIRROR, session, row.id());
         assertEquals(BAD_REQUEST, new Client().upload(uniqueId(tracker)));
-        resources.remove(GameResource.Kind.MIRROR, session, row.id());
+        execute("DELETE FROM tc_game_mirrors WHERE id = ?", row.id());
         assertEquals(OK, new Client().upload(uniqueId(tracker)));
     }
 
@@ -495,7 +542,7 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
         assertNotNull(connections.getDeviceSession(
                 mock(Protocol.class), client.channel, client.address, uniqueId(tracker)));
         assertNotNull(connections.getDeviceSession(mock(Protocol.class), client.channel, client.address));
-        resources.addMirror(session, tracker, player.id(), "player", null);
+        setup.mirror(session, tracker, player.id(), "player", null);
         assertNull(connections.getDeviceSession(mock(Protocol.class), client.channel, client.address));
     }
 
@@ -764,7 +811,7 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
         verify(memberListener).onUpdateLog(any());
         verify(administratorListener).onUpdateLog(any());
 
-        resources.addMirror(session, tracker, player.id(), "player", null);
+        setup.mirror(session, tracker, player.id(), "player", null);
         clearInvocations(memberListener, administratorListener);
         connections.updateLog(client.record());
         assertEquals(BAD_REQUEST, client.upload(uniqueId(tracker)));

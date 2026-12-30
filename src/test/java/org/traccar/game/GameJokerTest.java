@@ -30,7 +30,7 @@ public abstract class GameJokerTest extends GameTestBase {
 
     @Override
     protected Set<GameBindingHook> hooks() {
-        return Set.of(new GamePlanInvalidation(publisher), new GameAccessRule(transactions));
+        return Set.of(new GamePlanInvalidation(publisher));
     }
 
     @Override
@@ -288,11 +288,11 @@ public abstract class GameJokerTest extends GameTestBase {
                 new GameRequestService.Submission(GameRequest.TERMINATE, anna.id(), revision - 1, null))));
 
         // A member without a tracker uses no jokers.
-        GameMember unbound = members.bindAccount(session, plan(session, "player").id(), user());
+        GameMember unbound = setup.account(session, plan(session, "player").id(), user());
         assertStatus(403, () -> submit(unbound, GameRequest.HUNTER_POSITIONS, null));
         // A retired member's account takes part in nothing any more.
         GameMember retired = bound(session, "supporter");
-        members.retire(session, retired.id());
+        setup.retire(session, retired.id());
         assertStatus(403, () -> submit(retired, GameRequest.HUNTER_POSITIONS, null));
 
         apply(session, new GameOperation.Catch(anna.id(), null));
@@ -588,7 +588,7 @@ public abstract class GameJokerTest extends GameTestBase {
         assertEquals(1, told(session, ben).size());
 
         // Without an account there is nobody to tell; the grant counts all the same.
-        members.unbindAccount(session, ben.id());
+        setup.person(session, ben.id(), null);
         publisher.clear();
         assertEquals(3, change(session, ben, GameJokerRepository.FAKE_PING, 1, null).available());
         assertEquals(List.of(), publisher.pushes);
@@ -603,7 +603,7 @@ public abstract class GameJokerTest extends GameTestBase {
         GameMember retired = bound(session, "hunter");
         GameMember spectator = bound(session, "spectator");
         plan(session, "hunter");
-        members.retire(session, retired.id());
+        setup.retire(session, retired.id());
         publisher.clear();
         grant(session, null, GameJokerRepository.SPEEDHUNT, 3);
         // One announcement and one batch of pushes for all of them.
@@ -1166,15 +1166,15 @@ public abstract class GameJokerTest extends GameTestBase {
         requests.claim(session, hunting.id(), EPOCH);
         publisher.clear();
 
-        members.bindTracker(session, anna.id(), device());
+        replacedTracker(session, anna);
         assertEquals(GameRequest.EXPIRED, requests.operatorList(session, false, 0).stream()
                 .filter(item -> item.id() == open.id()).findFirst().orElseThrow().status());
         assertTrue(jokers.own(anna).reservations().isEmpty());
         assertEquals(GameState.CANCELLED, state.breaks(session).getFirst().state());
         assertEquals(Set.of(anna.id()), publisher.topic(GamePublisher.JOKERS).getFirst().members());
 
-        // A hunter's new account fails the hunter's executing request; the pool joker returns.
-        members.bindAccount(session, hunter.id(), user());
+        // Another person as the hunter fails the hunter's executing request; the pool joker returns.
+        setup.person(session, hunter.id(), (long) user());
         var failed = requests.operatorList(session, false, 0).stream().filter(item -> item.id() == hunting.id())
                 .findFirst().orElseThrow();
         assertEquals(GameRequest.FAILED, failed.status());
@@ -1184,6 +1184,13 @@ public abstract class GameJokerTest extends GameTestBase {
     }
 
     // Mirror-only hunter access -----------------------------------------------------------------------------
+
+    /** Sets a session up and puts the group of its real players into another one. */
+    private void watched(long session, long group) throws Exception {
+        setup.change(session, places -> places);
+        execute("UPDATE tc_groups SET groupid = ? WHERE id = (SELECT groupid FROM tc_game_session_groups"
+                + " WHERE gamesessionid = ? AND purpose = 'player')", group, session);
+    }
 
     @Test
     void breakAndFakeJokersNeedMirrorOnlyHunterAccess() throws Exception {
@@ -1218,19 +1225,18 @@ public abstract class GameJokerTest extends GameTestBase {
         assertStatus(422, () -> rule.check(new GameAccessRule.Change(List.of(new long[] {hunter.userId(),
             anna.trackerId()}), List.of(), java.util.Map.of(), java.util.Map.of())));
 
-        // Binding a tracker a hunter sees, or a hunter account that sees a tracker, is refused. Direct links to
-        // trackers of the session would not matter: the server removes them.
-        int seen = device();
-        execute("UPDATE tc_devices SET groupid = ? WHERE id = ?", other, seen);
-        assertStatus(422, () -> members.bindTracker(session, anna.id(), seen));
+        // A setup that gives a hunter to somebody who sees a tracker is refused. Links to trackers and groups of the
+        // session itself would not matter: the server removes them.
         int watcher = user();
+        watched(session, outer);
         execute("INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)", watcher, outer);
-        assertStatus(422, () -> members.bindAccount(session, hunter.id(), watcher));
-        assertEquals(anna.trackerId(), members.get(session, anna.id()).trackerId());
+        assertStatus(409, () -> setup.person(session, hunter.id(), (long) watcher));
+        assertStatus(409, () -> setup.add(session, "hunter", "Watcher", (long) watcher));
+        assertEquals(hunter.userId(), members.get(session, hunter.id()).userId());
         // A session without break or fake jokers has no such rule.
         long free = running(SETTINGS);
         GameMember carla = bound(free, "player");
-        members.bindAccount(free, plan(free, "hunter").id(), watcher);
+        setup.account(free, plan(free, "hunter").id(), watcher);
         execute("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", watcher, carla.trackerId());
         assertStatus(409, () -> grant(free, carla, GameJokerRepository.FAKE_PING, 1));
     }
@@ -1252,10 +1258,10 @@ public abstract class GameJokerTest extends GameTestBase {
         // The held reservation protects the session: new hunter access to the tracker is refused.
         assertStatus(422, () -> rule.check(direct));
         int watcher = user();
-        int watched = group();
-        execute("UPDATE tc_devices SET groupid = ? WHERE id = ?", watched, anna.trackerId());
-        execute("INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)", watcher, watched);
-        assertStatus(422, () -> members.bindAccount(session, plan(session, "hunter").id(), watcher));
+        int outer = group();
+        watched(session, outer);
+        execute("INSERT INTO tc_user_group (userid, groupid) VALUES (?, ?)", watcher, outer);
+        assertStatus(409, () -> setup.add(session, "hunter", "Watcher", (long) watcher));
 
         // Access granted behind the server's back keeps the break from starting.
         execute("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", hunter.userId(), anna.trackerId());
@@ -1286,7 +1292,7 @@ public abstract class GameJokerTest extends GameTestBase {
         assertStatus(409, () -> submit(ben, GameRequest.BREAK, null));
         publisher.clear();
 
-        members.retire(session, anna.id());
+        setup.retire(session, anna.id());
         var run = state.runs(session).getFirst().run();
         assertFalse(run.active());
         assertEquals(GameState.TERMINATED, run.outcome());
@@ -1312,9 +1318,9 @@ public abstract class GameJokerTest extends GameTestBase {
         long reservation = jokers.own(anna).reservations().stream()
                 .filter(item -> GameJokerRepository.BREAK.equals(item.type())).findFirst().orElseThrow().id();
 
-        // The account was resolved to Anna before the member was rebound; its writes then find no membership.
+        // The account was resolved to Anna before somebody else played the member; its writes then find no membership.
         GameMember former = anna;
-        GameMember rebound = members.bindAccount(session, anna.id(), user());
+        GameMember rebound = setup.person(session, anna.id(), (long) user());
         assertStatus(403, () -> submit(former, GameRequest.HUNTER_POSITIONS, null));
         assertStatus(403, () -> requests.cancel(former, open.id()));
         assertStatus(403, () -> jokers.cancel(former, reservation));

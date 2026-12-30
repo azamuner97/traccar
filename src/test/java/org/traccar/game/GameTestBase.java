@@ -24,7 +24,6 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -49,7 +48,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public abstract class GameTestBase {
 
     protected static final Instant T0 = Instant.parse("2026-01-15T12:00:00Z");
-    protected static final String KEY = Base64.getEncoder().encodeToString(new byte[32]);
 
     /** A clock that tests move forward. */
     protected static final class TestClock extends Clock {
@@ -280,6 +278,7 @@ public abstract class GameTestBase {
     protected GameSessionService sessions;
     protected GameMemberService members;
     protected GameResourceService resources;
+    protected GameSetupFixture setup;
 
     /** A new database with the master changelog and model 2 applied. */
     protected abstract DataSource database() throws Exception;
@@ -301,6 +300,7 @@ public abstract class GameTestBase {
         sessions = new GameSessionService(transactions, mapper);
         members = new GameMemberService(transactions, hooks(), publisher);
         resources = new GameResourceService(transactions);
+        setup = new GameSetupFixture(transactions, members, publisher);
         createServices();
     }
 
@@ -329,10 +329,6 @@ public abstract class GameTestBase {
     protected TaskGameExecution execution(GameExecutionRunner<?>... runners) {
         return new TaskGameExecution(transactions, scheduler, new GamePlayingFieldRunner(transactions, publisher),
                 List.of(runners));
-    }
-
-    protected GameCredentialCipher cipher() {
-        return new GameCredentialCipher(KEY);
     }
 
     // Database helpers --------------------------------------------------------------------------------------
@@ -483,21 +479,29 @@ public abstract class GameTestBase {
     }
 
     protected GameMember plan(long session, String role) throws Exception {
-        return members.plan(session, role, null, role + " " + UUID.randomUUID().toString().substring(0, 8));
+        return setup.plan(session, role, role + " " + UUID.randomUUID().toString().substring(0, 8));
     }
 
     protected GameMember plan(long session, String role, String displayName) throws Exception {
-        return members.plan(session, role, null, displayName);
+        return setup.plan(session, role, displayName);
     }
 
     /** A planned member bound to a new account and, except a spectator, a new tracker. */
     protected GameMember bound(long session, String role) throws Exception {
         GameMember member = plan(session, role);
-        member = members.bindAccount(session, member.id(), user());
+        member = setup.account(session, member.id(), user());
         if (!GameMember.SPECTATOR.equals(role)) {
-            member = members.bindTracker(session, member.id(), device());
+            member = setup.tracker(session, member.id(), device());
         }
         return member;
+    }
+
+    /** Gives a member another tracker: a setup replaces one that another session uses as well. */
+    protected GameMember replacedTracker(long session, GameMember member) throws Exception {
+        long other = prepared("{}");
+        setup.tracker(other, plan(other, GameMember.PLAYER).id(), member.trackerId());
+        setup.change(session, places -> places);
+        return members.get(session, member.id());
     }
 
     /**

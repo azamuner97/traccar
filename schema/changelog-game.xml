@@ -2860,4 +2860,12 @@
     </createTable>
   </changeSet>
 
+  <!-- The server sets sessions up itself: no device list of the Tool, and no passwords of accounts it made. -->
+  <changeSet author="traccar-tool" id="tc_game_device_lists-drop">
+    <dropTable tableName="tc_game_device_lists" />
+  </changeSet>
+  <changeSet author="traccar-tool" id="tc_game_session_credentials-drop">
+    <dropTable tableName="tc_game_session_credentials" />
+  </changeSet>
+
 </databaseChangeLog>
