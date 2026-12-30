@@ -4151,7 +4151,10 @@ paths:
       summary: Deletes a session with its trackers, copies, groups and their positions and events
       description: >-
         Works for a few seconds. 202 says how many devices are left: repeat the request until it answers 204. The
-        first request closes an open session, so its members lose their access at once; the session itself goes last.
+        first request closes the session, also one that was never opened, so its members lose their access at once,
+        temporary access included, and its setup cannot be changed any more. A deletion that has begun leaves the
+        session closed, also when it is not repeated. The session itself goes last. If it is opened again meanwhile,
+        a request that is still working stops with 409.
         Accounts, geofences, and devices and groups that another session uses stay.
         A session whose game runs cannot be deleted: stop the game first. Its writes are fenced, so without the
         controller epoch the request answers 423; with it, 409.
@@ -4767,7 +4770,8 @@ paths:
         role or number the member is retired and a new one is created with the person of the place. A place without id
         is a new member. An active member that is missing is retired; it keeps its tracker and track. A place without
         person is a placeholder. The server completes the trackers, copies and groups in Traccar, names them, and
-        derives the links, all in one transaction: either all of it is done or nothing. A person's name that makes the
+        derives the links, all in one transaction: either all of it is done or nothing. A tracker that another session
+        uses too stays as it is, and the member gets a new one. A person's name that makes the
         name of a tracker too long is cut there only. Without supporters their group can be null; if it exists already
         it keeps its name.
 
@@ -8484,7 +8488,7 @@ components:
           $ref: '#/components/schemas/GameSessionPhase'
         openedAt:
           $ref: '#/components/schemas/NullableTime'
-          description: The first opening; a later one keeps it
+          description: The first opening; a later one keeps it. Without one, the time when a deletion began
         closedAt:
           $ref: '#/components/schemas/NullableTime'
           description: Only while the session is closed

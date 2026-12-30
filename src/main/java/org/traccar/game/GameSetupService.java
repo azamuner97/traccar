@@ -250,6 +250,7 @@ public class GameSetupService {
             List<GameMember> changed = new ArrayList<>();
             Set<Long> accounts = new HashSet<>();
             Set<Long> playing = new HashSet<>();
+            Set<Long> replaced = new HashSet<>();
             for (GameMember old : before.values()) {
                 GameMember now = after.get(old.id());
                 boolean account = !Objects.equals(old.userId(), now.userId());
@@ -258,16 +259,26 @@ public class GameSetupService {
                     playing.add(old.openUserId());
                     playing.add(now.openUserId());
                 }
+                if (old.trackerId() != null && !old.trackerId().equals(now.trackerId())) {
+                    replaced.add(old.trackerId());
+                    if (started) {
+                        GameChangeEvents.memberTracker(transaction, publisher, old, now.trackerId());
+                    }
+                }
                 if (account || old.active() != now.active() || !Objects.equals(old.trackerId(), now.trackerId())) {
                     changed.add(old);
                 }
             }
             accounts.remove(null);
             playing.remove(null);
-            GameMemberAccess.sync(transaction, publisher, GameMemberAccess.Former.accounts(accounts));
+            GameMemberAccess.sync(transaction, publisher, new GameMemberAccess.Former(accounts, replaced, Set.of()));
             GameAccessRule.checkDerived(transaction, sessionId, "The setup cannot be changed");
             for (GameMember member : changed) {
                 members.settle(transaction, member);
+            }
+            if (!changed.isEmpty()) {
+                // A person who left one member for another lost the fields with the first, if that came last.
+                GamePlayingFieldLinks.sync(transaction, publisher);
             }
             GamePhaseService.tell(transaction, publisher, playing);
         }
@@ -293,7 +304,8 @@ public class GameSetupService {
             List<GameSetup.Member> list = view.members().stream().map(member -> new GameSetup.Member(
                     created.contains(member.id()) ? null : member.id(), member.role(), member.number(),
                     member.displayName(), member.personId(), member.personName(),
-                    before.get(member.id()).trackerId())).toList();
+                    Objects.equals(member.trackerId(), before.get(member.id()).trackerId()) ? member.trackerId()
+                            : null)).toList();
             List<GameSetup.Change> differences = view.changes().stream().map(change -> new GameSetup.Change(
                     change.action(), change.index(), created.contains(change.memberId()) ? null : change.memberId(),
                     change.role(), change.number(), change.displayName())).toList();

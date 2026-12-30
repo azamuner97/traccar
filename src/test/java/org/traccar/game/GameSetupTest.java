@@ -356,6 +356,110 @@ abstract class GameSetupTest extends GameCastTestBase {
         assertMarkers();
     }
 
+    /** The names of the people who see a field, and the members whose trackers are linked to it. */
+    private void assertField(Game game, long field, List<String> viewers, List<String> inside) throws Exception {
+        assertEquals(viewers, game.people.entrySet().stream().filter(entry -> {
+            try {
+                return number("SELECT COUNT(*) FROM tc_user_geofence WHERE geofenceid = ? AND userid = ?", field,
+                        entry.getValue()) == 1;
+            } catch (SQLException error) {
+                throw new IllegalStateException(error);
+            }
+        }).map(Map.Entry::getKey).sorted().toList());
+        assertEquals(inside, strings("SELECT m.displayname FROM tc_device_geofence l JOIN tc_game_session_members m"
+                + " ON m.trackerid = l.deviceid WHERE l.geofenceid = ? ORDER BY m.displayname", field));
+    }
+
+    /** A field that players and supporters are to stay in, active when the game opens. */
+    private long activeField(Game game) throws Exception {
+        long field = polygon("Field " + UUID.randomUUID(), 47);
+        new GamePlayingFieldService(transactions, publisher).update(game.session, field,
+                new GamePlayingFieldService.Input(0L, List.of("player", "supporter"), List.of(), null,
+                        clock.instant().plusSeconds(60).toString(), null, null, null), "Operator");
+        clock.advance(java.time.Duration.ofMinutes(5));
+        game.open();
+        assertField(game, field, List.of("Anna", "Carl", "Sam"), List.of("Anna", "Ben", "Carl"));
+        return field;
+    }
+
+    @Test
+    void peopleWhoSwapHaveThePlayingFieldsOfTheirMembers() throws Exception {
+        Game game = new Game();
+        long field = activeField(game);
+        List<GameSetup.Place> places = game.places();
+        GameSetup.Member anna = member(game.view, "Anna");
+        GameSetup.Member carl = member(game.view, "Carl");
+        places.set(index(places, "Anna"), new GameSetup.Place(anna.id(), "player", 1, "Anna", carl.personId()));
+        places.set(index(places, "Carl"), new GameSetup.Place(carl.id(), "supporter", 1, "Carl", anna.personId()));
+        put(game.session, places);
+        assertField(game, field, List.of("Anna", "Carl", "Sam"), List.of("Anna", "Ben", "Carl"));
+
+        // Whoever becomes a hunter loses the field.
+        places = game.places();
+        long hugo = member(game.view, "Hugo").id();
+        places.set(index(places, "Anna"), new GameSetup.Place(anna.id(), "player", 1, "Anna",
+                game.people.get("Hugo")));
+        places.set(index(places, "Hugo"), new GameSetup.Place(hugo, "hunter", 1, "Hugo", carl.personId()));
+        put(game.session, places);
+        assertField(game, field, List.of("Anna", "Hugo", "Sam"), List.of("Anna", "Ben", "Carl"));
+        assertMarkers();
+    }
+
+    @Test
+    void aPersonWhoMovesToAnOlderPlaceholderKeepsThePlayingField() throws Exception {
+        Game game = new Game();
+        long field = activeField(game);
+        List<GameSetup.Place> places = game.places();
+        GameSetup.Member ben = member(game.view, "Ben");
+        GameSetup.Member carl = member(game.view, "Carl");
+        assertTrue(ben.id() < carl.id());
+        places.set(index(places, "Ben"), new GameSetup.Place(ben.id(), "player", 2, "Ben", carl.personId()));
+        places.set(index(places, "Carl"), new GameSetup.Place(carl.id(), "supporter", 1, "Carl", null));
+        put(game.session, places);
+        assertField(game, field, List.of("Anna", "Carl", "Sam"), List.of("Anna", "Ben", "Carl"));
+        assertMarkers();
+    }
+
+    @Test
+    void aTrackerThatAnotherSessionUsesStaysAsItIs() throws Exception {
+        Game other = new Game().open();
+        Game game = new Game();
+        long shared = member(other.view, "Anna").trackerId();
+        long anna = member(game.view, "Anna").id();
+        members.bindTracker(game.session, anna, shared);
+        String row = "SELECT CONCAT(name, '|', groupid, '|', attributes) FROM tc_devices WHERE id = ?";
+        String before = text(row, shared);
+        List<String> seen = other.sees("Anna");
+
+        save(game.session, "{\"monitoring_settings\": {\"player_speed_limit_kmh\": 100}}");
+        assertEquals(before, text(row, shared));
+
+        GameSetup.Update update = update(setups.get(game.session).revision(), game.places());
+        assertNull(member(setups.update(game.session, update, true), "Anna").trackerId());
+        long tracker = member(put(game.session, game.places()), "Anna").trackerId();
+        assertNotEquals(shared, tracker);
+        assertEquals(before, text(row, shared));
+        assertEquals(seen, other.sees("Anna"));
+        assertEquals(shared, member(setups.get(other.session), "Anna").trackerId());
+        assertEquals("Anarchist:innen 1 (Anna)", text("SELECT name FROM tc_devices WHERE id = ?", tracker));
+        assertEquals(53.99568034557235, attributes(tracker).path("speedLimit").asDouble(), 1e-9);
+        assertEquals(tracker, member(put(game.session, game.places()), "Anna").trackerId());
+    }
+
+    @Test
+    void aReplacedTrackerIsTakenFromItsPersonInAnOpenSession() throws Exception {
+        Game other = new Game();
+        Game game = new Game().open();
+        long shared = member(game.view, "Anna").trackerId();
+        members.bindTracker(other.session, member(other.view, "Anna").id(), shared);
+        String links = "SELECT COUNT(*) FROM tc_user_device WHERE deviceid = ? AND userid = ?";
+        assertEquals(1, number(links, shared, game.people.get("Anna")));
+        long tracker = member(put(game.session, game.places()), "Anna").trackerId();
+        assertNotEquals(shared, tracker);
+        assertEquals(0, number(links, shared, game.people.get("Anna")));
+        assertEquals(1, number(links, tracker, game.people.get("Anna")));
+    }
+
     @Test
     void newGroupNamesReachGroupsTrackersAndCopies() throws Exception {
         Game game = new Game();
@@ -762,7 +866,8 @@ abstract class GameSetupTest extends GameCastTestBase {
         publisher.clear();
         assertEquals(0, sessions.delete(game.session));
         assertStatus(404, () -> sessions.get(game.session));
-        assertEquals(List.of(GameSessionService.SESSIONS_INVALIDATION), publisher.operatorTopics);
+        assertEquals(List.of(GameSessionService.SESSIONS_INVALIDATION, GameSessionService.SESSIONS_INVALIDATION),
+                publisher.operatorTopics, "It is closed, then deleted");
         assertFalse(publisher.resources.isEmpty());
     }
 
@@ -775,6 +880,87 @@ abstract class GameSetupTest extends GameCastTestBase {
         assertStatus(409, () -> sessions.delete(game.session));
         assertEquals(before, stored());
         execute("DELETE FROM tc_game_session_state WHERE gamesessionid = ?", game.session);
+    }
+
+    /** A deletion during which something happens after its first transaction; returns the devices that are left. */
+    private int deleteWhile(long session, Callable<?> meanwhile) throws Exception {
+        List<Exception> failures = new ArrayList<>();
+        var once = new java.util.concurrent.atomic.AtomicBoolean();
+        GamePublisher interrupting = (GamePublisher) java.lang.reflect.Proxy.newProxyInstance(
+                GamePublisher.class.getClassLoader(), new Class<?>[] {GamePublisher.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("operators") && !once.getAndSet(true)) {
+                        try {
+                            meanwhile.call();
+                        } catch (Exception error) {
+                            failures.add(error);
+                        }
+                    }
+                    return null;
+                });
+        try {
+            return new GameSessionDeletion(transactions, interrupting, session, GameSessionDeletion.Limits.DEFAULT)
+                    .run();
+        } finally {
+            assertTrue(once.get());
+            assertEquals(List.of(), failures);
+        }
+    }
+
+    @Test
+    void aDeletionThatHasBegunLeavesTheSessionClosedForSetups() throws Exception {
+        Game game = new Game();
+        var limits = new GameSessionDeletion.Limits(5000, java.time.Duration.ZERO);
+        assertEquals(19, sessions.delete(game.session, limits));
+        assertEquals("closed", sessions.get(game.session).phase());
+        refused(409, game.session, update(setups.get(game.session).revision(), game.places()));
+        assertEquals(18, sessions.delete(game.session, limits));
+        // Opened between two calls, it is closed again by the next one.
+        phases.open(game.session, operator);
+        put(game.session, game.places());
+        assertEquals(19, sessions.delete(game.session, limits));
+        assertEquals("closed", sessions.get(game.session).phase());
+        assertEquals(0, sessions.delete(game.session));
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_devices WHERE attributes LIKE ?",
+                "%\"traccarToolGameSessionId\":" + game.session + ",%"));
+    }
+
+    @Test
+    void anOpeningDuringACallStopsTheDeletion() throws Exception {
+        Game game = new Game();
+        long devices = number("SELECT COUNT(*) FROM tc_devices");
+        assertStatus(409, () -> deleteWhile(game.session, () -> phases.open(game.session, operator)));
+        assertEquals("open", sessions.get(game.session).phase());
+        assertEquals(devices, number("SELECT COUNT(*) FROM tc_devices"));
+    }
+
+    @Test
+    void aSessionWithNewDevicesIsNotDeletedYet() throws Exception {
+        Game game = new Game();
+        assertEquals(6, deleteWhile(game.session, () -> {
+            phases.open(game.session, operator);
+            List<GameSetup.Place> places = game.places();
+            places.add(place("player", 3, "Nora", null));
+            put(game.session, places);
+            return phases.close(game.session, operator);
+        }), "The tracker of Nora, her three copies and those of two hunters for her");
+        assertEquals("closed", sessions.get(game.session).phase());
+        assertEquals(0, sessions.delete(game.session));
+        assertStatus(404, () -> sessions.get(game.session));
+    }
+
+    @Test
+    void theFirstCallOfADeletionEndsTemporaryAccess() throws Exception {
+        Game game = new Game().open();
+        long tracker = member(game.view, "Ben").trackerId();
+        insert("INSERT INTO tc_game_proximity_grants (gamesessionid, recipientmemberid, targetmemberid, episodeid,"
+                + " userid, deviceid, expiresat, phase) VALUES (?, ?, ?, 'e', ?, ?, ?, 'close')", game.session,
+                member(game.view, "Anna").id(), member(game.view, "Ben").id(), game.people.get("Anna"), tracker,
+                clock.instant().plusSeconds(600));
+        assertTrue(sessions.delete(game.session, new GameSessionDeletion.Limits(5000, java.time.Duration.ZERO)) > 0);
+        assertEquals(1, number("SELECT COUNT(*) FROM tc_devices WHERE id = ?", tracker));
+        assertEquals(0, number("SELECT COUNT(*) FROM tc_game_proximity_grants WHERE gamesessionid = ?",
+                game.session));
+        assertEquals(List.of(Set.of(game.people.get("Anna"))), publisher.proximityAccess);
     }
 
 }

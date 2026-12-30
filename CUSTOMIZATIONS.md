@@ -20,13 +20,15 @@ web app pinned by the `traccar-web` submodule.
   compares it with the session and creates, renames or retires what differs:
   members, trackers, mirrors, groups and links, all of it or nothing. A dry run
   answers the same differences, warnings and refusals without a change
-  (`GameSetupService`). It is not possible in a closed session.
+  (`GameSetupService`). It is not possible in a closed session. A tracker that
+  another session uses too stays unchanged; the member gets a new one.
 - **Deleting a session deletes its data in Traccar.** Trackers, mirrors and
   groups that no other session uses go with their positions and events. A request
   works for a few seconds and answers 202 with the devices that are left; repeat
-  it until 204 (`GameSessionDeletion`).
+  it until 204 (`GameSessionDeletion`). The first request closes the session and
+  leaves it closed, also if the deletion is not finished.
 - **Settings that reach Traccar.** Saving a session's settings sets the speed
-  limits of its trackers. Who may draw on the map and share drawings follows from
+  limits of its trackers, except those that another session uses too. Who may draw on the map and share drawings follows from
   the settings of the open session; the account's own switch counts only outside
   one.
 - **Access follows the members.** The server derives which trackers, mirrors and

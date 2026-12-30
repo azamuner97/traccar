@@ -16,7 +16,7 @@ import java.util.Set;
  * The deletion of a session with its trackers, copies and groups in Traccar and their positions and events. These can
  * be hundreds of thousands of rows, so one call works for a few seconds in short transactions and says how many
  * devices are left; the caller repeats it until none is. The session itself goes last, so an interrupted deletion can
- * be continued. An open session is closed first.
+ * be continued. The first call closes the session, whatever its phase, so that no setup can change it meanwhile.
  *
  * <p>Devices and groups that another session uses too stay, and so do accounts and the geofences of the playing fields.
  */
@@ -53,6 +53,14 @@ final class GameSessionDeletion {
         }
     }
 
+    /** For the steps after {@link #begin}: whoever opened the session meanwhile wants to keep it. */
+    private void lockClosed(GameTransaction transaction) throws SQLException {
+        lock(transaction);
+        if (GamePhaseService.open(transaction, sessionId)) {
+            throw GameErrors.conflict("The session was opened again while it was being deleted");
+        }
+    }
+
     private List<Long> devices(GameTransaction transaction) throws SQLException {
         return transaction.list(OWNED, rows -> rows.getLong(1), sessionId, sessionId, sessionId, sessionId);
     }
@@ -78,8 +86,7 @@ final class GameSessionDeletion {
                         Set.of()), administrators());
             }
         }
-        transactions.write(this::finish);
-        return 0;
+        return transactions.write(this::finish);
     }
 
     private Set<Long> administrators() throws Exception {
@@ -90,19 +97,21 @@ final class GameSessionDeletion {
     /** Takes the session away from its members before anything of it goes. */
     private List<Long> begin(GameTransaction transaction) throws Exception {
         lock(transaction);
-        List<Long> devices = devices(transaction);
-        if (!devices.isEmpty() && GamePhaseService.open(transaction, sessionId)) {
+        if (!GamePhaseService.CLOSED.equals(GamePhaseService.phase(transaction, sessionId))) {
             withdraw(transaction);
-            transaction.update("UPDATE tc_game_sessions SET phase = ?, closedat = ? WHERE id = ?",
-                    GamePhaseService.CLOSED, transaction.now(), sessionId);
+            // The database wants an opening for every closed session, so one that never was gets this time for both.
+            transaction.update("UPDATE tc_game_sessions SET phase = ?, openedat = COALESCE(openedat, ?),"
+                    + " closedat = ? WHERE id = ?", GamePhaseService.CLOSED, transaction.now(), transaction.now(),
+                    sessionId);
             transaction.bumpSession();
             transaction.afterCommit(() -> publisher.operators(GameSessionService.SESSIONS_INVALIDATION));
         }
-        return devices;
+        return devices(transaction);
     }
 
-    private void withdraw(GameTransaction transaction) throws SQLException {
+    private void withdraw(GameTransaction transaction) throws Exception {
         transaction.lockMemberStates(GameMemberRepository.memberIds(transaction, sessionId));
+        new GameProximityService(transactions, publisher).clear(transaction, sessionId);
         // While the accounts still play, so that one notice names every link of the fields.
         new GamePlayingFields(transaction, publisher).release();
         GamePhaseService.withdraw(transaction, publisher);
@@ -117,7 +126,7 @@ final class GameSessionDeletion {
 
     /** Deletes a slice of a device's positions or events, and the device with the last one. */
     private boolean slice(GameTransaction transaction, long device) throws SQLException {
-        lock(transaction);
+        lockClosed(transaction);
         if (!devices(transaction).contains(device)) {
             // Deleted by another call, or taken over by another session meanwhile.
             return true;
@@ -131,8 +140,13 @@ final class GameSessionDeletion {
         return true;
     }
 
-    private Void finish(GameTransaction transaction) throws Exception {
-        lock(transaction);
+    /** Deletes the session, unless it has got devices again; returns how many. */
+    private int finish(GameTransaction transaction) throws Exception {
+        lockClosed(transaction);
+        int left = devices(transaction).size();
+        if (left > 0) {
+            return left;
+        }
         withdraw(transaction);
         Set<Long> administrators = new HashSet<>(transaction.list(
                 "SELECT id FROM tc_users WHERE administrator = TRUE", rows -> rows.getLong(1)));
@@ -140,9 +154,9 @@ final class GameSessionDeletion {
                 + " WHERE gamesessionid = ? AND groupid IS NOT NULL AND NOT EXISTS (SELECT 1"
                 + " FROM tc_game_session_groups o WHERE o.groupid = r.groupid AND o.gamesessionid <> ?)",
                 rows -> rows.getLong(1), sessionId, sessionId));
-        Set<Long> left = new HashSet<>();
+        Set<Long> ungrouped = new HashSet<>();
         for (long group : groups) {
-            left.addAll(transaction.list("SELECT id FROM tc_devices WHERE groupid = ?", rows -> rows.getLong(1),
+            ungrouped.addAll(transaction.list("SELECT id FROM tc_devices WHERE groupid = ?", rows -> rows.getLong(1),
                     group));
         }
         GameSessionRepository.delete(transaction, sessionId);
@@ -151,10 +165,10 @@ final class GameSessionDeletion {
         }
         if (!groups.isEmpty()) {
             transaction.afterCommit(() -> publisher.resources(
-                    new GamePublisher.Resources(left, Set.of(), Set.of(), groups), administrators));
+                    new GamePublisher.Resources(ungrouped, Set.of(), Set.of(), groups), administrators));
         }
         transaction.afterCommit(() -> publisher.operators(GameSessionService.SESSIONS_INVALIDATION));
-        return null;
+        return 0;
     }
 
 }

@@ -27,6 +27,8 @@ import java.util.UUID;
  * missing is created, what has another name, group or attribute is corrected, and nothing is deleted. So running it
  * again changes nothing, and what the Tool created before goes on being used.
  *
+ * <p>A tracker that another session uses too stays as it is; the member gets a new one instead.
+ *
  * <p>A copy that hunters see never carries a person's name, neither in its name nor in its attributes.
  */
 final class GameSetupDevices {
@@ -41,6 +43,9 @@ final class GameSetupDevices {
     private static final String AUDIENCE_LABEL = "traccarToolMirrorAudienceLabel";
     private static final String SPEED_LIMIT = "speedLimit";
     private static final String CATEGORY = "person";
+    /** Whether another session than that of the member {@code m} has its tracker too. */
+    private static final String SHARED = "EXISTS (SELECT 1 FROM tc_game_session_members o"
+            + " WHERE o.trackerid = m.trackerid AND o.gamesessionid <> m.gamesessionid)";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** A device as it is stored. */
@@ -212,11 +217,14 @@ final class GameSetupDevices {
         Map<String, GameResource.Mirror> rows = new HashMap<>();
         GameResourceRepository.mirrors(transaction, sessionId).forEach(row -> rows.put(
                 row.sourceMemberId() + " " + row.destinationRole() + " " + row.destinationMemberId(), row));
+        Set<Long> shared = new HashSet<>(transaction.list("SELECT m.trackerid FROM tc_game_session_members m"
+                + " WHERE m.gamesessionid = ? AND " + SHARED, result -> result.getLong(1), sessionId));
         for (GameMember member : active) {
             String name = trackerName(label(member), member.displayName());
             ObjectNode attributes = attributes(member);
             attributes.put(SPEED_LIMIT, settings.speedLimitKnots(member.role()));
-            long tracker = device(member.trackerId(), name, groups.get(member.role()), attributes);
+            long tracker = device(shared.contains(member.trackerId()) ? null : member.trackerId(), name,
+                    groups.get(member.role()), attributes);
             if (!Long.valueOf(tracker).equals(member.trackerId())) {
                 GameMemberRepository.setTracker(transaction, sessionId, member.id(), tracker);
             }
@@ -239,14 +247,15 @@ final class GameSetupDevices {
         }
     }
 
-    /** Gives the trackers of the active members the speed limits of changed settings. */
+    /** Gives the trackers of the active members, except shared ones, the speed limits of changed settings. */
     static void speedLimits(GameTransaction transaction, GamePublisher publisher, GameSettings settings)
             throws SQLException {
         record Tracker(long id, String role, String attributes) {
         }
         Set<Long> changed = new HashSet<>();
         for (Tracker tracker : transaction.list("SELECT d.id, m.role, d.attributes FROM tc_game_session_members m"
-                + " JOIN tc_devices d ON d.id = m.trackerid WHERE m.gamesessionid = ? AND m.state = ? ORDER BY d.id",
+                + " JOIN tc_devices d ON d.id = m.trackerid WHERE m.gamesessionid = ? AND m.state = ? AND NOT " + SHARED
+                + " ORDER BY d.id",
                 rows -> new Tracker(rows.getLong(1), rows.getString(2), rows.getString(3)), transaction.session(),
                 GameMember.ACTIVE)) {
             ObjectNode attributes = attributes(tracker.attributes());

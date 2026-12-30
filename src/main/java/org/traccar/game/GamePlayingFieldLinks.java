@@ -116,6 +116,16 @@ public class GamePlayingFieldLinks implements GameBindingHook {
         return changed;
     }
 
+    /** Links every field of the locked session to its members, when several of them changed at once. */
+    static void sync(GameTransaction transaction, GamePublisher publisher) throws SQLException {
+        List<GameMember> members = GameMemberRepository.list(transaction, transaction.session());
+        List<GamePublisher.GeofenceLink> changed = new ArrayList<>();
+        for (GamePlayingField field : lockedFields(transaction)) {
+            changed.addAll(sync(transaction, members, field));
+        }
+        publish(transaction, publisher, changed);
+    }
+
     private static Set<Long> either(Long before, Long after) {
         Set<Long> result = new HashSet<>();
         if (!Objects.equals(before, after)) {
