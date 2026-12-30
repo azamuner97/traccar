@@ -10,6 +10,7 @@ import org.traccar.model.BaseModel;
 import org.traccar.model.GroupedModel;
 import org.traccar.model.Position;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
@@ -89,7 +90,7 @@ public interface GamePublisher {
         }
 
         @Override
-        public void positionsDeleted(Collection<Long> devices, long newest, Set<Long> userIds) {
+        public void positionsDeleted(Collection<Long> devices, long newest, Instant before, Set<Long> userIds) {
         }
 
         @Override
@@ -136,10 +137,10 @@ public interface GamePublisher {
     void positions(Collection<Long> devices, List<Position> latest);
 
     /**
-     * The positions of these devices up to the ID {@code newest} go: caches forget them, and these accounts load the
-     * devices and positions they see again. The notice names no device.
+     * The positions of these devices up to the ID {@code newest} go, and those recorded before {@code before}: caches
+     * forget them, and these accounts load the devices and positions they see again. The notice names no device.
      */
-    void positionsDeleted(Collection<Long> devices, long newest, Set<Long> userIds);
+    void positionsDeleted(Collection<Long> devices, long newest, Instant before, Set<Long> userIds);
 
     void invalidate(Invalidation invalidation);
 

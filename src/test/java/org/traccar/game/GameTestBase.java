@@ -107,7 +107,7 @@ public abstract class GameTestBase {
         }
 
         @Override
-        public void positionsDeleted(Collection<Long> devices, long newest, Set<Long> userIds) {
+        public void positionsDeleted(Collection<Long> devices, long newest, Instant before, Set<Long> userIds) {
             deletedPositions.add(new DeletedPositions(Set.copyOf(devices), newest, Set.copyOf(userIds)));
         }
 

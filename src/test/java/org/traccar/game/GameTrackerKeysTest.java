@@ -429,6 +429,53 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
         assertTrue(counts("Anna", elsewhere, T0));
     }
 
+    /** It repeats the last location, so without one it would be stored as 0/0. */
+    @Test
+    void anUploadWithoutCoordinatesNeedsALastLocation() throws Exception {
+        String key = key("Anna", "phone-1");
+        long anna = cast.devices.get("Anna");
+        var resets = new GameResetService(transactions, new GameProximityService(transactions, publisher), publisher);
+        for (int second : List.of(0, 60)) {
+            Instant now = T0.plusSeconds(second);
+            clock.set(now);
+            if (second > 0) {
+                resets.reset(cast.session, UUID.randomUUID().toString(), operator);
+            }
+            execute("UPDATE tc_devices SET status = NULL WHERE id = ?", anna);
+            assertEquals(List.of(), heartbeats(key, now));
+            assertNull(online("Anna"));
+
+            Position position = new Position("osmand");
+            position.setDeviceId(anna);
+            position.setServerTime(java.util.Date.from(now));
+            position.setTime(java.util.Date.from(now));
+            position.setLatitude(47);
+            position.setId(storage.addObject(position, new org.traccar.storage.query.Request(
+                    new org.traccar.storage.query.Columns.Exclude("id"))));
+            execute("UPDATE tc_devices SET positionid = ? WHERE id = ?", position.getId(), anna);
+            List<Position> repeated = heartbeats(key, now.plusSeconds(5));
+            assertEquals(List.of(anna, anna), repeated.stream().map(Position::getDeviceId).toList());
+            assertTrue(repeated.stream().allMatch(Position::getOutdated));
+            assertEquals("online", online("Anna"));
+            assertEquals(List.of(), heartbeats(key, now.minusSeconds(1)));
+        }
+        // An ordinary device is stored as before.
+        received.clear();
+        assertEquals(200, post("application/x-www-form-urlencoded", "id=" + text(
+                "SELECT uniqueid FROM tc_devices WHERE id = ?", device()) + "&batt=50"));
+        assertEquals(1, received.size());
+    }
+
+    /** Uploads the state of the phone without a location, in both ways; what arrived of it. */
+    private List<Position> heartbeats(String key, Instant time) throws Exception {
+        received.clear();
+        assertEquals(200, post("application/x-www-form-urlencoded", "id=" + key + "&batt=50&lat=47.1&timestamp="
+                + time.getEpochSecond()));
+        assertEquals(200, post("application/json", "{\"device_id\":\"" + key + "\",\"location\":{\"timestamp\":\""
+                + time + "\",\"battery\":{\"level\":0.5,\"is_charging\":false}}}"));
+        return List.copyOf(received);
+    }
+
     @Test
     void aMalformedFormDoesNotShowItsKey() throws Exception {
         String key = key("Anna", "phone-1");
@@ -564,6 +611,38 @@ abstract class GameTrackerKeysTest extends GameCastTestBase {
         var limits = new GameDeviceHistory.Limits(1, Duration.ZERO);
         assertTrue(new GameSessionDeletion(transactions, publisher, cast.session, limits).run() > 0);
         assertFalse(counts("Anna", key, T0));
+    }
+
+    /** One connection can carry several devices, and what is discarded or refused leaves no mark on it. */
+    @Test
+    void onlyAdministratorsReceiveTheProtocolLog() throws Exception {
+        config.setString(Keys.DATABASE_REGISTER_UNKNOWN, "false");
+        long van = device();
+        String vanId = text("SELECT uniqueid FROM tc_devices WHERE id = ?", van);
+        long administrator = user();
+        execute("UPDATE tc_users SET administrator = TRUE WHERE id = ?", administrator);
+        for (long user : List.of(administrator, cast.account("Hugo"))) {
+            execute("INSERT INTO tc_user_device (userid, deviceid) VALUES (?, ?)", user, van);
+        }
+        String key = key("Anna", "phone-1");
+        var hunter = mock(ConnectionManager.UpdateListener.class);
+        var operators = mock(ConnectionManager.UpdateListener.class);
+        connections.addListener(cast.account("Hugo"), hunter);
+        connections.addListener(administrator, operators);
+
+        for (String first : List.of("somebody-else", vanId)) {
+            assertEquals(first.equals(vanId) ? 200 : 400, form(first, T0));
+            for (String refused : List.of(uniqueId("Anna"), uniqueId("Anna>hunter"))) {
+                clearInvocations(operators);
+                assertEquals(200, form(key, T0.minusSeconds(1)));
+                verify(operators, atLeastOnce()).onUpdateLog(any());
+                clearInvocations(operators);
+                assertEquals(400, form(refused, T0));
+                verify(operators, atLeastOnce()).onUpdateLog(any());
+            }
+        }
+        assertEquals(200, form(key, T0));
+        verify(hunter, never()).onUpdateLog(any());
     }
 
     @Test

@@ -151,7 +151,7 @@ public class GameServerHttpTest {
                 "protocols.enable", "osmand",
                 "osmand.address", "127.0.0.1",
                 "osmand.port", Integer.toString(uploads),
-                "server.buffering.threshold", "0",
+                "server.buffering.threshold", "1000",
                 "game.positionUrl", positions,
                 "logger.console", "true"));
         Path file = directory.resolve("traccar.xml");
@@ -331,8 +331,10 @@ public class GameServerHttpTest {
                 "android", "appVersion", "1", "checks", GameApp.REQUIRED.stream().collect(Collectors.toMap(
                         check -> check, check -> true)), "batteryLevel", 90));
         BlockingQueue<JsonNode> told = listen(anna, url);
-        assertEquals(200, anna.send("POST", key.get("positionUrl").asText(), FORM, "id=" + key.get("key").asText()
-                + "&lat=47.1&lon=8.5&timestamp=" + Instant.now().getEpochSecond()).status());
+        String upload = "id=" + key.get("key").asText() + "&timestamp=";
+        long recorded = Instant.now().getEpochSecond();
+        assertEquals(200, anna.send("POST", key.get("positionUrl").asText(), FORM, upload + recorded
+                + "&lat=47.1&lon=8.5").status());
         message(told, "\"latitude\":47.1");
         for (Person viewer : List.of(operator, anna)) {
             JsonNode position = viewer.get("positions").get(0);
@@ -351,10 +353,12 @@ public class GameServerHttpTest {
         operator.post(session + "/open", null);
         assertEquals(1, operator.get("positions").size());
         told.clear();
+        // One more location waits to be sorted while the game is reset.
+        assertEquals(200, anna.send("POST", positions, FORM, upload + recorded + "&lat=47.2&lon=8.5").status());
         JsonNode notifications = operator.post(session + "/reset", reset);
         assertEquals(reset.get("resetId"), notifications.get("generation").asText());
         assertEquals(MAPPER.readTree("{\"invalidate\":[\"devices\",\"positions\"]}"),
-                message(told, "\"positions\""));
+                message(told, "\"invalidate\":[\"devices\""));
         assertEquals(notifications, operator.post(session + "/reset", reset));
         for (Person viewer : List.of(operator, anna)) {
             assertEquals(0, viewer.get("positions").size());
@@ -365,6 +369,17 @@ public class GameServerHttpTest {
         assertEquals(0, operator.get("positions?deviceId=" + tracker + "&from=2000-01-01T00:00:00Z"
                 + "&to=2100-01-01T00:00:00Z").size());
         items(operator.get(session + "/ready")).forEach(item -> assertTrue(item.get("lastFixAt").isNull()));
+
+        // The first location of the new game is the only one; an upload without coordinates makes none.
+        for (String location : List.of("&batt=50", "&lat=47.3&lon=8.5")) {
+            assertEquals(200, anna.send("POST", positions, FORM, upload + Instant.now().getEpochSecond() + location)
+                    .status());
+        }
+        assertTrue(message(told, "\"latitude\":").toString().contains("\"latitude\":47.3"));
+        for (String query : List.of("positions", "positions?deviceId=" + tracker + "&from=1970-01-02T00:00:00Z"
+                + "&to=2100-01-01T00:00:00Z")) {
+            assertEquals(List.of("47.3"), names(operator.get(query), "latitude"), query);
+        }
 
         // The session goes with everything that was made for it.
         Answer deleted;

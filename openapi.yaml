@@ -119,7 +119,8 @@ tags:
       whenever it arrives. A key starts
       with the one it replaces if that belongs to the same phone, as the member's first key when the person became
       this member in the open session, and otherwise when it is made. Every other upload with an ID that starts with
-      mhk_ is answered with 200 and discarded. The uniqueId of a member's tracker is no key: an upload with it is
+      mhk_ is answered with 200 and discarded, and so is one without coordinates while the tracker has no last
+      location, as after a reset. The uniqueId of a member's tracker is no key: an upload with it is
       answered like one of an unknown device, in every protocol. After a change to another member or session, the app has to send what
       it stored before with the old key.
   - name: Game Controller
@@ -5587,7 +5588,8 @@ paths:
         until it sends again; everyone who plays gets the same WebSocket message to load devices and positions
         again. The rows are then deleted for a few seconds per request. 202 says how many devices are left: repeat
         the request with the same resetId until it answers 200. That works whatever the session does meanwhile, and
-        never deletes what was stored after the reset. Repeating a reset that was made before never makes another
+        never deletes what was recorded since the second of the reset and stored after it. A location recorded before
+        that second goes also when it is stored later. Repeating a reset that was made before never makes another
         one, also after a newer reset, whose generation it then answers. A newer reset takes over what an unfinished
         one has left.
       tags: [Game Sessions]

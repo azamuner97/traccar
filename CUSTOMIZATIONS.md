@@ -54,7 +54,9 @@ web app pinned by the `traccar-web` submodule.
   unknown device over any tracker protocol, also with automatic registration, and
   change nothing: only the game writes a mirror's positions, and a tracker takes
   only uploads with a key. Only administrators receive these IDs
-  (`GameMirrorDevices`, `ConnectionManager`). A device is a mirror when a session
+  (`GameMirrorDevices`, `ConnectionManager`), and only they receive Traccar's live
+  protocol log, also for ordinary devices: its records carry locations in clear, and
+  one connection can carry several devices. A device is a mirror when a session
   has a mirror row for it, or when its attribute `traccarToolMirror` is `true`; the
   server creates every mirror with it. Members cannot remove it, nor delete a mirror
   or its positions.
@@ -66,7 +68,8 @@ web app pinned by the `traccar-web` submodule.
   same phone starts with its old one, so stored positions still count; the first
   key of a member starts when the person became this member; any other key
   starts when it is made. Every other upload with such an ID is answered with
-  200 and discarded, so that no phone repeats it forever. Keys are masked in the
+  200 and discarded, so that no phone repeats it forever, and so is one without
+  coordinates while the tracker has no last location to repeat. Keys are masked in the
   protocol log and in forwarded raw data. Each member has one current key:
   another phone, the simulation, a retirement or a new person ends it.
 - **Phones.** The app reads what it needs from `/api/game-app/config`, makes its
@@ -133,9 +136,10 @@ web app pinned by the `traccar-web` submodule.
   times, and the log stay. No tracker or mirror has a last location afterwards
   until it sends again, and their positions and events from before the reset are
   deleted: a request works for a few seconds and answers 202 with the devices
-  that are left; repeat it with the same `resetId` until 200. What arrived after
-  the reset stays, but what a phone recorded before it and sends later is
-  discarded. Devices that another session uses too are left alone
+  that are left; repeat it with the same `resetId` until 200. What was recorded
+  since the second of the reset and arrives after it stays. A location from before
+  it is discarded, whether the phone sends it later or the server was still storing
+  it (`GameResetHandler`). Devices that another session uses too are left alone
   (`GameResetService`).
 - **Session log.** One log per session holds the controlling Tool's entries and
   the server's own events: game state, Silenthunt-Pings, timetable edits, live

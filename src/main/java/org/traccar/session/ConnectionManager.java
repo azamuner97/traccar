@@ -71,7 +71,7 @@ public class ConnectionManager implements BroadcastInterface {
     private final boolean showUnknownDevices;
     private final boolean statusEventsEnabled;
 
-    private record UnknownEntry(String uniqueId, long timestamp, boolean secret) {}
+    private record UnknownEntry(String uniqueId, long timestamp) {}
 
     private final Map<Long, DeviceSession> sessionsByDeviceId = new ConcurrentHashMap<>();
     private final Map<ConnectionKey, Map<String, DeviceSession>> sessionsByEndpoint = new ConcurrentHashMap<>();
@@ -195,7 +195,7 @@ public class ConnectionManager implements BroadcastInterface {
         if (device != null) {
             return addDeviceSession(protocol, channel, remoteAddress, connectionKey, device);
         } else {
-            unknownByEndpoint.put(connectionKey, new UnknownEntry(firstUniqueId, System.currentTimeMillis(), false));
+            unknownByEndpoint.put(connectionKey, new UnknownEntry(firstUniqueId, System.currentTimeMillis()));
             LOGGER.warn("Unknown device - " + String.join(" ", uniqueIds)
                     + " (" + ((InetSocketAddress) remoteAddress).getHostString() + ")");
             return null;
@@ -259,7 +259,7 @@ public class ConnectionManager implements BroadcastInterface {
         if (deviceSession != null) {
             removeEndpointSession(deviceSession);
         }
-        unknownByEndpoint.put(connectionKey, new UnknownEntry(uniqueId, System.currentTimeMillis(), true));
+        unknownByEndpoint.put(connectionKey, new UnknownEntry(uniqueId, System.currentTimeMillis()));
         LOGGER.warn("Refused upload with the ID of game device {}", deviceId);
     }
 
@@ -590,38 +590,27 @@ public class ConnectionManager implements BroadcastInterface {
         }
     }
 
+    /**
+     * Sends a protocol record to administrators only. It carries IDs and locations in clear, and the connection does
+     * not tell whose: an upload that was discarded or refused leaves no session on it, only what it carried before.
+     */
     public synchronized void updateLog(LogRecord record) {
         var sessions = sessionsByEndpoint.getOrDefault(record.getConnectionKey(), Map.of());
         if (sessions.isEmpty()) {
             UnknownEntry unknown = unknownByEndpoint.get(record.getConnectionKey());
             if (unknown != null && showUnknownDevices) {
                 record.setUniqueId(unknown.uniqueId());
-                listeners.entrySet().stream()
-                        .filter(entry -> !unknown.secret() || administrators.contains(entry.getKey()))
-                        .flatMap(entry -> entry.getValue().stream())
-                        .forEach((listener) -> listener.onUpdateLog(record));
+                for (long userId : administrators) {
+                    listeners.getOrDefault(userId, Set.of()).forEach(listener -> listener.onUpdateLog(record));
+                }
             }
         } else {
             var firstEntry = sessions.entrySet().iterator().next();
             record.setUniqueId(firstEntry.getKey());
             record.setDeviceId(firstEntry.getValue().getDeviceId());
-            Boolean hidden = null;
             for (long userId : deviceUsers.getOrDefault(record.getDeviceId(), Set.of())) {
-                if (!canReadDevice(userId, record.getDeviceId())) {
-                    continue;
-                }
-                if (!administrators.contains(userId)) {
-                    // A log record carries uniqueIds and positions, maybe of every device of the connection.
-                    if (hidden == null) {
-                        hidden = sessions.values().stream()
-                                .anyMatch(session -> mirrors.hidden(session.getDeviceId()));
-                    }
-                    if (hidden) {
-                        continue;
-                    }
-                }
-                for (UpdateListener listener : listeners.getOrDefault(userId, Set.of())) {
-                    listener.onUpdateLog(record);
+                if (administrators.contains(userId) && canReadDevice(userId, record.getDeviceId())) {
+                    listeners.getOrDefault(userId, Set.of()).forEach(listener -> listener.onUpdateLog(record));
                 }
             }
         }

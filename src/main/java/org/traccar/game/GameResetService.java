@@ -39,7 +39,9 @@ import java.util.TreeSet;
  * <p>It also takes the last location from every tracker and copy, so that the new game never uses one of the old game,
  * and fixes which positions and events belong to that ({@code tc_game_resets}). These go afterwards, for a few seconds
  * per call ({@link GameDeviceHistory}). Repeated calls go on with that whatever the session does meanwhile, and what
- * arrived after the reset stays. A newer reset takes over what an unfinished one has left.
+ * was recorded and stored after the reset stays. A location from before it can still be stored later: it goes with the
+ * next call, or at once when the reset is committed by then ({@link GameTrackerKeys#overtaken}). A newer reset takes
+ * over what an unfinished one has left.
  */
 @Singleton
 public class GameResetService {
@@ -116,18 +118,19 @@ public class GameResetService {
                 transaction.lockSession(sessionId);
                 // Deleted or taken over by another session meanwhile, it is no longer this session's to clear.
                 if (GameDeviceHistory.contains(transaction, sessionId, device)) {
+                    // A location that was being stored during the reset can have become the last one since. Its row
+                    // tells when it was recorded, so this comes before the deletion.
+                    GameDeviceHistory.forgetLocation(transaction, device, rest.until());
                     if (!GameDeviceHistory.delete(transaction, device, rest.until(), limits.rows())) {
                         return false;
                     }
-                    // A location that was being stored during the reset can have become the last one since.
-                    GameDeviceHistory.forgetLocation(transaction, device, rest.until());
                     transaction.afterCommit(() -> done.add(device));
                 }
                 return true;
             });
         } finally {
             if (!done.isEmpty()) {
-                publisher.positionsDeleted(done, rest.until().positionId(), Set.of());
+                publisher.positionsDeleted(done, rest.until().positionId(), rest.until().before(), Set.of());
             }
         }
         return left > 0 ? new Result(left, null)
@@ -145,11 +148,15 @@ public class GameResetService {
                 rows -> rows.getString(1), sessionId);
     }
 
-    /** What the newest unfinished reset has left, which includes the rest of those before it. */
+    /**
+     * What the unfinished resets have left together. The newest one can have the lower position ID, because the one
+     * before it has deleted the newest positions already.
+     */
     private static Rest rest(GameTransaction transaction, long sessionId) throws SQLException {
-        Optional<GameDeviceHistory.Until> until = transaction.first("SELECT positionid, eventid FROM tc_game_resets"
-                + " WHERE gamesessionid = ? AND finishedat IS NULL ORDER BY positionid DESC, eventid DESC",
-                rows -> new GameDeviceHistory.Until(rows.getLong(1), rows.getLong(2)), sessionId);
+        Optional<GameDeviceHistory.Until> until = transaction.first("SELECT MAX(positionid), MAX(eventid),"
+                + " MAX(createdat) AS createdat FROM tc_game_resets WHERE gamesessionid = ? AND finishedat IS NULL"
+                + " HAVING COUNT(*) > 0", rows -> new GameDeviceHistory.Until(rows.getLong(1), rows.getLong(2),
+                GameTrackerKeys.countsFrom(GameTime.get(rows, "createdat"))), sessionId);
         return until.isEmpty() ? new Rest(null, List.of())
                 : new Rest(until.get(), GameDeviceHistory.devices(transaction, sessionId, until.get()));
     }
@@ -240,7 +247,8 @@ public class GameResetService {
             GameDeviceHistory.forgetLocation(transaction, device, until);
         }
         Set<Long> accounts = GameMemberAccounts.viewers(transaction, sessionId);
-        transaction.afterCommit(() -> publisher.positionsDeleted(devices, until.positionId(), accounts));
+        transaction.afterCommit(() -> publisher.positionsDeleted(devices, until.positionId(), until.before(),
+                accounts));
     }
 
     /** Makes every granted joker of an inventory table unused; returns how many were used. */

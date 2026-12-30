@@ -802,17 +802,16 @@ public abstract class GameMirrorDevicesTest extends GameTestBase {
     }
 
     @Test
-    void theProtocolLogShowsUploadsForMirrorsToAdministratorsOnly() throws Exception {
+    void theProtocolLogGoesToAdministratorsOnly() throws Exception {
         var memberListener = listen(member);
         var administratorListener = listen(administrator);
         Client client = new Client();
         assertEquals(OK, client.upload(uniqueId(tracker)));
         connections.updateLog(client.record());
-        verify(memberListener).onUpdateLog(any());
         verify(administratorListener).onUpdateLog(any());
 
         setup.mirror(session, tracker, player.id(), "player", null);
-        clearInvocations(memberListener, administratorListener);
+        clearInvocations(administratorListener);
         connections.updateLog(client.record());
         assertEquals(BAD_REQUEST, client.upload(uniqueId(tracker)));
         connections.updateLog(client.record());

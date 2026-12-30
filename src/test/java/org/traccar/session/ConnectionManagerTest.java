@@ -92,6 +92,12 @@ public class ConnectionManagerTest {
         device.setUniqueId("proximity-fixture");
         when(storage.getObjects(eq(Device.class), any(Request.class))).thenReturn(List.of(device));
         when(storage.getObject(eq(Device.class), any(Request.class))).thenReturn(device);
+        // Listener 1 is an administrator, so that it receives the protocol log, and listener 2 is not.
+        connectionManager.removeListener(2, secondListener);
+        connectionManager.addListener(2, secondListener);
+        User administrator = new User();
+        administrator.setAdministrator(true);
+        when(storage.getObject(eq(User.class), any(Request.class))).thenReturn(administrator);
         connectionManager.removeListener(1, listener);
         connectionManager.addListener(1, listener);
         Channel channel = mock(Channel.class);
@@ -113,6 +119,8 @@ public class ConnectionManagerTest {
         verify(listener).onUpdatePosition(position);
         verify(listener).onUpdateEvent(event);
         verify(listener).onUpdateLog(log);
+        verify(secondListener).onUpdateDevice(device);
+        verify(secondListener, never()).onUpdateLog(any());
         reset(listener);
         when(storage.getObject(eq(Device.class), any(Request.class))).thenReturn(null);
         connectionManager.updateDevice(false, device);

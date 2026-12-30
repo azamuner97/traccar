@@ -7,8 +7,11 @@ import org.traccar.broadcast.BroadcastService;
 import org.traccar.config.Config;
 import org.traccar.database.DeviceLookupService;
 import org.traccar.database.NotificationManager;
+import org.traccar.handler.GameResetHandler;
+import org.traccar.handler.OutdatedHandler;
 import org.traccar.handler.PostProcessHandler;
 import org.traccar.model.Device;
+import org.traccar.model.Event;
 import org.traccar.model.Position;
 import org.traccar.session.ConnectionManager;
 import org.traccar.session.cache.CacheManager;
@@ -41,10 +44,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * What a reset does to the positions and events of a session's trackers and copies. Positions are stored as the server
- * does it for a phone: the row first, and then the last location, the cache and the clients.
+ * does it for a phone: the row first, then the check against the reset, and then the last location, the cache and the
+ * clients.
  */
 abstract class GameResetTest extends GameCastTestBase {
 
@@ -54,6 +60,7 @@ abstract class GameResetTest extends GameCastTestBase {
     private Storage storage;
     private CacheManager cache;
     private ConnectionManager connections;
+    private GameResetHandler check;
     private PostProcessHandler processing;
     private GameResetService resets;
     private Cast cast;
@@ -67,6 +74,7 @@ abstract class GameResetTest extends GameCastTestBase {
         connections = new ConnectionManager(config, cache, storage, mock(NotificationManager.class),
                 mock(BroadcastService.class), mock(DeviceLookupService.class),
                 new GameMirrorDevices(source, MainModule.provideObjectMapper()));
+        check = new GameResetHandler(new GameTrackerKeys(source), storage);
         processing = new PostProcessHandler(cache, storage, connections);
         resets = resets(publisher);
         cast = openCast();
@@ -105,6 +113,15 @@ abstract class GameResetTest extends GameCastTestBase {
     }
 
     private void process(Position position) {
+        check.onPosition(position, overtaken -> {
+            if (!overtaken) {
+                publish(position);
+            }
+        });
+    }
+
+    /** The rest of the work on a position that no reset has overtaken when it is checked. */
+    private void publish(Position position) {
         processing.onPosition(position, filtered -> { });
     }
 
@@ -116,13 +133,15 @@ abstract class GameResetTest extends GameCastTestBase {
 
     private void track(long device, int positions) throws Exception {
         for (int index = 0; index < positions; index++) {
-            send(device, T0.minusSeconds(100 - index));
+            send(device, clock.instant().minusSeconds(100 - index));
         }
         event(device);
     }
 
     private long event(long device) throws Exception {
-        return insert("INSERT INTO tc_events (type, eventtime, deviceid) VALUES ('test', ?, ?)", T0, device);
+        Event event = new Event("test", device);
+        event.setEventTime(Date.from(clock.instant()));
+        return storage.addObject(event, new Request(new Columns.Exclude("id")));
     }
 
     private long tracker(String name) {
@@ -301,6 +320,25 @@ abstract class GameResetTest extends GameCastTestBase {
                 cast.session));
     }
 
+    /** The first reset deletes the newest positions of the server, so the second one finds a lower position ID. */
+    @Test
+    void aSecondResetTakesTheEventsSinceTheFirstToo() throws Exception {
+        long anna = tracker("Anna");
+        track(foreign, 1);
+        track(anna, 2);
+        assertEquals(1, resets.reset(cast.session, id(), operator, SMALL).remainingDevices());
+        assertEquals(List.of(), positions(anna));
+        assertEquals(1, events(anna));
+        event(anna);
+        event(anna);
+        repeat(id(), SMALL);
+        List<String> rows = strings("SELECT positionid FROM tc_game_resets WHERE gamesessionid = ? ORDER BY eventid",
+                cast.session);
+        assertTrue(Long.parseLong(rows.getFirst()) > Long.parseLong(rows.getLast()), rows.toString());
+        assertEquals(0, events(anna));
+        assertEquals(1, events(foreign));
+    }
+
     @Test
     void aTrackerOfTwoSessionsIsLeftAlone() throws Exception {
         long shared = tracker("Ben");
@@ -318,6 +356,10 @@ abstract class GameResetTest extends GameCastTestBase {
             assertEquals(positions(device).getLast(), last(device));
             assertEquals(1, events(device));
         }
+        // Nor does it lose what arrives later for the game of the other session.
+        long late = send(shared, T0.minusSeconds(1)).getId();
+        assertEquals(late, positions(shared).getLast());
+        assertEquals(late, last(shared));
     }
 
     @Test
@@ -343,6 +385,92 @@ abstract class GameResetTest extends GameCastTestBase {
         assertEquals(-1, last(hugo));
         assertNull(cache.getPosition(hugo));
         cache.removeDevice(hugo, phone);
+    }
+
+    /** What waited in the sorting buffer during the reset. */
+    @Test
+    void aLocationFromBeforeTheResetIsTakenBackWhenItIsStoredLater() throws Exception {
+        long anna = tracker("Anna");
+        Object phone = new Object();
+        cache.addDevice(anna, phone);
+        track(anna, 3);
+        clock.set(T0.plusMillis(10_700));
+        resets = resets(server());
+        assertEquals(0, resets.reset(cast.session, id(), operator).remainingDevices());
+        var listener = mock(ConnectionManager.UpdateListener.class);
+        connections.addListener(cast.account("Anna"), listener);
+
+        send(anna, T0.plusMillis(9_999));
+        // An upload without coordinates had a last location when it arrived, and has none any more.
+        Position heartbeat = position(anna, T0.plusSeconds(9));
+        heartbeat.setOutdated(true);
+        new OutdatedHandler(cache).onPosition(heartbeat, filtered -> { });
+        assertEquals(OutdatedHandler.GPS_EPOCH, heartbeat.getFixTime().getTime());
+        heartbeat.setId(storage.addObject(heartbeat, new Request(new Columns.Exclude("id"))));
+        process(heartbeat);
+        assertEquals(List.of(), positions(anna));
+        assertEquals(-1, last(anna));
+        assertNull(cache.getPosition(anna));
+        verifyNoInteractions(listener);
+
+        // The second of the reset belongs to the new game, as for the keys.
+        Position first = send(anna, T0.plusSeconds(10));
+        send(anna, T0.plusSeconds(9));
+        assertEquals(List.of(first.getId()), positions(anna));
+        assertEquals(first.getId(), last(anna));
+        assertEquals(first, cache.getPosition(anna));
+        verify(listener).onUpdatePosition(first);
+        // Nobody else is asked for a reset.
+        long old = send(foreign, T0.minusSeconds(500)).getId();
+        assertEquals(old, last(foreign));
+        connections.removeListener(cast.account("Anna"), listener);
+        cache.removeDevice(anna, phone);
+    }
+
+    /** They are checked before the reset is committed, but it does not see them yet. */
+    @Test
+    void locationsThatAreStoredWhileTheResetRunsGoIfTheyAreFromBefore() throws Exception {
+        clock.set(T0.plusMillis(10_700));
+        List<Long> phones = List.of(tracker("Anna"), tracker("Hugo"), tracker("Carl"));
+        long anna = phones.get(0);
+        long hugo = phones.get(1);
+        long carl = phones.get(2);
+        for (long device : phones) {
+            cache.addDevice(device, this);
+        }
+        track(anna, 3);
+        Map<Long, Position> stored = new HashMap<>();
+        GameServerPublisher server = server();
+        GamePublisher slow = (GamePublisher) java.lang.reflect.Proxy.newProxyInstance(
+                GamePublisher.class.getClassLoader(), new Class<?>[] {GamePublisher.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("positionsDeleted") && stored.isEmpty()) {
+                        stored.put(anna, store(anna, T0.plusSeconds(9)));
+                        stored.put(hugo, store(hugo, T0.plusSeconds(9)));
+                        stored.put(carl, store(carl, T0.plusSeconds(10)));
+                        stored.values().forEach(this::publish);
+                        execute("UPDATE tc_devices SET motionstreak = TRUE WHERE id IN (?, ?)", hugo, carl);
+                    }
+                    return method.invoke(server, args);
+                });
+        resets = resets(slow);
+        String reset = id();
+        // Hugo and Carl had nothing when the reset began, so the end of the first call finds Hugo's location.
+        assertEquals(1, resets.reset(cast.session, reset, operator).remainingDevices());
+        assertEquals(List.of(), positions(anna));
+        assertEquals(-1, last(anna));
+        assertEquals(0, resets.reset(cast.session, reset, operator).remainingDevices());
+        assertEquals(List.of(), positions(hugo));
+        assertEquals(-1, last(hugo));
+        assertEquals(List.of(stored.get(carl).getId()), positions(carl));
+        assertEquals(stored.get(carl).getId(), last(carl));
+        assertEquals(List.of(Long.toString(carl)), strings("SELECT id FROM tc_devices WHERE motionstreak = TRUE"
+                + " AND id IN (?, ?)", hugo, carl));
+        assertNull(cache.getPosition(anna));
+        assertNull(cache.getPosition(hugo));
+        assertEquals(stored.get(carl), cache.getPosition(carl));
+        for (long device : phones) {
+            cache.removeDevice(device, this);
+        }
     }
 
     // Who holds the last location ---------------------------------------------------------------------------
@@ -379,10 +507,6 @@ abstract class GameResetTest extends GameCastTestBase {
         assertEquals(newer.getFirst(), cache.getPosition(carl));
         assertEquals(newer.getFirst().getId(), last(carl));
 
-        // A location recorded before the reset is the last one, as for a new tracker.
-        Position old = send(anna, T0.minusSeconds(500));
-        assertEquals(old, cache.getPosition(anna));
-        assertEquals(old.getId(), last(anna));
         cache.removeDevice(anna, phone);
         cache.removeDevice(carl, phone);
     }
@@ -420,6 +544,7 @@ abstract class GameResetTest extends GameCastTestBase {
         accounts.put("Administrator", administrator);
         resets = resets(server());
         assertEquals(0, resets.reset(cast.session, id(), operator).remainingDevices());
+        clock.advance(Duration.ofHours(1));
 
         // Only copies of Anna have positions: those that others see, and none that she sees.
         for (String role : List.of("player", "supporter", "hunter")) {

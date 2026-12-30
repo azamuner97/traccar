@@ -20,6 +20,7 @@ import org.traccar.model.User;
 import org.traccar.session.ConnectionManager;
 import org.traccar.session.cache.CacheManager;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
@@ -82,10 +83,10 @@ public class GameServerPublisher implements GamePublisher {
     }
 
     @Override
-    public void positionsDeleted(Collection<Long> devices, long newest, Set<Long> userIds) {
+    public void positionsDeleted(Collection<Long> devices, long newest, Instant before, Set<Long> userIds) {
         for (long deviceId : devices) {
             publish(() -> {
-                cacheManager.removePositions(deviceId, newest);
+                cacheManager.removePositions(deviceId, newest, Date.from(before));
                 // The cache has only devices that sent lately, so most copies are not in it.
                 if (cacheManager.getObject(Device.class, deviceId) != null) {
                     cacheManager.invalidateObject(true, Device.class, deviceId, ObjectOperation.UPDATE);

@@ -28,8 +28,9 @@ import java.util.Optional;
  * secret: it is shown once, stored as SHA-256 and written to no log.
  *
  * <p>A key counts for what was recorded from its start ({@link #start}) until it ended, between the first opening and
- * the closing of the session, and since the newest reset of its game, whenever that arrives. Everything else is
- * discarded, but answered like an accepted upload, because a phone would otherwise repeat it forever.
+ * the closing of the session, and since the newest reset of its game, whenever that arrives. An upload without
+ * coordinates needs a last location to repeat. Everything else is discarded, but answered like an accepted upload,
+ * because a phone would otherwise repeat it forever.
  *
  * <p>A member has one current key. It ends when the member gets another one or is retired, and a phone's key also when
  * somebody else plays the member, whose phone has yet to report. A deletion of the session removes the keys with its
@@ -47,19 +48,16 @@ public class GameTrackerKeys implements GameBindingHook {
 
     /**
      * The tracker a key uploads to, and the times it counts for; a missing end, and the newest reset of a game that was
-     * never reset, are null.
+     * never reset, are null. {@code located} tells whether the tracker has a last location.
      */
-    public record Tracker(long deviceId, String uniqueId, Instant openedAt, Instant closedAt, Instant resetAt,
-                          Instant validFrom, Instant validUntil) {
+    public record Tracker(long deviceId, String uniqueId, boolean located, Instant openedAt, Instant closedAt,
+                          Instant resetAt, Instant validFrom, Instant validUntil) {
 
-        /**
-         * Whether a position recorded at this time counts; the limits themselves do. Phones send whole seconds, so the
-         * second in which the session opened, the game was reset or the key started counts from its beginning.
-         */
+        /** Whether a position recorded at this time counts; the limits themselves do. */
         public boolean covers(Instant fixTime) {
-            return openedAt != null && !fixTime.isBefore(openedAt.truncatedTo(ChronoUnit.SECONDS))
-                    && (resetAt == null || !fixTime.isBefore(resetAt.truncatedTo(ChronoUnit.SECONDS)))
-                    && !fixTime.isBefore(validFrom.truncatedTo(ChronoUnit.SECONDS))
+            return openedAt != null && !fixTime.isBefore(countsFrom(openedAt))
+                    && (resetAt == null || !fixTime.isBefore(countsFrom(resetAt)))
+                    && !fixTime.isBefore(countsFrom(validFrom))
                     && (closedAt == null || !fixTime.isAfter(closedAt))
                     && (validUntil == null || !fixTime.isAfter(validUntil));
         }
@@ -70,6 +68,14 @@ public class GameTrackerKeys implements GameBindingHook {
     @Inject
     public GameTrackerKeys(DataSource dataSource) {
         this.dataSource = dataSource;
+    }
+
+    /**
+     * From when a position counts after the session opened, its game was reset or a key started: phones send whole
+     * seconds, so that second counts from its beginning.
+     */
+    static Instant countsFrom(Instant start) {
+        return start.truncatedTo(ChronoUnit.SECONDS);
     }
 
     /** Whether a device ID has the form of a key, also of an unknown or malformed one. */
@@ -89,18 +95,41 @@ public class GameTrackerKeys implements GameBindingHook {
     /** The tracker of a key, current or ended. It is read for every upload, because a key can end at any moment. */
     public Optional<Tracker> find(String key) throws StorageException {
         try (var connection = dataSource.getConnection();
-                var query = connection.prepareStatement("SELECT d.id, d.uniqueid, s.openedat, s.closedat, k.validfrom,"
-                        + " k.validuntil, (SELECT MAX(r.createdat) FROM tc_game_resets r"
+                var query = connection.prepareStatement("SELECT d.id, d.uniqueid, p.id AS positionid, s.openedat,"
+                        + " s.closedat, k.validfrom, k.validuntil, (SELECT MAX(r.createdat) FROM tc_game_resets r"
                         + " WHERE r.gamesessionid = s.id) AS resetat FROM tc_game_tracker_keys k"
                         + " JOIN tc_game_sessions s ON s.id = k.gamesessionid"
                         + " JOIN tc_game_session_members m ON m.id = k.memberid"
-                        + " JOIN tc_devices d ON d.id = m.trackerid WHERE k.keyhash = ?")) {
+                        + " JOIN tc_devices d ON d.id = m.trackerid"
+                        + " LEFT JOIN tc_positions p ON p.id = d.positionid WHERE k.keyhash = ?")) {
             query.setString(1, hash(key));
             try (var rows = query.executeQuery()) {
                 return rows.next() ? Optional.of(new Tracker(rows.getLong("id"), rows.getString("uniqueid"),
-                        GameTime.get(rows, "openedat"), GameTime.get(rows, "closedat"),
+                        rows.getLong("positionid") > 0, GameTime.get(rows, "openedat"), GameTime.get(rows, "closedat"),
                         GameTime.get(rows, "resetat"), GameTime.get(rows, "validfrom"),
                         GameTime.get(rows, "validuntil"))) : Optional.empty();
+            }
+        } catch (SQLException error) {
+            throw new StorageException(error);
+        }
+    }
+
+    /**
+     * Whether a reset overtook a position between the check of its key and now: it waited to be sorted, or was stored
+     * while the reset ran. Asked after the position is stored, so that none is missed: a reset that is not committed
+     * here yet finds the stored one ({@link GameDeviceHistory}). A tracker that another session uses too is left alone,
+     * as by the reset.
+     */
+    public boolean overtaken(long deviceId, Instant fixTime) throws StorageException {
+        try (var connection = dataSource.getConnection();
+                var query = connection.prepareStatement("SELECT MAX(r.createdat) AS resetat"
+                        + " FROM tc_game_session_members m JOIN tc_game_resets r ON r.gamesessionid = m.gamesessionid"
+                        + " WHERE m.trackerid = ? AND NOT EXISTS (SELECT 1 FROM tc_game_session_members o"
+                        + " WHERE o.trackerid = m.trackerid AND o.gamesessionid <> m.gamesessionid)")) {
+            query.setLong(1, deviceId);
+            try (var rows = query.executeQuery()) {
+                Instant resetAt = rows.next() ? GameTime.get(rows, "resetat") : null;
+                return resetAt != null && fixTime.isBefore(countsFrom(resetAt));
             }
         } catch (SQLException error) {
             throw new StorageException(error);

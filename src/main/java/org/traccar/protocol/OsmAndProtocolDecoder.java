@@ -79,11 +79,13 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
 
     /**
      * Answers an upload with a key that cannot be stored; null when it can. Its tracker gets a session on this
-     * connection only if the key counts for the position, so a discarded upload leaves nothing behind.
+     * connection only if the key counts for the position, so a discarded upload leaves nothing behind. An upload
+     * without coordinates repeats the last location, and without one it would be stored as 0/0.
      */
     private Object refuse(
-            Channel channel, SocketAddress remoteAddress, GameTrackerKeys.Tracker tracker, Position position) {
-        if (!tracker.covers(position.getFixTime().toInstant())) {
+            Channel channel, SocketAddress remoteAddress, GameTrackerKeys.Tracker tracker, Position position,
+            boolean coordinates) {
+        if (!tracker.covers(position.getFixTime().toInstant()) || !coordinates && !tracker.located()) {
             return discard(channel);
         }
         if (getTrackerSession(channel, remoteAddress, tracker) == null) {
@@ -225,7 +227,7 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
         }
 
         if (tracker != null) {
-            Object refusal = refuse(channel, remoteAddress, tracker, position);
+            Object refusal = refuse(channel, remoteAddress, tracker, position, latitude != null && longitude != null);
             if (refusal != null) {
                 return refusal;
             }
@@ -287,7 +289,7 @@ public class OsmAndProtocolDecoder extends BaseHttpProtocolDecoder {
 
         position.setTime(DateUtil.parseDate(location.getString("timestamp")));
         if (tracker != null) {
-            Object refusal = refuse(channel, remoteAddress, tracker, position);
+            Object refusal = refuse(channel, remoteAddress, tracker, position, location.containsKey("coords"));
             if (refusal != null) {
                 return refusal;
             }
