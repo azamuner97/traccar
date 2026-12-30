@@ -18,7 +18,8 @@ import org.traccar.model.Server;
 import org.traccar.model.User;
 import org.traccar.notification.NotificationMessage;
 import org.traccar.notification.NotificatorManager;
-import org.traccar.notificators.NotificatorTraccar;
+import org.traccar.notificators.Notificator;
+import org.traccar.notificators.PhoneNotificator;
 import org.traccar.session.ConnectionManager;
 import org.traccar.storage.Storage;
 import org.traccar.storage.query.Columns;
@@ -68,6 +69,9 @@ public class GamePushOutbox {
     public static final String SKIPPED = "skipped";
     public static final String REJECTED = "rejected";
 
+    /** Stored instead of a name for a push to be sent with the notificator the server is configured to use. */
+    private static final String CONFIGURED = "";
+
     private static final Logger LOGGER = LoggerFactory.getLogger(GamePushOutbox.class);
 
     /** How long a push waits for an open app to report its alert ({@link #shown}). */
@@ -81,7 +85,7 @@ public class GamePushOutbox {
         /**
          * Delivers one push to the account's phones except those whose push token is in {@code shownOn}, to each in
          * the language of its app ({@link GamePushLanguages}); answers how many it left out and throws when the
-         * notificator reports a failure.
+         * notificator reports a failure. Without a {@code notificator} the configured one sends it.
          */
         int send(long userId, String notificator, GameText subject, GameText message, Set<String> shownOn)
                 throws Exception;
@@ -139,14 +143,19 @@ public class GamePushOutbox {
     private static Row row(ResultSet rows) throws SQLException {
         return new Row(rows.getLong("id"), rows.getLong("gamesessionid"),
                 GameTransaction.longOrNull(rows, "recipientmemberid"), rows.getString("recipientlabel"),
-                GameTransaction.longOrNull(rows, "userid"), rows.getString("notificator"),
+                GameTransaction.longOrNull(rows, "userid"),
+                CONFIGURED.equals(rows.getString("notificator")) ? null : rows.getString("notificator"),
                 new GameText(rows.getString("subject"), rows.getString("subjectde")),
                 new GameText(rows.getString("message"), rows.getString("messagede")), rows.getString("alertid"));
     }
 
-    /** The sender of the server: the recipient account's notificator, refusing deleted or disabled accounts. */
+    /**
+     * The sender of the server, refusing deleted or disabled accounts; {@code configured} is the notificator of pushes
+     * that name none.
+     */
     public static Sender traccarSender(Storage storage, NotificatorManager notificators,
-                                       ConnectionManager connections, GamePushLanguages languages) {
+                                       ConnectionManager connections, GamePushLanguages languages,
+                                       String configured) {
         return new Sender() {
             @Override
             public int send(long userId, String notificator, GameText subject, GameText message, Set<String> shownOn)
@@ -157,8 +166,8 @@ public class GamePushOutbox {
                     throw new IllegalStateException("The recipient account no longer exists or is disabled");
                 }
                 Server server = storage.getObject(Server.class, new Request(new Columns.All()));
-                var target = notificators.getNotificator(notificator);
-                if (target instanceof NotificatorTraccar phones) {
+                Notificator target = target(notificators, notificator == null ? configured : notificator);
+                if (target instanceof PhoneNotificator phones) {
                     return toPhones(phones, user, languages.german(server, user), subject, message, shownOn);
                 }
                 boolean german = GameText.isGerman(GamePushLanguages.stored(server, user));
@@ -173,6 +182,16 @@ public class GamePushOutbox {
         };
     }
 
+    private static Notificator target(NotificatorManager notificators, String name) {
+        try {
+            return notificators.getNotificator(name);
+        } catch (RuntimeException error) {
+            LOGGER.warn("Game pushes cannot use the notificator {}: {}", name, error.getMessage());
+            throw new IllegalStateException("The notificator " + name + " is not available; check notificator.types"
+                    + " and its settings");
+        }
+    }
+
     private static NotificationMessage notification(GameText subject, GameText message, boolean german) {
         return new NotificationMessage(subject.in(german), message.in(german), message.in(german), true);
     }
@@ -181,7 +200,7 @@ public class GamePushOutbox {
      * Sends to the account's phones, one message per language, one after the other: each may remove dead push tokens
      * from the account. A failure in one language does not keep the other phones from their push.
      */
-    private static int toPhones(NotificatorTraccar phones, User user, Set<String> germanPhones, GameText subject,
+    private static int toPhones(PhoneNotificator phones, User user, Set<String> germanPhones, GameText subject,
                                 GameText message, Set<String> shownOn) throws Exception {
         List<String> tokens = GamePushLanguages.tokens(user);
         Exception failure = null;
@@ -206,7 +225,7 @@ public class GamePushOutbox {
     /**
      * Queues a push to the account that plays a member, in the caller's transaction, and returns its ID; the caller
      * sends it after the commit ({@link GamePublisher#pushes}). {@code deliveryRowId} is the delivery that
-     * contains it, null for a notice of the server; without a {@code notificator} it goes to the account's phones.
+     * contains it, null for a notice of the server; without a {@code notificator} the configured one sends it.
      */
     static long queue(GameTransaction transaction, long sessionId, Long deliveryRowId, GameMember recipient,
                       String notificator, GameText subject, GameText message, String alertId) throws SQLException {
@@ -214,7 +233,7 @@ public class GamePushOutbox {
                 + " userid, recipientlabel, notificator, subject, message, subjectde, messagede, alertid, status,"
                 + " createdat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", deliveryRowId, sessionId,
                 recipient.id(), recipient.openUserId(), recipient.displayName(),
-                notificator == null ? "traccar" : notificator, subject.english(), message.english(),
+                notificator == null ? CONFIGURED : notificator, subject.english(), message.english(),
                 subject.german(), message.german(), alertId, QUEUED, transaction.now());
     }
 

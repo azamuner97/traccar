@@ -153,9 +153,10 @@ public class MainModule extends AbstractModule {
     @Singleton
     @Provides
     public static GamePushOutbox.Sender provideGamePushSender(
-            Storage storage, NotificatorManager notificators, ConnectionManager connectionManager,
+            Config config, Storage storage, NotificatorManager notificators, ConnectionManager connectionManager,
             GamePushLanguages languages) {
-        return GamePushOutbox.traccarSender(storage, notificators, connectionManager, languages);
+        return GamePushOutbox.traccarSender(storage, notificators, connectionManager, languages,
+                config.getString(Keys.GAME_NOTIFICATOR));
     }
 
     @Singleton

@@ -1561,7 +1561,7 @@ public abstract class GameTransportPenaltiesTest extends GameTestBase {
         enter(game.anna(), PT, 10);
         assertEquals(1, publisher.pushes.size());
         assertEquals(1, number("SELECT COUNT(*) FROM tc_game_push_outbox WHERE id = ? AND deliveryrowid IS NULL"
-                + " AND status = 'queued' AND userid = ? AND notificator = 'traccar'",
+                + " AND status = 'queued' AND userid = ? AND notificator = ''",
                 publisher.pushes.getFirst(), game.anna().userId()));
         assertEquals("Live tracking", text("SELECT subject FROM tc_game_push_outbox WHERE id = ?",
                 publisher.pushes.getFirst()));

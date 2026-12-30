@@ -116,6 +116,16 @@ web app pinned by the `traccar-web` submodule.
   whose location has not arrived for a while can get a push about it. The server
   itself tells people with a push about jokers an operator grants them, and all
   hunters about new speedhunt jokers in their pool.
+- **Push service.** Game pushes go through the notificator in `game.notificator`:
+  `traccar` (default, the push relay of Traccar's own apps) or `firebase` (the
+  Firebase project of an own phone app). To switch to Firebase, add `firebase` to
+  `TRACCAR_NOTIFICATOR_TYPES`, set `TRACCAR_GAME_NOTIFICATOR=firebase`, supply the
+  project's service account key (the JSON on one line) as the deployment secret
+  `TRACCAR_NOTIFICATOR_FIREBASE_SERVICE_ACCOUNT`, never in the repository, and
+  restart the server. All phones use the one service: a push token belongs to the
+  Firebase project of its app, so phones with another app get no game pushes. If the
+  notificator is missing or its settings are wrong, the pushes fail with a warning
+  in the server log and an entry in the session log.
 - **Drawings.** A drawing belongs to the session its owner played in when making
   it, and members see it only while that session is open, so the next game starts
   with a clean map. Players, supporters, and hunters can opt into sharing within

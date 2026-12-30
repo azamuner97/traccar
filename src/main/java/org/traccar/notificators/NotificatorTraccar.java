@@ -46,7 +46,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 @Singleton
-public class NotificatorTraccar extends Notificator {
+public class NotificatorTraccar extends Notificator implements PhoneNotificator {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(NotificatorTraccar.class);
 
@@ -95,7 +95,7 @@ public class NotificatorTraccar extends Notificator {
         return sendExcept(user, shortMessage, Set.of()).thenApply(skipped -> null);
     }
 
-    /** Sends to the user's phones except those with an {@code excluded} token; answers how many it left out. */
+    @Override
     public CompletableFuture<Integer> sendExcept(User user, NotificationMessage shortMessage, Set<String> excluded) {
         if (!user.hasAttribute("notificationTokens")) {
             return CompletableFuture.completedFuture(0);

@@ -2345,4 +2345,14 @@ public final class Keys {
             List.of(KeyType.CONFIG),
             5);
 
+    /**
+     * Notificator that sends the game's pushes to the phones unless a delivery names another one: {@code traccar}
+     * (default, the push relay of Traccar's own apps) or {@code firebase} (the Firebase project of an own app). It
+     * must also be listed in {@code notificator.types}.
+     */
+    public static final ConfigKey<String> GAME_NOTIFICATOR = new StringConfigKey(
+            "game.notificator",
+            List.of(KeyType.CONFIG),
+            "traccar");
+
 }

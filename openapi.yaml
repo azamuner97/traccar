@@ -9402,6 +9402,9 @@ components:
                 description: The text for phones whose app is German (API 23); without it they get message
               notificator:
                 type: [string, 'null']
+                description: >-
+                  Normally left out: the server's configured notificator (game.notificator, traccar or firebase) then
+                  sends the push to the account's phones. A name must be one of the server's notificator.types
               alertId:
                 type: [string, 'null']
         logs:

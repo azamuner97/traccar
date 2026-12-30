@@ -165,7 +165,8 @@ fork schema, map drawings included), and the API in `openapi.yaml`
   of the database.
 - To enable native pushes, include `traccar` in the deployment's
   `TRACCAR_NOTIFICATOR_TYPES` and provide `TRACCAR_NOTIFICATOR_TRACCAR_KEY`
-  through deployment secrets.
+  through deployment secrets. `CUSTOMIZATIONS.md` describes the switch to an own
+  Firebase project.
 
 ## Repository and data safety
 

@@ -1,14 +1,20 @@
 package org.traccar.game;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.google.inject.Injector;
 import jakarta.ws.rs.WebApplicationException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.traccar.config.Config;
+import org.traccar.config.Keys;
 import org.traccar.model.Server;
 import org.traccar.model.User;
 import org.traccar.notification.NotificationMessage;
 import org.traccar.notification.NotificatorManager;
+import org.traccar.notificators.Notificator;
+import org.traccar.notificators.NotificatorFirebase;
 import org.traccar.notificators.NotificatorTraccar;
+import org.traccar.notificators.PhoneNotificator;
 import org.traccar.storage.Storage;
 
 import java.time.Duration;
@@ -655,7 +661,7 @@ public abstract class GameEffectsTest extends GameTestBase {
         failing.add(game.anna().userId());
         assertEquals(2, outbox.sendQueued());
         assertEquals(0, outbox.sendQueued());
-        assertEquals(List.of(game.ben().userId() + ":traccar:Your break started"), sent);
+        assertEquals(List.of(game.ben().userId() + ":null:Your break started"), sent);
         var replayed = deliver(game.session(), delivery);
         assertEquals(List.of(GamePushOutbox.SENT, GamePushOutbox.FAILED, GamePushOutbox.REJECTED),
                 replayed.pushes().stream().map(GameEffectsService.PushOutcome::status).toList());
@@ -701,7 +707,7 @@ public abstract class GameEffectsTest extends GameTestBase {
         outbox.shown(anna, "shown-1", "one");
         outbox.shown(ben, "another", "one");
         assertEquals(2, outbox.sendQueued());
-        assertEquals(List.of(anna + ":traccar:shown-1[two]", ben + ":traccar:shown-1b"), sent);
+        assertEquals(List.of(anna + ":null:shown-1[two]", ben + ":null:shown-1b"), sent);
         assertEquals("Not pushed to 1 phone(s) whose open app already showed the alert",
                 text("SELECT detail FROM tc_game_push_outbox WHERE id = ?", first));
         assertNull(text("SELECT detail FROM tc_game_push_outbox WHERE id = ?", second));
@@ -711,11 +717,20 @@ public abstract class GameEffectsTest extends GameTestBase {
     /** What the server's sender posts for an account with these phones: "tokens left out: title - text". */
     private List<String> posted(User user, Server server, Set<String> shownOn, GamePushLanguages languages)
             throws Exception {
+        List<String> posted = posted(user, server, shownOn, languages, NotificatorTraccar.class, "traccar", null);
+        assertEquals(posted, posted(user, server, shownOn, languages, NotificatorFirebase.class, "firebase", null));
+        return posted;
+    }
+
+    /** As above, by the notificator {@code used}: the configured one if the push names none. */
+    private <T extends Notificator & PhoneNotificator> List<String> posted(
+            User user, Server server, Set<String> shownOn, GamePushLanguages languages, Class<T> type, String used,
+            String named) throws Exception {
         Storage storage = mock(Storage.class);
         when(storage.getObject(eq(User.class), any())).thenReturn(user);
         when(storage.getObject(eq(Server.class), any())).thenReturn(server);
         List<String> posted = new ArrayList<>();
-        NotificatorTraccar phones = mock(NotificatorTraccar.class);
+        T phones = mock(type);
         when(phones.sendExcept(any(), any(), any())).thenAnswer(call -> {
             NotificationMessage message = call.getArgument(1);
             Set<String> left = call.getArgument(2);
@@ -724,9 +739,9 @@ public abstract class GameEffectsTest extends GameTestBase {
             return CompletableFuture.completedFuture(left.size());
         });
         NotificatorManager notificators = mock(NotificatorManager.class);
-        when(notificators.getNotificator("traccar")).thenReturn(phones);
-        int skipped = GamePushOutbox.traccarSender(storage, notificators, null, languages).send(user.getId(),
-                "traccar", new GameText("Jokers", "Joker"), new GameText("Hello", "Hallo"), shownOn);
+        when(notificators.getNotificator(used)).thenReturn(phones);
+        int skipped = GamePushOutbox.traccarSender(storage, notificators, null, languages,
+                named == null ? used : "unused").send(user.getId(), named, new GameText("Jokers", "Joker"), new GameText("Hello", "Hallo"), shownOn);
         assertEquals(shownOn.size(), skipped);
         return posted;
     }
@@ -763,6 +778,45 @@ public abstract class GameEffectsTest extends GameTestBase {
         assertEquals(1, number("SELECT COUNT(*) FROM tc_game_push_languages WHERE userid = ?", user.getId()));
         execute("DELETE FROM tc_users WHERE id = ?", user.getId());
         assertEquals(0, number("SELECT COUNT(*) FROM tc_game_push_languages WHERE userid = ?", user.getId()));
+    }
+
+    @Test
+    void aPushGoesThroughTheNotificatorItNamesOrTheConfiguredOne() throws Exception {
+        assertEquals("traccar", new Config().getString(Keys.GAME_NOTIFICATOR));
+        GamePushLanguages languages = new GamePushLanguages(transactions);
+        User user = new User();
+        user.setId(user());
+        user.set("notificationTokens", "one");
+        assertEquals(List.of("[one] Jokers - Hello"), posted(user, new Server(), Set.of(), languages,
+                NotificatorFirebase.class, "firebase", null));
+        assertEquals(List.of("[one] Jokers - Hello"), posted(user, new Server(), Set.of(), languages,
+                NotificatorTraccar.class, "traccar", "traccar"));
+    }
+
+    @Test
+    void aMissingNotificatorFailsThePushesButNotTheOutbox() throws Exception {
+        settlePushes();
+        Game game = game();
+        Storage storage = mock(Storage.class);
+        when(storage.getObject(eq(User.class), any())).thenReturn(new User());
+        Config config = new Config();
+        // The notificator is not in the list; and it is, but cannot be created with its settings.
+        for (String types : List.of("web,traccar", "web,firebase")) {
+            config.setString(Keys.NOTIFICATOR_TYPES, types);
+            Injector injector = mock(Injector.class);
+            when(injector.getInstance(NotificatorFirebase.class)).thenThrow(new IllegalStateException("No key"));
+            GamePushOutbox broken = new GamePushOutbox(transactions, GamePushOutbox.traccarSender(storage,
+                    new NotificatorManager(injector, config), null, new GamePushLanguages(transactions),
+                    "firebase"), () -> publisher, Duration.ZERO);
+            List<Long> rows = List.of(alertPush(game, game.anna(), "missing-a" + types.length()),
+                    alertPush(game, game.ben(), "missing-b" + types.length()));
+            assertEquals(2, broken.sendQueued());
+            for (long row : rows) {
+                assertEquals(GamePushOutbox.FAILED, pushStatus(row));
+                assertEquals("The notificator firebase is not available; check notificator.types and its settings",
+                        text("SELECT detail FROM tc_game_push_outbox WHERE id = ?", row));
+            }
+        }
     }
 
     @Test
@@ -819,8 +873,8 @@ public abstract class GameEffectsTest extends GameTestBase {
         shortly.shown(game.anna().userId(), "wait-1", "two");
         awaitSent(waiting);
         awaitSent(unreported);
-        assertEquals(List.of(game.anna().userId() + ":traccar:wait-1[]",
-                game.anna().userId() + ":traccar:wait-3"), sent.subList(2, sent.size()));
+        assertEquals(List.of(game.anna().userId() + ":null:wait-1[]",
+                game.anna().userId() + ":null:wait-3"), sent.subList(2, sent.size()));
     }
 
     /** Queues a push without an alert, and answers its row. */
@@ -891,7 +945,7 @@ public abstract class GameEffectsTest extends GameTestBase {
         awaitSent(second);
         awaitSent(other);
         String anna = game.anna().userId() + ":";
-        assertEquals(List.of(anna + "traccar:First", anna + "traccar:Second"),
+        assertEquals(List.of(anna + "null:First", anna + "null:Second"),
                 sent.stream().filter(line -> line.startsWith(anna)).toList());
     }
 
