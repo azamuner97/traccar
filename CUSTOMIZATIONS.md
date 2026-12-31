@@ -198,11 +198,24 @@ web app pinned by the `traccar-web` submodule.
 
 ## Web app
 
+- **Name and logo.** The product is called `Fang mi wet chasch`, below an icon
+  `FMWC`. The server attributes `title`, `description`, `logo`, `logoInverted` and
+  `colorPrimary` replace the defaults; an own `title` is also the name below the
+  icon (`OverrideTextFilter`).
 - **No game.** Accounts other than administrators see the map and the game only
   while a session they belong to is open. Otherwise a page says so and names the
   session that ended last; it changes by itself when a session opens or closes.
 - **Invitations.** `/invite#<code>` creates an account or sets a new password, and
   signs in. The code stays in the part of the address that browsers do not send.
+  On a phone outside the app, the page first offers to open the invitation in the
+  app (`ch.fangmiwetchasch.app://invite#<code>`), and to install the app if the
+  server has its address: attributes `appUrlIos` and `appUrlAndroid`. Going on in
+  the browser is the smaller choice.
+- **Message to the phone app.** The page sends `game` when what
+  `/api/game-app/config` answers may have changed: after signing in, for another
+  session, phase, member, name or group, and when the server announces a change
+  that the game status does not show, such as another phone that took over. One
+  message per change, none for the course of the game.
 - **Sign-in.** People sign in with their name. An unreachable server is not shown
   as a wrong password, a sign-in that ended leads to the login page, and signing
   out removes the phone's push token first. Drawings are always on for members.

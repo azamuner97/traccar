@@ -77,12 +77,14 @@ public class OverrideTextFilter implements Filter {
                     throw new RuntimeException(e);
                 }
 
-                String title = server.getString("title", "Traccar");
-                String description = server.getString("description", "Traccar GPS Tracking System");
+                String title = server.getString("title", "Fang mi wet chasch");
+                String shortTitle = server.getString("title", "FMWC");
+                String description = server.getString("description", "The location-based chase game");
                 String colorPrimary = server.getString("colorPrimary", "#1a237e");
 
                 String alteredContent = new String(wrappedResponse.getCapture(), StandardCharsets.UTF_8)
                         .replace("${title}", title)
+                        .replace("${shortTitle}", shortTitle)
                         .replace("${description}", description)
                         .replace("${colorPrimary}", colorPrimary);
 

@@ -77,9 +77,9 @@ final class GamePeopleErrors {
 
     static WebApplicationException registrationOpen() {
         return refusal(409, "registrationOpen", new GameText("Anybody can create an account on this server. Turn off"
-                + " Registration in Traccar's server settings before you invite people.",
-                "Auf diesem Server kann sich jeder selbst ein Konto anlegen. Schalte in den Servereinstellungen von"
-                + " Traccar die Registrierung aus, bevor du Leute einlädst."), null);
+                + " Registration in the server settings before you invite people.",
+                "Auf diesem Server kann sich jeder selbst ein Konto anlegen. Schalte in den Servereinstellungen"
+                + " die Registrierung aus, bevor du Leute einlädst."), null);
     }
 
 }
