@@ -8196,6 +8196,9 @@ components:
           description: >-
             With phoneId, whether this phone was the last one made ready and still holds the member's current key.
             Without it, whether any phone does. For a member without a tracker, whether the phone was made ready.
+        otherDeviceReady:
+          type: boolean
+          description: Whether another phone, or the simulation, is ready in place of this phone
     GameAppPhone:
       type: object
       required: [phoneId, checks]

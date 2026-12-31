@@ -38,7 +38,7 @@ public final class GameApp {
 
     /** {@code phase} is {@code none}, {@code open} or {@code closed}; without a member of an open one it is null. */
     public record Config(String revision, String phase, Session session, Member member, Map<String, String> groups,
-                         boolean sends, String positionUrl, boolean phoneReady) {
+                         boolean sends, String positionUrl, boolean phoneReady, boolean otherDeviceReady) {
     }
 
     public record Session(long id, String name) {

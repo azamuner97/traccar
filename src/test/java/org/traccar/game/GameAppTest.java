@@ -88,7 +88,7 @@ abstract class GameAppTest extends GameCastTestBase {
     void theConfigurationFollowsThePhaseAndSaysNothingOfAPreparedSession() throws Exception {
         Cast cast = cast();
         GameApp.Config stranger = app.config(user(), null);
-        assertEquals(new GameApp.Config(stranger.revision(), "none", null, null, Map.of(), false, URL, false),
+        assertEquals(new GameApp.Config(stranger.revision(), "none", null, null, Map.of(), false, URL, false, false),
                 stranger);
         assertEquals(stranger, app.config(cast.account("Anna"), null));
 
@@ -294,19 +294,29 @@ abstract class GameAppTest extends GameCastTestBase {
         for (long account : List.of(anna, sam)) {
             assertFalse(app.config(account, "a").phoneReady() || app.config(account, "s").phoneReady());
             assertFalse(app.config(account, null).phoneReady());
+            assertFalse(app.config(account, "a").otherDeviceReady() || app.config(account, "s").otherDeviceReady());
         }
         app.ready(anna, phone("a"));
-        assertTrue(app.config(anna, "a").phoneReady());
+        assertReady(anna, "a", true, false);
         app.ready(anna, phone("b"));
-        assertFalse(app.config(anna, "a").phoneReady());
-        assertTrue(app.config(anna, "b").phoneReady() && app.config(anna, null).phoneReady());
+        assertReady(anna, "a", false, true);
+        assertReady(anna, "b", true, false);
+        assertReady(anna, null, true, false);
         app.ready(sam, phone("s"));
-        assertTrue(app.config(sam, "s").phoneReady() && app.config(sam, null).phoneReady());
-        assertFalse(app.config(sam, "other").phoneReady());
+        assertReady(sam, "s", true, false);
+        assertReady(sam, null, true, false);
+        assertReady(sam, "other", false, true);
 
         clock.advance(Duration.ofMinutes(10));
         app.simulate(cast.session, List.of(cast.members.get("Anna")));
-        assertFalse(app.config(anna, "b").phoneReady() || app.config(anna, null).phoneReady());
+        assertReady(anna, "b", false, true);
+        assertReady(anna, null, false, true);
+    }
+
+    private void assertReady(long account, String phoneId, boolean phoneReady, boolean otherDeviceReady)
+            throws Exception {
+        GameApp.Config config = app.config(account, phoneId);
+        assertEquals(List.of(phoneReady, otherDeviceReady), List.of(config.phoneReady(), config.otherDeviceReady()));
     }
 
     @Test

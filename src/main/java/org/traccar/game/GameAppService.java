@@ -68,7 +68,8 @@ public class GameAppService {
 
     /**
      * What the account's app has to know. A prepared session looks like none. {@code phoneReady} is about the phone
-     * that asks, or without {@code phoneId} about any.
+     * that asks, or without {@code phoneId} about any, and {@code otherDeviceReady} about everything else that can
+     * send for the member: another phone or the simulation.
      */
     public GameApp.Config config(long userId, String phoneId) throws Exception {
         return transactions.read(transaction -> {
@@ -76,17 +77,23 @@ public class GameAppService {
             if (found.isEmpty()) {
                 return GameMemberAccounts.closedSession(transaction, userId)
                         .map(last -> config(GamePhaseService.CLOSED, new GameApp.Session(last.id(), last.name()), null,
-                                Map.of(), false, false))
-                        .orElseGet(() -> config(GameApp.NONE, null, null, Map.of(), false, false));
+                                Map.of(), false, false, false))
+                        .orElseGet(() -> config(GameApp.NONE, null, null, Map.of(), false, false, false));
             }
             GameMember member = found.get();
+            boolean phoneReady = phoneReady(transaction, member, phoneId);
             String name = transaction.first("SELECT name FROM tc_game_sessions WHERE id = ?",
                     rows -> rows.getString(1), member.gameSessionId()).orElseThrow();
             return config(GamePhaseService.OPEN, new GameApp.Session(member.gameSessionId(), name),
                     new GameApp.Member(member.id(), member.role(), member.number(), member.displayName()),
                     GameMemberRepository.groupNames(transaction, member.gameSessionId()), member.trackerId() != null,
-                    phoneReady(transaction, member, phoneId));
+                    phoneReady, !phoneReady && anyReady(transaction, member));
         });
+    }
+
+    private static boolean anyReady(GameTransaction transaction, GameMember member) throws SQLException {
+        return member.trackerId() == null ? phoneReady(transaction, member, null)
+                : keyKinds(transaction, member.gameSessionId()).containsKey(member.id());
     }
 
     private static boolean phoneReady(GameTransaction transaction, GameMember member, String phoneId)
@@ -101,11 +108,12 @@ public class GameAppService {
     }
 
     private GameApp.Config config(String phase, GameApp.Session session, GameApp.Member member,
-                                  Map<String, String> groups, boolean sends, boolean phoneReady) {
+                                  Map<String, String> groups, boolean sends, boolean phoneReady,
+                                  boolean otherDeviceReady) {
         String content = json(new GameApp.Config(null, phase, session, member, groups, sends, positionUrl,
-                phoneReady));
+                phoneReady, otherDeviceReady));
         return new GameApp.Config(GameTrackerKeys.hash(content).substring(0, 32), phase, session, member, groups,
-                sends, positionUrl, phoneReady);
+                sends, positionUrl, phoneReady, otherDeviceReady);
     }
 
     private static String json(Object value) {
