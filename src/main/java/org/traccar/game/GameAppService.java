@@ -206,6 +206,30 @@ public class GameAppService {
         });
     }
 
+    /** The person signs out on this phone. Nothing changes when another one was made ready, or the simulation runs. */
+    public void signedOut(long userId, String phone) throws Exception {
+        String phoneId = GameErrors.text(phone, 64, "phoneId");
+        GameMember resolved = transactions.read(transaction -> {
+            Optional<GameMember> member = GameMemberRepository.byUser(transaction, userId);
+            return member.isPresent() && phoneReady(transaction, member.get(), phoneId) ? member.get() : null;
+        });
+        if (resolved == null) {
+            return;
+        }
+        transactions.write(transaction -> {
+            GameMember member = lock(transaction, userId, resolved);
+            if (phoneReady(transaction, member, phoneId)) {
+                if (member.trackerId() == null) {
+                    transaction.update("UPDATE tc_game_app_status SET readyat = NULL WHERE memberid = ?", member.id());
+                } else {
+                    GameTrackerKeys.end(transaction, member.id(), true);
+                }
+                announce(transaction, Set.of(userId));
+            }
+            return null;
+        });
+    }
+
     private static boolean ignored(GameTransaction transaction, Optional<Stored> stored, GameApp.Phone phone) {
         return stored.isPresent()
                 && (stored.get().lastContactAt().plus(STATUS_INTERVAL).isAfter(transaction.now())

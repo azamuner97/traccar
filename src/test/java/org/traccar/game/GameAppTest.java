@@ -313,6 +313,43 @@ abstract class GameAppTest extends GameCastTestBase {
         assertReady(anna, null, false, true);
     }
 
+    @Test
+    void aPhoneIsNoLongerReadyOnceThePersonSignsOutOnIt() throws Exception {
+        Cast cast = openCast();
+        long anna = cast.account("Anna");
+        long sam = cast.account("Sam");
+        GameApp.Key key = app.ready(anna, phone("a"));
+        app.ready(sam, phone("s"));
+        clock.advance(Duration.ofSeconds(5));
+        publisher.clear();
+        app.signedOut(anna, "b");
+        app.signedOut(sam, "b");
+        app.signedOut(user(), "a");
+        assertStatus(400, () -> app.signedOut(anna, " "));
+        assertReady(anna, "a", true, false);
+        assertReady(sam, "s", true, false);
+        assertTrue(publisher.operatorTopics.isEmpty());
+
+        app.signedOut(anna, "a");
+        app.signedOut(sam, "s");
+        assertReady(anna, "b", false, false);
+        assertReady(sam, "b", false, false);
+        assertEquals("lost", ready(cast, "Anna").state());
+        assertEquals("never", ready(cast, "Sam").state());
+        assertEquals(clock.instant(), keys.find(key.key()).orElseThrow().validUntil());
+        assertEquals(List.of("game-ready", "game-ready"), publisher.operatorTopics);
+        assertEquals(List.of(Set.of(anna), Set.of(sam)), publisher.accounts);
+        app.signedOut(anna, "a");
+        assertEquals(2, publisher.accounts.size());
+
+        clock.advance(Duration.ofMinutes(10));
+        app.ready(anna, phone("a"));
+        clock.advance(Duration.ofMinutes(10));
+        String simulated = app.simulate(cast.session, List.of(cast.members.get("Anna"))).getFirst().key();
+        app.signedOut(anna, "a");
+        assertNull(keys.find(simulated).orElseThrow().validUntil());
+    }
+
     private void assertReady(long account, String phoneId, boolean phoneReady, boolean otherDeviceReady)
             throws Exception {
         GameApp.Config config = app.config(account, phoneId);

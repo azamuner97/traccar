@@ -274,6 +274,7 @@ public class GameServerHttpTest {
         long person = anna.post("game-invitations/accept", Map.of("code", code, "name", "Anna", "password",
                 UUID.randomUUID().toString())).get("id").asLong();
         assertEquals("none", anna.get("game-app/config").get("phase").asText());
+        anna.call(204, "DELETE", "game-app/ready?phoneId=phone-1", null);
         anna.call(403, "GET", "game-sessions", null);
         JsonNode refusal = anna.call(403, "GET", "game-status", null).json();
         assertFalse(refusal.get("message").asText().isBlank() || refusal.get("messageDe").asText().isBlank());

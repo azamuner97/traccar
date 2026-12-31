@@ -8,6 +8,7 @@ package org.traccar.api.game;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -38,6 +39,13 @@ public class GameAppResource extends GameApiResource {
     @Path("ready")
     public Response ready(GameApp.Phone phone) throws Exception {
         return noStore(app.ready(getUserId(), required(phone, "Phone required")));
+    }
+
+    @DELETE
+    @Path("ready")
+    public Response signedOut(@QueryParam("phoneId") String phoneId) throws Exception {
+        app.signedOut(getUserId(), phoneId);
+        return Response.noContent().build();
     }
 
     @POST

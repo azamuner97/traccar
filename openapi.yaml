@@ -5694,6 +5694,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameStatusRefusal'
+    delete:
+      operationId: deleteGameAppReady
+      summary: The person signs out on this phone, which is no longer the one that sends (API 26)
+      description: >-
+        Its key ends; what was recorded before still counts. Without effect when another phone was made ready, when the
+        simulation runs, or when the account takes part in no open session.
+      tags: [Game App]
+      parameters:
+        - name: phoneId
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: No Content
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /game-app/status:
     post:
       operationId: postGameAppStatus

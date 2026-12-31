@@ -33,8 +33,9 @@ import java.util.Optional;
  * because a phone would otherwise repeat it forever.
  *
  * <p>A member has one current key. It ends when the member gets another one or is retired, and a phone's key also when
- * somebody else plays the member, whose phone has yet to report. A deletion of the session removes the keys with its
- * first step. Closing leaves them, so that a reopened session goes on without a new start of the phones.
+ * the person signs out there or somebody else plays the member, whose phone has yet to report. A deletion of the
+ * session removes the keys with its first step. Closing leaves them, so that a reopened session goes on without a new
+ * start of the phones.
  */
 @Singleton
 public class GameTrackerKeys implements GameBindingHook {
@@ -190,7 +191,7 @@ public class GameTrackerKeys implements GameBindingHook {
     }
 
     /** Ends the member's current key, or only one of a phone. */
-    private static void end(GameTransaction transaction, long memberId, boolean onlyPhone) throws SQLException {
+    static void end(GameTransaction transaction, long memberId, boolean onlyPhone) throws SQLException {
         // Read first: MySQL locks the gap where a missing row would be, and so the keys of other sessions.
         Optional<Long> key = transaction.first("SELECT id FROM tc_game_tracker_keys WHERE activememberid = ?"
                 + (onlyPhone ? " AND kind = '" + PHONE + "'" : ""), rows -> rows.getLong(1), memberId);
