@@ -35,7 +35,7 @@ pinned web app. Upstream build instructions are available on the
 ## Release the Docker image
 
 The image combines this server and the exact web commit recorded in
-`traccar-web`. The [desktop Tool](https://github.com/azamuner97/Traccar-tool-for-manhunt-games)
+`traccar-web`. The [desktop Tool](https://github.com/azamuner97/fmwc-tool)
 has its own installer and release.
 
 1. Push the web commit to GitHub first. Then commit the updated web reference in
