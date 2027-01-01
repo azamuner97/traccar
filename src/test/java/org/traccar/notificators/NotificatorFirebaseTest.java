@@ -132,6 +132,17 @@ public class NotificatorFirebaseTest {
     }
 
     @Test
+    void anIPhoneCanTellARepeatedDeliveryFromAnotherMessage() throws Exception {
+        notificator().sendExcept(user("one"), MESSAGE, Set.of()).get();
+        notificator().sendExcept(user("one"), MESSAGE, Set.of()).get();
+        var ids = calls.stream()
+                .map(call -> call.getFirst().at("/apns/headers/apns-collapse-id").asText()).distinct().toList();
+        assertEquals(2, ids.size());
+        // The most that Apple takes.
+        assertTrue(ids.stream().allMatch(id -> !id.isEmpty() && id.length() <= 64));
+    }
+
+    @Test
     void sendsNothingWhenEveryPhoneIsExcludedOrNoneIsRegistered() throws Exception {
         assertEquals(1, notificator().sendExcept(user("one"), MESSAGE, Set.of("one")).get());
         assertEquals(0, notificator().sendExcept(user(null), MESSAGE, Set.of("one")).get());

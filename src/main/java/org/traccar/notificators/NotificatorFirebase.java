@@ -57,6 +57,7 @@ import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
@@ -170,7 +171,9 @@ public class NotificatorFirebase extends Notificator implements PhoneNotificator
                 .setNotification(AndroidNotification.builder().setSound("default").build());
 
         var apnsConfig = ApnsConfig.builder()
-                .setAps(Aps.builder().setSound("default").build());
+                .setAps(Aps.builder().setSound("default").build())
+                // An iPhone can bring one delivery twice, and shows those with the same ID once.
+                .putHeader("apns-collapse-id", UUID.randomUUID().toString());
 
         if (message.priority()) {
             androidConfig.setPriority(AndroidConfig.Priority.HIGH);
