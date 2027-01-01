@@ -113,7 +113,7 @@ public class GameNotificationResource extends GameApiResource {
     @POST
     @Path("language")
     public void language(LanguageRequest request) throws Exception {
-        if (request == null || request.language() == null || !request.language().matches("[A-Za-z_-]{2,16}")
+        if (request == null || request.language() == null || !request.language().matches(GamePushLanguages.CODE)
                 || request.token() == null || !request.token().matches(TOKEN)) {
             throw new BadRequestException("language and token are required");
         }

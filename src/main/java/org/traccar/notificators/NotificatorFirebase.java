@@ -41,17 +41,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
+import org.traccar.game.GamePushPhones;
 import org.traccar.model.Event;
-import org.traccar.model.ObjectOperation;
 import org.traccar.model.Position;
 import org.traccar.model.User;
 import org.traccar.notification.NotificationFormatter;
 import org.traccar.notification.NotificationMessage;
-import org.traccar.session.cache.CacheManager;
-import org.traccar.storage.Storage;
-import org.traccar.storage.query.Columns;
-import org.traccar.storage.query.Condition;
-import org.traccar.storage.query.Request;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -73,8 +68,7 @@ public class NotificatorFirebase extends Notificator implements PhoneNotificator
     /** The most phones Firebase takes in one call. */
     private static final int MAX_TOKENS = 500;
 
-    private final Storage storage;
-    private final CacheManager cacheManager;
+    private final GamePushPhones phones;
     private final ObjectMapper objectMapper;
     private final String mode;
     private final FirebaseMessaging firebaseMessaging;
@@ -86,17 +80,16 @@ public class NotificatorFirebase extends Notificator implements PhoneNotificator
     @Inject
     public NotificatorFirebase(
             Config config, NotificationFormatter notificationFormatter,
-            Storage storage, CacheManager cacheManager, ObjectMapper objectMapper) throws IOException {
-        this(config, notificationFormatter, storage, cacheManager, objectMapper, createMessaging(config));
+            GamePushPhones phones, ObjectMapper objectMapper) throws IOException {
+        this(config, notificationFormatter, phones, objectMapper, createMessaging(config));
     }
 
     NotificatorFirebase(
             Config config, NotificationFormatter notificationFormatter,
-            Storage storage, CacheManager cacheManager, ObjectMapper objectMapper,
+            GamePushPhones phones, ObjectMapper objectMapper,
             FirebaseMessaging firebaseMessaging) {
         super(notificationFormatter);
-        this.storage = storage;
-        this.cacheManager = cacheManager;
+        this.phones = phones;
         this.objectMapper = objectMapper;
         this.mode = config.getString(Keys.NOTIFICATOR_FIREBASE_MODE);
         this.firebaseMessaging = firebaseMessaging;
@@ -165,20 +158,7 @@ public class NotificatorFirebase extends Notificator implements PhoneNotificator
                 LOGGER.warn("Firebase user {} error", user.getId(), exception);
             }
             if (!failedTokens.isEmpty()) {
-                registrationTokens.removeAll(failedTokens);
-                if (registrationTokens.isEmpty()) {
-                    user.removeAttribute("notificationTokens");
-                } else {
-                    user.set("notificationTokens", String.join(",", registrationTokens));
-                }
-                try {
-                    storage.updateObject(user, new Request(
-                            new Columns.Include("attributes"),
-                            new Condition.Equals("id", user.getId())));
-                    cacheManager.invalidateObject(true, User.class, user.getId(), ObjectOperation.UPDATE);
-                } catch (Exception e) {
-                    LOGGER.warn("Firebase token cleanup error", e);
-                }
+                phones.remove(user.getId(), failedTokens);
             }
             return new Result(skipped, delivered, failure);
         });

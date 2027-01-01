@@ -13,6 +13,7 @@ import org.traccar.model.Server;
 import org.traccar.model.User;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -27,6 +28,10 @@ import java.util.Set;
 @Singleton
 public class GamePushLanguages {
 
+    /** What an app may report as its language. */
+    public static final String CODE = "[A-Za-z_-]{2,16}";
+
+    static final String TOKENS = "notificationTokens";
     private static final String LANGUAGE = "language";
 
     private final GameTransactions transactions;
@@ -38,7 +43,10 @@ public class GamePushLanguages {
 
     /** The push tokens of an account's phones. */
     static List<String> tokens(User user) {
-        String tokens = user.getString("notificationTokens");
+        return tokens(user.getString(TOKENS));
+    }
+
+    static List<String> tokens(String tokens) {
         return tokens == null ? List.of()
                 : Arrays.stream(tokens.split("[, ]")).filter(token -> !token.isEmpty()).distinct().toList();
     }
@@ -56,21 +64,27 @@ public class GamePushLanguages {
         if (!registered.contains(token)) {
             return false;
         }
-        Set<String> current = new HashSet<>(registered.stream().map(GamePushLanguages::hash).toList());
-        String phone = hash(token);
         transactions.write(transaction -> {
-            for (String stored : transaction.list("SELECT tokenhash FROM tc_game_push_languages WHERE userid = ?",
-                    rows -> rows.getString(1), user.getId())) {
-                if (stored.equals(phone) || !current.contains(stored)) {
-                    transaction.update("DELETE FROM tc_game_push_languages WHERE userid = ? AND tokenhash = ?",
-                            user.getId(), stored);
-                }
-            }
-            transaction.update("INSERT INTO tc_game_push_languages (userid, tokenhash, language, updatedat)"
-                    + " VALUES (?, ?, ?, ?)", user.getId(), phone, language, transaction.now());
+            store(transaction, user.getId(), registered, token, language);
             return null;
         });
         return true;
+    }
+
+    /** {@code registered} are the push tokens of all phones of the account, this one included. */
+    static void store(GameTransaction transaction, long userId, List<String> registered, String token,
+                      String language) throws SQLException {
+        Set<String> current = new HashSet<>(registered.stream().map(GamePushLanguages::hash).toList());
+        String phone = hash(token);
+        for (String stored : transaction.list("SELECT tokenhash FROM tc_game_push_languages WHERE userid = ?",
+                rows -> rows.getString(1), userId)) {
+            if (stored.equals(phone) || !current.contains(stored)) {
+                transaction.update("DELETE FROM tc_game_push_languages WHERE userid = ? AND tokenhash = ?", userId,
+                        stored);
+            }
+        }
+        transaction.update("INSERT INTO tc_game_push_languages (userid, tokenhash, language, updatedat)"
+                + " VALUES (?, ?, ?, ?)", userId, phone, language, transaction.now());
     }
 
     /** The language that holds on every phone of the account, stored with the account or the server; null without. */

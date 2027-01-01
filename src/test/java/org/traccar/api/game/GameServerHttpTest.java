@@ -81,6 +81,7 @@ public class GameServerHttpTest {
         private final HttpClient client = HttpClient.newBuilder().cookieHandler(new CookieManager())
                 .connectTimeout(Duration.ofSeconds(5)).build();
         private String epoch;
+        private String login;
 
         private Answer send(String method, String target, String type, String body) throws Exception {
             var request = HttpRequest.newBuilder(URI.create(target)).timeout(Duration.ofSeconds(20)).method(method,
@@ -90,6 +91,9 @@ public class GameServerHttpTest {
             }
             if (epoch != null) {
                 request.header(GameControllerService.EPOCH_HEADER, epoch);
+            }
+            if (login != null) {
+                request.header("Authorization", "Bearer " + login);
             }
             var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
             return new Answer(response.statusCode(), response.headers().firstValue("Content-Type")
@@ -153,6 +157,7 @@ public class GameServerHttpTest {
                 "osmand.port", Integer.toString(uploads),
                 "server.buffering.threshold", "1000",
                 "game.positionUrl", positions,
+                "notificator.types", "traccar",
                 "logger.console", "true"));
         Path file = directory.resolve("traccar.xml");
         try (var output = Files.newOutputStream(file)) {
@@ -275,9 +280,24 @@ public class GameServerHttpTest {
                 UUID.randomUUID().toString())).get("id").asLong();
         assertEquals("none", anna.get("game-app/config").get("phase").asText());
         anna.call(204, "DELETE", "game-app/ready?phoneId=phone-1", null);
+
+        // Her app registers the phone for the pushes with its own login, next to the one of a page.
+        JsonNode before = anna.get("session");
+        ((ObjectNode) before.get("attributes")).put("notificationTokens", "page");
+        anna.put("users/" + person, before);
+        Person app = new Person();
+        app.login = anna.send("POST", url + "/api/session/token", FORM, "").text();
+        app.call(204, "POST", "game-app/push", Map.of("token", "phone:1", "language", "de"));
+        ((ObjectNode) before.get("attributes")).put("notificationTokens", "page,phone:1");
+        assertEquals(before, anna.get("session"));
+        app.call(400, "POST", "game-app/push", Map.of("token", "phone,2", "language", "de"));
+        new Person().call(401, "POST", "game-app/push", Map.of("token", "stranger", "language", "de"));
         anna.call(403, "GET", "game-sessions", null);
         JsonNode refusal = anna.call(403, "GET", "game-status", null).json();
         assertFalse(refusal.get("message").asText().isBlank() || refusal.get("messageDe").asText().isBlank());
+
+        // The notificator can be made. It sends nothing, because she has no phone.
+        operator.call(204, "POST", "notifications/test/traccar", null);
 
         // The session and its setup.
         JsonNode created = operator.post("game-sessions", Map.of("name", "Whole game", "schemaVersion", 1, "config",
@@ -325,13 +345,19 @@ public class GameServerHttpTest {
         // Anna gets ready and sends a location.
         assertEquals("open", operator.post(session + "/open", null).get("phase").asText());
         assertEquals("Anna", anna.get("game-status").get("displayName").asText());
-        JsonNode app = anna.get("game-app/config");
-        assertEquals("open", app.get("phase").asText());
-        assertEquals(positions, app.get("positionUrl").asText());
+        JsonNode config = anna.get("game-app/config");
+        assertEquals("open", config.get("phase").asText());
+        assertEquals(positions, config.get("positionUrl").asText());
         JsonNode key = anna.post("game-app/ready", Map.of("phoneId", "phone-1", "phoneName", "Phone", "platform",
                 "android", "appVersion", "1", "checks", GameApp.REQUIRED.stream().collect(Collectors.toMap(
                         check -> check, check -> true)), "batteryLevel", 90));
         BlockingQueue<JsonNode> told = listen(anna, url);
+        // The key of the phone is for its locations only.
+        app.login = key.get("key").asText();
+        Answer refused = app.send("POST", url + "/api/game-app/push", JSON,
+                "{\"token\": \"stranger\", \"language\": \"de\"}");
+        assertTrue(refused.status() == 400 || refused.status() == 401, refused.toString());
+        assertEquals(before, anna.get("session"));
         String upload = "id=" + key.get("key").asText() + "&timestamp=";
         long recorded = Instant.now().getEpochSecond();
         assertEquals(200, anna.send("POST", key.get("positionUrl").asText(), FORM, upload + recorded

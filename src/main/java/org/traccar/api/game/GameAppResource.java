@@ -18,8 +18,9 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.traccar.game.GameApp;
 import org.traccar.game.GameAppService;
+import org.traccar.game.GamePushPhones;
 
-/** The own phone app of the signed-in member ({@link GameAppService}). */
+/** The own phone app of the signed-in member ({@link GameAppService}), and where its pushes go. */
 @Path("game-app")
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)
@@ -27,6 +28,9 @@ public class GameAppResource extends GameApiResource {
 
     @Inject
     private GameAppService app;
+
+    @Inject
+    private GamePushPhones phones;
 
     @GET
     @Path("config")
@@ -52,6 +56,14 @@ public class GameAppResource extends GameApiResource {
     @Path("status")
     public Response status(GameApp.Phone phone) throws Exception {
         app.status(getUserId(), required(phone, "Phone required"));
+        return Response.noContent().build();
+    }
+
+    /** Also for an account that takes part in no game yet, like the page's own way ({@link GamePushPhones}). */
+    @POST
+    @Path("push")
+    public Response push(GameApp.Push phone) throws Exception {
+        phones.register(getUserId(), required(phone, "Phone required"));
         return Response.noContent().build();
     }
 

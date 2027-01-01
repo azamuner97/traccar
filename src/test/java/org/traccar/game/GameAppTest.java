@@ -4,8 +4,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.ws.rs.WebApplicationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.traccar.api.security.ServiceAccountUser;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
+import org.traccar.model.ObjectOperation;
+import org.traccar.model.User;
+import org.traccar.session.ConnectionManager;
+import org.traccar.session.cache.CacheManager;
 
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -14,6 +19,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -21,13 +33,20 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /** The own phone app: its configuration, the phone that sends for a member, the ready check and simulation keys. */
 abstract class GameAppTest extends GameCastTestBase {
 
     private static final String URL = "https://positions.example.com";
 
+    private final CacheManager cache = mock(CacheManager.class);
+    private final ConnectionManager connections = mock(ConnectionManager.class);
     private GameAppService app;
+    private GamePushPhones phones;
     private GameTrackerKeys keys;
 
     @Override
@@ -37,11 +56,13 @@ abstract class GameAppTest extends GameCastTestBase {
         config.setString(Keys.GAME_POSITION_URL, URL);
         app = new GameAppService(transactions, publisher, config);
         keys = new GameTrackerKeys(source);
+        phones = new GamePushPhones(transactions, cache, connections);
     }
 
     @BeforeEach
     void quiet() {
         publisher.clear();
+        reset(cache, connections);
     }
 
     private static GameApp.Phone phone(String id, String... failed) {
@@ -407,6 +428,188 @@ abstract class GameAppTest extends GameCastTestBase {
         assertStatus(409, () -> app.simulate(cast.session, List.of(ben)));
         phases.close(cast.session, operator);
         assertStatus(409, () -> app.simulate(cast.session, List.of(cast.members.get("Anna"))));
+    }
+
+    // Where the pushes go -----------------------------------------------------------------------------------
+
+    private void attributes(long user, String json) throws Exception {
+        execute("UPDATE tc_users SET attributes = ? WHERE id = ?", json, user);
+    }
+
+    private JsonNode attributes(long user) throws Exception {
+        return mapper.readTree(text("SELECT attributes FROM tc_users WHERE id = ?", user));
+    }
+
+    private String tokens(long user) throws Exception {
+        return attributes(user).path("notificationTokens").asText();
+    }
+
+    private List<String> languages(long user) throws Exception {
+        return transactions.read(transaction -> transaction.list(
+                "SELECT language FROM tc_game_push_languages WHERE userid = ? ORDER BY language",
+                rows -> rows.getString(1), user));
+    }
+
+    private static GameApp.Push push(String token, String language) {
+        return new GameApp.Push(token, language);
+    }
+
+    @Test
+    void aPhoneIsRegisteredNextToTheOthersAndNothingElseOfTheUserChanges() throws Exception {
+        // Without a game, as the page can, too.
+        long user = user();
+        phones.register(user, push("first:1_a-b", "de"));
+        assertEquals(mapper.readTree("{\"notificationTokens\": \"first:1_a-b\"}"), attributes(user));
+        verify(cache).invalidateObject(true, User.class, user, ObjectOperation.UPDATE);
+        verify(connections).invalidateObject(true, User.class, user, ObjectOperation.UPDATE);
+
+        String other = "\"speedUnit\": \"kmh\", \"deep\": {\"a\": [1, 2.5, null, true]}, \"big\": 12345678901234,"
+                + " \"text\": \"Zürich, \\\"x\\\"\"";
+        attributes(user, "{" + other + ", \"notificationTokens\": \"page,first:1_a-b\"}");
+        String before = text("SELECT CONCAT(name, '|', email, '|', COALESCE(hashedpassword, '-'), '|', disabled)"
+                + " FROM tc_users WHERE id = ?", user);
+        phones.register(user, push("second", "en"));
+        assertEquals(mapper.readTree("{" + other + ", \"notificationTokens\": \"page,first:1_a-b,second\"}"),
+                attributes(user));
+        assertEquals(before, text("SELECT CONCAT(name, '|', email, '|', COALESCE(hashedpassword, '-'), '|',"
+                + " disabled) FROM tc_users WHERE id = ?", user));
+        assertEquals(List.of("de", "en"), languages(user));
+        long bystander = user();
+        assertNull(text("SELECT attributes FROM tc_users WHERE id = ?", bystander));
+    }
+
+    @Test
+    void aPhoneThatIsRegisteredAlreadyOnlyChangesItsLanguage() throws Exception {
+        long user = user();
+        attributes(user, "{\"notificationTokens\": \"one,two\"}");
+        phones.register(user, push("one", "de"));
+        phones.register(user, push("one", "de"));
+        phones.register(user, push("one", "fr"));
+        assertEquals("one,two", tokens(user));
+        assertEquals(List.of("fr"), languages(user));
+        verifyNoInteractions(cache, connections);
+
+        // A phone that the account no longer has takes its language with it.
+        attributes(user, "{\"notificationTokens\": null}");
+        phones.register(user, push("three", "de"));
+        assertEquals("three", tokens(user));
+        assertEquals(List.of("de"), languages(user));
+    }
+
+    @Test
+    void whatCannotBeAPhoneIsRefused() throws Exception {
+        long user = user();
+        for (GameApp.Push wrong : List.of(push(null, "de"), push("", "de"), push("one,two", "de"), push("o ne", "de"),
+                push("one\n", "de"), push("zürich", "de"), push("x".repeat(1025), "de"), push("one", null),
+                push("one", "d"), push("one", "de,en"))) {
+            assertStatus(400, () -> phones.register(user, wrong));
+        }
+        assertStatus(403, () -> phones.register(ServiceAccountUser.ID, push("one", "de")));
+        assertNull(text("SELECT attributes FROM tc_users WHERE id = ?", user));
+        assertEquals(List.of(), languages(user));
+        verifyNoInteractions(cache, connections);
+    }
+
+    @Test
+    void anAccountWithoutRoomKeepsThePhonesItHas() throws Exception {
+        long user = user();
+        for (String token : List.of("a", "b", "c")) {
+            phones.register(user, push(token.repeat(1024), "de"));
+        }
+        String before = text("SELECT attributes FROM tc_users WHERE id = ?", user);
+        assertStatus(409, () -> phones.register(user, push("d".repeat(1024), "de")));
+        assertEquals(before, text("SELECT attributes FROM tc_users WHERE id = ?", user));
+        assertEquals(3, languages(user).size());
+        // Up to the last character that the column holds.
+        int room = 4000 - before.length() - 1;
+        assertStatus(409, () -> phones.register(user, push("e".repeat(room + 1), "de")));
+        phones.register(user, push("e".repeat(room), "de"));
+        assertEquals(4000, text("SELECT attributes FROM tc_users WHERE id = ?", user).length());
+        assertTrue(tokens(user).endsWith(",e" + "e".repeat(room - 1)));
+    }
+
+    @Test
+    void onlyADeadPhoneIsTakenOut() throws Exception {
+        long user = user();
+        String other = "\"deep\": {\"a\": [1, 2.5, null]}, \"text\": \"Zürich\"";
+        attributes(user, "{" + other + ", \"notificationTokens\": \"one,two three,four\"}");
+        phones.remove(user, List.of("two", "four", "unknown"));
+        assertEquals(mapper.readTree("{" + other + ", \"notificationTokens\": \"one,three\"}"), attributes(user));
+        verify(cache).invalidateObject(true, User.class, user, ObjectOperation.UPDATE);
+        verify(connections).invalidateObject(true, User.class, user, ObjectOperation.UPDATE);
+        reset(cache, connections);
+        phones.remove(user, List.of("two"));
+        verifyNoInteractions(cache, connections);
+        phones.remove(user, List.of("one", "three"));
+        assertEquals(mapper.readTree("{" + other + "}"), attributes(user));
+    }
+
+    @Test
+    void aPushGoesOnWhereADeadPhoneCannotBeTakenOut() throws Exception {
+        long user = user();
+        phones.remove(user, List.of("one"));
+        assertNull(text("SELECT attributes FROM tc_users WHERE id = ?", user));
+        attributes(user, "not readable");
+        phones.remove(user, List.of("one"));
+        assertEquals("not readable", text("SELECT attributes FROM tc_users WHERE id = ?", user));
+        execute("DELETE FROM tc_users WHERE id = ?", user);
+        phones.remove(user, List.of("one"));
+        verifyNoInteractions(cache, connections);
+    }
+
+    /** Does {@code step} while {@code other} has changed the user and not committed yet. */
+    private void during(GameTransactions.Work<?> other, Callable<?> step) throws Exception {
+        CountDownLatch changed = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> first = threads.submit(() -> transactions.write(transaction -> {
+                other.run(transaction);
+                changed.countDown();
+                return finish.await(20, TimeUnit.SECONDS);
+            }));
+            assertTrue(changed.await(20, TimeUnit.SECONDS));
+            Future<?> second = threads.submit(step);
+            assertThrows(TimeoutException.class, () -> second.get(500, TimeUnit.MILLISECONDS));
+            finish.countDown();
+            first.get(20, TimeUnit.SECONDS);
+            second.get(20, TimeUnit.SECONDS);
+        } finally {
+            finish.countDown();
+            threads.shutdownNow();
+        }
+    }
+
+    @Test
+    void whoeverChangesTheUserAtTheSameTimeLosesNothing() throws Exception {
+        long user = user();
+        // Another phone of the account.
+        during(transaction -> {
+            phones.register(transaction, user, push("one", "en"));
+            return null;
+        }, () -> {
+            phones.register(user, push("two", "de"));
+            return null;
+        });
+        assertEquals("one,two", tokens(user));
+        assertEquals(List.of("de", "en"), languages(user));
+        // A page that writes the whole user.
+        during(transaction -> transaction.update("UPDATE tc_users SET attributes = ? WHERE id = ?",
+                "{\"map\": \"osm\", \"notificationTokens\": \"one,two,page\"}", user), () -> {
+            phones.register(user, push("three", "de"));
+            return null;
+        });
+        assertEquals("osm", attributes(user).get("map").asText());
+        assertEquals("one,two,page,three", tokens(user));
+        // A phone gets another token while a push fails on its old one.
+        during(transaction -> {
+            phones.register(transaction, user, push("four", "de"));
+            return null;
+        }, () -> {
+            phones.remove(user, List.of("one"));
+            return null;
+        });
+        assertEquals("two,page,three,four", tokens(user));
     }
 
 }

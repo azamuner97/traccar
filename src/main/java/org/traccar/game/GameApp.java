@@ -55,6 +55,10 @@ public final class GameApp {
                         Map<String, Boolean> checks, Integer batteryLevel) {
     }
 
+    /** The push token of a phone, and the language its app shows. */
+    public record Push(String token, String language) {
+    }
+
     /** The key a phone sends positions with; null for a member without a tracker. */
     public record Key(String key, String positionUrl) {
     }

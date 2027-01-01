@@ -12,22 +12,23 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.traccar.config.Config;
+import org.traccar.game.GamePushPhones;
 import org.traccar.model.User;
 import org.traccar.notification.NotificationMessage;
-import org.traccar.session.cache.CacheManager;
-import org.traccar.storage.Storage;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Which phones a push reaches: leaving one out never unregisters it, and a dead token is removed alone. */
@@ -35,10 +36,13 @@ public class NotificatorTraccarTest {
 
     private static final NotificationMessage MESSAGE = new NotificationMessage("Subject", "Text", "Text", true);
 
-    private final Storage storage = mock(Storage.class);
+    private final GamePushPhones phones = mock(GamePushPhones.class);
     private final List<List<String>> posted = new ArrayList<>();
     private final Set<String> dead = new java.util.HashSet<>();
-    private NotificatorTraccar notificator;
+    private final Client client = mock(Client.class);
+    private final NotificatorTraccar notificator = new NotificatorTraccar(new Config(), null, client, phones);
+    /** Happens while the message is on its way. */
+    private Callable<Void> meanwhile = () -> null;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -47,6 +51,7 @@ public class NotificatorTraccarTest {
         when(async.post(any(Entity.class), any(InvocationCallback.class))).thenAnswer(call -> {
             List<String> tokens = tokens(call.<Entity<?>>getArgument(0).getEntity());
             posted.add(tokens);
+            meanwhile.call();
             var responses = Json.createArrayBuilder();
             for (String token : tokens) {
                 responses.add(dead.contains(token)
@@ -65,9 +70,7 @@ public class NotificatorTraccarTest {
         when(builder.async()).thenReturn(async);
         var target = mock(WebTarget.class);
         when(target.request()).thenReturn(builder);
-        var client = mock(Client.class);
         when(client.target(anyString())).thenReturn(target);
-        notificator = new NotificatorTraccar(new Config(), null, client, storage, mock(CacheManager.class));
     }
 
     private static List<String> tokens(Object message) throws Exception {
@@ -78,6 +81,7 @@ public class NotificatorTraccarTest {
 
     private static User user(String tokens) {
         var user = new User();
+        user.setId(7);
         if (tokens != null) {
             user.set("notificationTokens", tokens);
         }
@@ -89,8 +93,7 @@ public class NotificatorTraccarTest {
         User user = user("one,two,three");
         assertEquals(1, notificator.sendExcept(user, MESSAGE, Set.of("two", "unknown")).get());
         assertEquals(List.of(List.of("one", "three")), posted);
-        assertEquals("one,two,three", user.getString("notificationTokens"));
-        verify(storage, never()).updateObject(any(), any());
+        verifyNoInteractions(phones);
     }
 
     @Test
@@ -105,8 +108,21 @@ public class NotificatorTraccarTest {
         dead.add("three");
         User user = user("one,two,three");
         assertEquals(1, notificator.sendExcept(user, MESSAGE, Set.of("one")).get());
-        assertEquals("one,two", user.getString("notificationTokens"));
-        verify(storage).updateObject(any(), any());
+        verify(phones).remove(7, List.of("three"));
+    }
+
+    @Test
+    void whatChangesWhileAPushIsOnItsWayStays() throws Exception {
+        dead.add("old");
+        var account = new PushAccount(Map.of("notificationTokens", "old,other", "speedUnit", "kmh"));
+        meanwhile = () -> {
+            account.change(Map.of("notificationTokens", "old,other", "speedUnit", "mph"));
+            account.register("new");
+            return null;
+        };
+        var changing = new NotificatorTraccar(new Config(), null, client, account.phones);
+        assertEquals(0, changing.sendExcept(account.load(), MESSAGE, Set.of()).get());
+        assertEquals(Map.of("notificationTokens", "other,new", "speedUnit", "mph"), account.stored());
     }
 
     @Test

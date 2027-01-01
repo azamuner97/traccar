@@ -33,6 +33,7 @@ import org.traccar.game.GamePlayingFieldService;
 import org.traccar.game.GameProximityService;
 import org.traccar.game.GamePushLanguages;
 import org.traccar.game.GamePushOutbox;
+import org.traccar.game.GamePushPhones;
 import org.traccar.game.GameRequest;
 import org.traccar.game.GameRequestService;
 import org.traccar.game.GameResetService;
@@ -111,6 +112,7 @@ public abstract class GameApiTest extends GameTestBase {
     private GameTimetableService timetables;
     private final GamePushOutbox outbox = mock(GamePushOutbox.class);
     private final GamePushLanguages languages = mock(GamePushLanguages.class);
+    private final GamePushPhones phones = mock(GamePushPhones.class);
 
     @Override
     protected Set<GameBindingHook> hooks() {
@@ -126,7 +128,7 @@ public abstract class GameApiTest extends GameTestBase {
                 timetables = new GameTimetableService(transactions, mapper, publisher),
                 new GameDocumentService(transactions, mapper), new GameLogService(transactions, publisher),
                 new GameSetupService(transactions, members, publisher),
-                new GameAppService(transactions, publisher, new Config()),
+                new GameAppService(transactions, publisher, new Config()), phones,
                 new GamePlayingFieldService(transactions, publisher),
                 new GamePhaseService(transactions, mapper, new GameProximityService(transactions, publisher),
                         publisher),
@@ -1187,6 +1189,15 @@ public abstract class GameApiTest extends GameTestBase {
             assertCode(400, () -> notificationsApi.shown(request));
         }
         verifyNoMoreInteractions(outbox);
+    }
+
+    @Test
+    void anAppRegistersItsPhoneForTheCallerAlsoWithoutAGame() throws Exception {
+        caller = user();
+        GameApp.Push phone = new GameApp.Push("phone:1_a-b", "de");
+        assertEquals(204, appApi.push(phone).getStatus());
+        verify(phones).register(caller, phone);
+        assertCode(400, () -> appApi.push(null));
     }
 
     @Test

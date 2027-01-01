@@ -18,27 +18,21 @@ package org.traccar.notificators;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.traccar.model.ObjectOperation;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
+import org.traccar.game.GamePushPhones;
 import org.traccar.helper.WebHelper;
 import org.traccar.model.Event;
 import org.traccar.model.Position;
 import org.traccar.model.User;
 import org.traccar.notification.NotificationFormatter;
 import org.traccar.notification.NotificationMessage;
-import org.traccar.session.cache.CacheManager;
-import org.traccar.storage.Storage;
-import org.traccar.storage.query.Columns;
-import org.traccar.storage.query.Condition;
-import org.traccar.storage.query.Request;
 
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import jakarta.json.JsonObject;
 import jakarta.ws.rs.client.Client;
 import jakarta.ws.rs.client.Entity;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
@@ -51,8 +45,7 @@ public class NotificatorTraccar extends Notificator implements PhoneNotificator 
     private static final Logger LOGGER = LoggerFactory.getLogger(NotificatorTraccar.class);
 
     private final Client client;
-    private final Storage storage;
-    private final CacheManager cacheManager;
+    private final GamePushPhones phones;
 
     private final String url;
     private final String key;
@@ -79,12 +72,10 @@ public class NotificatorTraccar extends Notificator implements PhoneNotificator 
 
     @Inject
     public NotificatorTraccar(
-            Config config, NotificationFormatter notificationFormatter, Client client,
-            Storage storage, CacheManager cacheManager) {
+            Config config, NotificationFormatter notificationFormatter, Client client, GamePushPhones phones) {
         super(notificationFormatter);
         this.client = client;
-        this.storage = storage;
-        this.cacheManager = cacheManager;
+        this.phones = phones;
         this.url = "https://www.traccar.org/push/";
         this.key = config.getString(Keys.NOTIFICATOR_TRACCAR_KEY);
     }
@@ -106,8 +97,7 @@ public class NotificatorTraccar extends Notificator implements PhoneNotificator 
         item.body = shortMessage.digest();
         item.sound = "default";
 
-        List<String> registrationTokens = new ArrayList<>(
-                Arrays.asList(user.getString("notificationTokens").split("[, ]")));
+        List<String> registrationTokens = Arrays.asList(user.getString("notificationTokens").split("[, ]"));
         String[] tokenArray = registrationTokens.stream()
                 .filter(token -> !excluded.contains(token)).toArray(String[]::new);
         int skipped = registrationTokens.size() - tokenArray.length;
@@ -139,20 +129,7 @@ public class NotificatorTraccar extends Notificator implements PhoneNotificator 
                 }
             }
             if (!failedTokens.isEmpty()) {
-                registrationTokens.removeAll(failedTokens);
-                if (registrationTokens.isEmpty()) {
-                    user.removeAttribute("notificationTokens");
-                } else {
-                    user.set("notificationTokens", String.join(",", registrationTokens));
-                }
-                try {
-                    storage.updateObject(user, new Request(
-                            new Columns.Include("attributes"),
-                            new Condition.Equals("id", user.getId())));
-                    cacheManager.invalidateObject(true, User.class, user.getId(), ObjectOperation.UPDATE);
-                } catch (Exception e) {
-                    LOGGER.warn("Notification token cleanup error", e);
-                }
+                phones.remove(user.getId(), failedTokens);
             }
         }).thenApply(done -> skipped);
     }

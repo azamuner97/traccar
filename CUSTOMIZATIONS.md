@@ -181,6 +181,15 @@ web app pinned by the `traccar-web` submodule.
   of the person at once: HTTP sessions, tokens and WebSockets (`GameSignIns`).
   Sign-ins of administrators work as in Traccar, except that a disabled account
   gets no session or WebSocket at all.
+- **Phones for pushes.** The page registers its phone by changing the user
+  (`notificationTokens`) and reports the language. The phone app does both with
+  `POST /api/game-app/push` while it has no page, for example in a pocket, when
+  Firebase gives it another push token (`GamePushPhones`). Two phones that register at
+  once both stay, and open pages take over the change. A page that read the user just
+  before and writes it just after can still take the new phone out again; the app's
+  next page registers it again. When a push service no longer knows a token, the
+  notificators take only that one out of the account as it is then, so a phone that has
+  just got another token keeps it.
 - **Push service.** Game pushes go through the notificator in `game.notificator`:
   `traccar` (default, the push relay of Traccar's own apps) or `firebase` (the
   Firebase project of an own phone app). To switch to Firebase, add `firebase` to

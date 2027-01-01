@@ -14,30 +14,29 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
+import org.traccar.game.GamePushPhones;
 import org.traccar.model.Event;
 import org.traccar.model.User;
 import org.traccar.notification.NotificationMessage;
-import org.traccar.session.cache.CacheManager;
-import org.traccar.storage.Storage;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** What Firebase gets and what its answers mean, with a faked messaging client. */
@@ -45,18 +44,21 @@ public class NotificatorFirebaseTest {
 
     private static final NotificationMessage MESSAGE = new NotificationMessage("Subject", "Text", "Text", true);
 
-    private final Storage storage = mock(Storage.class);
+    private final GamePushPhones phones = mock(GamePushPhones.class);
     private final FirebaseMessaging messaging = mock(FirebaseMessaging.class);
     private final Config config = new Config();
     /** The messages of each call, one for each phone, as they go to Firebase. */
     private final List<List<JsonNode>> calls = new ArrayList<>();
     private final Map<String, FirebaseMessagingException> errors = new HashMap<>();
+    /** Happens while the message is on its way. */
+    private Callable<Void> meanwhile = () -> null;
 
     @BeforeEach
     void setup() {
         when(messaging.sendEachForMulticastAsync(any())).thenAnswer(call -> {
             List<JsonNode> messages = messages(call.getArgument(0));
             calls.add(messages);
+            meanwhile.call();
             List<SendResponse> responses = new ArrayList<>();
             for (JsonNode message : messages) {
                 responses.add(response(errors.get(message.get("token").asText())));
@@ -68,8 +70,11 @@ public class NotificatorFirebaseTest {
     }
 
     private NotificatorFirebase notificator() {
-        return new NotificatorFirebase(
-                config, null, storage, mock(CacheManager.class), new ObjectMapper(), messaging);
+        return notificator(phones);
+    }
+
+    private NotificatorFirebase notificator(GamePushPhones phones) {
+        return new NotificatorFirebase(config, null, phones, new ObjectMapper(), messaging);
     }
 
     private static List<JsonNode> messages(MulticastMessage multicast) throws Exception {
@@ -104,6 +109,7 @@ public class NotificatorFirebaseTest {
 
     private static User user(String tokens) {
         var user = new User();
+        user.setId(7);
         if (tokens != null) {
             user.set("notificationTokens", tokens);
         }
@@ -115,8 +121,7 @@ public class NotificatorFirebaseTest {
         User user = user("one, two,three");
         assertEquals(1, notificator().sendExcept(user, MESSAGE, Set.of("two", "unknown")).get());
         assertEquals(List.of(List.of("one", "three")), tokens());
-        assertEquals("one, two,three", user.getString("notificationTokens"));
-        verify(storage, never()).updateObject(any(), any());
+        verifyNoInteractions(phones);
         JsonNode message = calls.getFirst().getFirst();
         assertEquals("Subject", message.at("/notification/title").asText());
         assertEquals("Text", message.at("/notification/body").asText());
@@ -139,16 +144,20 @@ public class NotificatorFirebaseTest {
         error("four", MessagingErrorCode.INVALID_ARGUMENT);
         User user = user("one,two,three,four");
         assertEquals(1, notificator().sendExcept(user, MESSAGE, Set.of("one")).get());
-        assertEquals("one,two", user.getString("notificationTokens"));
-        verify(storage).updateObject(any(), any());
+        verify(phones).remove(7, List.of("three", "four"));
     }
 
     @Test
-    void aUserWithOnlyDeadTokensHasNoneLeft() throws Exception {
-        error("one", MessagingErrorCode.UNREGISTERED);
-        User user = user("one");
-        assertEquals(0, notificator().sendExcept(user, MESSAGE, Set.of()).get());
-        assertFalse(user.hasAttribute("notificationTokens"));
+    void whatChangesWhileAPushIsOnItsWayStays() throws Exception {
+        error("old", MessagingErrorCode.UNREGISTERED);
+        var account = new PushAccount(Map.of("notificationTokens", "old,other", "speedUnit", "kmh"));
+        meanwhile = () -> {
+            account.change(Map.of("notificationTokens", "old,other", "speedUnit", "mph"));
+            account.register("new");
+            return null;
+        };
+        assertEquals(0, notificator(account.phones).sendExcept(account.load(), MESSAGE, Set.of()).get());
+        assertEquals(Map.of("notificationTokens", "other,new", "speedUnit", "mph"), account.stored());
     }
 
     @Test
@@ -160,7 +169,7 @@ public class NotificatorFirebaseTest {
                 () -> notificator().sendExcept(user, MESSAGE, Set.of()).get());
         assertSame(unavailable, failure.getCause());
         // The phone Firebase could not reach stays registered, the dead one does not.
-        assertEquals("one", user.getString("notificationTokens"));
+        verify(phones).remove(7, List.of("two"));
 
         // Another phone got the message; and an ordinary notification only logs the error, as before.
         assertEquals(0, notificator().sendExcept(user("one,three"), MESSAGE, Set.of()).get());
@@ -175,7 +184,7 @@ public class NotificatorFirebaseTest {
         var failure = assertThrows(ExecutionException.class,
                 () -> notificator().sendExcept(user, MESSAGE, Set.of()).get());
         assertSame(error, failure.getCause());
-        assertEquals("one", user.getString("notificationTokens"));
+        verifyNoInteractions(phones);
     }
 
     @Test
@@ -187,9 +196,7 @@ public class NotificatorFirebaseTest {
         assertEquals(1, notificator().sendExcept(user, MESSAGE, Set.of("token0")).get());
         assertEquals(List.of(500, 500, 1), calls.stream().map(List::size).toList());
         assertEquals(all.subList(1, 1002), tokens().stream().flatMap(List::stream).toList());
-        List<String> left = new ArrayList<>(all);
-        left.removeAll(List.of("token1", "token1001"));
-        assertEquals(String.join(",", left), user.getString("notificationTokens"));
+        verify(phones).remove(7, List.of("token1", "token1001"));
     }
 
     @Test

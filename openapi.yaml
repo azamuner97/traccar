@@ -5737,6 +5737,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GameStatusRefusal'
+  /game-app/push:
+    post:
+      operationId: postGameAppPush
+      summary: This phone gets the pushes of the signed-in account, in this language (API 26, since 2027-01)
+      description: >-
+        For every signed-in account, also without a game. For an app that has no page just now; a page does the same
+        itself by changing the user's notificationTokens and with game-notifications/language. The account's other
+        phones and everything else of the user stay as they are. A server of API 26 from before answers 404.
+      tags: [Game App]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, language]
+              properties:
+                token:
+                  type: string
+                  description: The push token of this phone, visible ASCII characters without a comma
+                  pattern: '^[!-+\--~]{1,1024}$'
+                language:
+                  type: string
+                  description: The app's language code, such as de or pt_BR
+                  pattern: '^[A-Za-z_-]{2,16}$'
+      responses:
+        '204':
+          description: No Content
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: The account has no room for another phone
   /game-status:
     get:
       operationId: getGameStatus
